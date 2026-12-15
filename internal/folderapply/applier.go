@@ -18,6 +18,7 @@ import (
 	"github.com/fluxcd/pkg/ssa"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
@@ -74,6 +75,15 @@ type Applier struct {
 
 	running sync.Mutex
 
+	// unsaved is the state of a run whose end could not be stored. It stands in for the stored state,
+	// which still calls the run Running, and every load tries to store it again. Without it one failed
+	// write would leave the operator waiting for a run that ended. Should the process die first, the next
+	// one finds the run Running and calls it Interrupted, as it does any run nobody saw end.
+	//
+	// stateMu serializes every access to the store, so storing it never overwrites a later run's state.
+	stateMu sync.Mutex
+	unsaved *State
+
 	// records holds the last runs as they were reported, for GET {url}/runs/{id}.
 	recordsMu sync.Mutex
 	records   []*protocol.Run
@@ -85,6 +95,8 @@ const (
 	defaultTimeout     = 5 * time.Minute
 	defaultWaitTimeout = time.Minute
 	defaultConcurrency = 4
+	// endSaveTimeout bounds storing a run's end, which the run's own timeout does not.
+	endSaveTimeout = 30 * time.Second
 	// waitInterval is how often a staged apply polls for its CRDs and Namespaces to be ready.
 	waitInterval = 500 * time.Millisecond
 )
@@ -145,9 +157,50 @@ func (a *Applier) Start(ctx context.Context) error {
 	return a.store.Save(ctx, st)
 }
 
+// load is the stored state, or that of a run whose end is not stored yet, which it tries to store.
+func (a *Applier) load(ctx context.Context) (State, error) {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if a.unsaved == nil {
+		return a.store.Load(ctx)
+	}
+	st := copyState(*a.unsaved)
+	if err := a.store.Save(ctx, st); err == nil {
+		a.unsaved = nil
+	}
+	return st, nil
+}
+
+// save stores the state of a run in progress.
+func (a *Applier) save(ctx context.Context, st State) error {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if err := a.store.Save(ctx, st); err != nil {
+		return err
+	}
+	a.unsaved = nil
+	return nil
+}
+
+// saveEnd stores the state of a run that ended, whatever ended it, and keeps it when that fails: what
+// describe answers and what the report says are then the same end either way.
+func (a *Applier) saveEnd(ctx context.Context, st State) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSaveTimeout)
+	defer cancel()
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	a.unsaved = nil
+	if err := a.store.Save(ctx, st); err != nil {
+		ctrl.Log.WithName("folder-apply").Error(err, "could not store the end of a run; trying again when next asked",
+			"operation", st.Operation.ID, "phase", st.Operation.Phase)
+		kept := copyState(st)
+		a.unsaved = &kept
+	}
+}
+
 // Describe answers what the applier applies and where it stands.
 func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
-	st, err := a.store.Load(ctx)
+	st, err := a.load(ctx)
 	if err != nil {
 		return protocol.Describe{}, err
 	}
@@ -159,8 +212,8 @@ func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
 }
 
 // Run serves one request, sending each event to emit as it happens, and returns the end event.
-// It returns ErrRefused or ErrBusy before sending anything. A run killed by a fault returns
-// errKilled with no end event sent.
+// It returns an error before sending anything when it starts no run: ErrRefused, ErrBusy, or a stored
+// state it cannot read. A run killed by a fault returns errKilled with no end event sent.
 func (a *Applier) Run(ctx context.Context, req protocol.Request, emit func(protocol.Event)) (protocol.Event, error) {
 	cfg, c, poller := a.settings()
 	if err := check(cfg, req); err != nil {
@@ -172,8 +225,12 @@ func (a *Applier) Run(ctx context.Context, req protocol.Request, emit func(proto
 	defer a.running.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
+	st, err := a.load(ctx)
+	if err != nil {
+		return protocol.Event{}, fmt.Errorf("load state: %w", err)
+	}
 
-	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, mode: req.Mode}
+	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, mode: req.Mode, st: st}
 	if r.mode == "" {
 		r.mode = protocol.ModeApply
 	}
@@ -223,7 +280,7 @@ func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, er
 		}
 	}
 	a.recordsMu.Unlock()
-	st, err := a.store.Load(ctx)
+	st, err := a.load(ctx)
 	if err != nil {
 		return protocol.Run{}, false, err
 	}
@@ -274,9 +331,6 @@ type run struct {
 	send func(protocol.Event)
 	st   State
 	op   protocol.Operation
-	// loaded says st holds the stored state: a run whose read of it failed stores nothing, or it
-	// would replace the inventory and plan it never read with empty ones.
-	loaded bool
 
 	dead   atomic.Bool
 	mu     sync.Mutex
@@ -332,18 +386,10 @@ func (r *run) save(ctx context.Context) error {
 	if r.dead.Load() {
 		return errKilled
 	}
-	if !r.loaded {
-		return errors.New("the stored state was never read")
-	}
-	return r.store.Save(ctx, r.st)
+	return r.Applier.save(ctx, r.st)
 }
 
 func (r *run) do(ctx context.Context) (protocol.Event, error) {
-	st, err := r.store.Load(ctx)
-	if err != nil {
-		return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("load state: %v", err))
-	}
-	r.st, r.loaded = st, true
 	r.op = protocol.Operation{ID: r.req.ID, Commit: r.req.Commit, Mode: r.mode, Phase: protocol.PhaseRunning}
 	if r.mode != protocol.ModePlan {
 		r.st.Operation = &r.op
@@ -455,11 +501,10 @@ func (r *run) finish(ctx context.Context, phase protocol.Phase, reason string) (
 	if r.dead.Load() {
 		return protocol.Event{}, errKilled
 	}
-	if r.mode != protocol.ModePlan && r.loaded {
+	if r.mode != protocol.ModePlan {
 		r.op.Phase, r.op.Reason = phase, reason
 		r.st.Operation = &r.op
-		// The run's context may be what ended it: record the outcome regardless.
-		_ = r.save(context.WithoutCancel(ctx))
+		r.saveEnd(ctx, r.st)
 	}
 	end := protocol.Event{Event: protocol.EventEnd, Phase: phase, Reason: reason}
 	r.send(end)

@@ -1,6 +1,6 @@
 # A FolderApplier: one folder that folder-apply, GitOps Reverser's own applier, applies. The applier
-# process (the chart's folderApply) reconciles it, never the operator, and serves it at
-# /appliers/default/example-applier: the path of the URL folderapplyclaim.yaml names.
+# process (the chart's folderApply) reconciles it, never the operator, which asks for it by the name
+# folderapplyclaim.yaml gives.
 apiVersion: configbutler.ai/v1alpha3
 kind: FolderApplier
 metadata:

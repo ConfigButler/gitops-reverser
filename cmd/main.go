@@ -197,8 +197,8 @@ func main() {
 		mgr.GetClient(), watchMgr.ApplierDynamicClient, mgr.GetEventRecorderFor("gittarget"),
 		ctrl.Log.WithName("applier"))
 	applyDispatcher.APIReader = mgr.GetAPIReader()
-	applyAccess, err := folderApplyAccess(cfg.folderApplyTokenFile, cfg.folderApplyCAFile)
-	fatalIfErr(err, "unable to read the CA FolderAppliers' certificates are signed by")
+	applyAccess, err := folderApplyAccess(cfg.folderApplyURL, cfg.folderApplyTokenFile, cfg.folderApplyCAFile)
+	fatalIfErr(err, "unable to set up how FolderAppliers are reached")
 	applyDispatcher.FolderApplyAccess = applyAccess
 	applyDispatcher.ApplierDiscovery = func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error) {
 		disco, _, err := watchMgr.SourceDiscovery(ctx, clusterID)
@@ -505,6 +505,7 @@ type appConfig struct {
 	metricsCertPath             string
 	metricsCertName             string
 	metricsCertKey              string
+	folderApplyURL              string
 	folderApplyTokenFile        string
 	folderApplyCAFile           string
 	probeAddr                   string
@@ -584,12 +585,15 @@ func parseFlagsWithArgs(fs *flag.FlagSet, args []string) (appConfig, error) {
 		&cfg.metricsCertName,
 		&cfg.metricsCertKey,
 	)
+	fs.StringVar(&cfg.folderApplyURL, "folder-apply-url", "",
+		"Where folder-apply is served, as https://host:port: the only place FolderApplyClaims are asked, and "+
+			"GitOps Reverser's token for them is sent. Empty means folder-apply is not installed.")
 	fs.StringVar(&cfg.folderApplyTokenFile, "folder-apply-token-file", applier.DefaultFolderApplyTokenFile,
 		"File holding the ServiceAccount token, for the audience folder-apply, that GitOps "+
 			"Reverser presents to FolderAppliers.")
 	fs.StringVar(&cfg.folderApplyCAFile, "folder-apply-ca-file", defaultFolderApplyCAFile,
-		"PEM file of the CA that signs FolderAppliers' serving certificates; trusted besides the system "+
-			"roots. A file that does not exist adds nothing.")
+		"PEM file of the CA that signs folder-apply's serving certificate, the only one trusted for it. "+
+			"While the file does not exist, the system's roots are.")
 	fs.BoolVar(&cfg.enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics server and audit ingress server")
 	fs.StringVar(&cfg.auditBindAddress, "audit-bind-address", defaultAuditBindAddr,

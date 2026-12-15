@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,21 +18,21 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
-// folderApplyTarget is the GitTarget name naming the FolderApplyClaim "web" in targetNS, the FolderApplyClaim
-// itself for the stub FolderApplier at url.
-func folderApplyTarget(name, url string) []client.Object {
+// folderApplyTarget is the GitTarget name naming the FolderApplyClaim "checkout" in targetNS, and that
+// FolderApplyClaim, for the FolderApplier "web".
+func folderApplyTarget(name string) []client.Object {
 	target := gitTarget(name, nil, "")
 	target.Spec.ApplierClaimRef = &v1alpha3.ApplierClaimReference{
 		Kind: v1alpha3.ApplierClaimKindFolderApply,
-		Name: "web",
+		Name: "checkout",
 	}
 	return []client.Object{
 		target,
 		&v1alpha3.FolderApplyClaim{
-			ObjectMeta: metav1.ObjectMeta{Namespace: targetNS, Name: "web"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: targetNS, Name: "checkout"},
 			Spec: v1alpha3.FolderApplyClaimSpec{
-				KubeProviderRef: kubeProviderRef(localCluster),
-				URL:             url + "/appliers/web",
+				KubeProviderRef:  kubeProviderRef(localCluster),
+				FolderApplierRef: meta.LocalObjectReference{Name: "web"},
 			},
 			Status: v1alpha3.FolderApplyClaimStatus{Source: &v1alpha3.FolderApplyClaimSource{
 				Repository: testRepoURL, Branch: testBranch, Path: name,
@@ -40,21 +41,24 @@ func folderApplyTarget(name, url string) []client.Object {
 	}
 }
 
-// folderApplierRef is the applier the FolderApplyClaim "web" stands for.
+// folderApplierRef is the applier the FolderApplyClaim "checkout" names.
 var folderApplierRef = git.ApplierRef{
-	ApplierClaim: git.ApplierClaimRef{Kind: v1alpha3.ApplierClaimKindFolderApply, Namespace: targetNS, Name: "web"},
-	Cluster:      clusterID(localCluster), Kind: v1alpha3.ApplierKindFolderApplier, Namespace: targetNS, Name: "web",
+	ApplierClaim: git.ApplierClaimRef{
+		Kind: v1alpha3.ApplierClaimKindFolderApply, Namespace: targetNS, Name: "checkout",
+	},
+	Cluster: clusterID(localCluster), Kind: v1alpha3.ApplierKindFolderApplier, Namespace: targetNS, Name: "web",
 }
 
-// A FolderApplier is asked over HTTP, with no client of any cluster: the dispatcher reads its
-// FolderApplyClaim from the control cluster, asks the FolderApplier, and follows its operation to its end.
+// A FolderApplier is asked over HTTP, with no client of any cluster: the dispatcher asks the
+// one its claim names, where folder-apply is served, and follows its operation to its end.
 func TestDispatcher_AsksAFolderApplierOverHTTPAndFollowsItsOperation(t *testing.T) {
 	stub := &stubApplier{t: t, describe: protocol.Describe{
 		Protocol: protocol.Version, Repository: testRepoURL, Branch: testBranch, Path: "apps",
 	}}
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
-	f := newDispatcherFixture(t, folderApplyTarget("apps", srv.URL))
+	f := newDispatcherFixture(t, folderApplyTarget("apps"))
+	f.dispatcher.FolderApplyAccess = FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, applierToken)}
 
 	req := request(folderApplierRef, v1alpha3.ApplyReasonForeignCommit, "apps")
 	req.Token = "tok-1"

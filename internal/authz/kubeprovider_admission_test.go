@@ -351,6 +351,31 @@ func claimOn(cluster, applierNamespace string) configv1alpha3.ApplierClaim {
 	}
 }
 
+// A FolderApplier is always in its claim's own namespace, and the grant must give that one like any other
+// applier's.
+func TestApplierClaimAdmitted_AFolderApplierNeedsItsNamespaceAllowed(t *testing.T) {
+	claim := &configv1alpha3.FolderApplyClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: "apps"},
+		Spec: configv1alpha3.FolderApplyClaimSpec{
+			KubeProviderRef:  meta.NamespacedObjectReference{Name: "hub", Namespace: platformNS},
+			FolderApplierRef: meta.LocalObjectReference{Name: "web"},
+		},
+	}
+	for scope, allowed := range map[configv1alpha3.ScopeNamespace]bool{
+		"{consumer.namespace}": true, "flux-system": false,
+	} {
+		provider := providerNamed("hub", mirrorFrom(testNS))
+		provider.Spec.AllowedApplierClaims = grantList([]configv1alpha3.KubeProviderApplierClaimGrant{
+			appliersFrom([]configv1alpha3.ScopeNamespace{scope}, testNS),
+		})
+		reader := fake.NewClientBuilder().WithScheme(admissionScheme(t)).
+			WithObjects(provider, namespaceLabeled(nil)).Build()
+		decision, err := ApplierClaimAdmitted(context.Background(), reader, claim)
+		require.NoError(t, err)
+		assert.Equal(t, allowed, decision.Allowed, "%s: %s", scope, decision.Message)
+	}
+}
+
 // appliersFrom is a grant that admits namespaces by name to hold appliers in scope.
 func appliersFrom(
 	scope []configv1alpha3.ScopeNamespace,

@@ -4,26 +4,30 @@ package applier
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
 // The token is read anew for every call: the kubelet renews it while the process runs.
 func TestFolderApply_ReadsTheTokenForEveryCall(t *testing.T) {
 	w, stub := newApplierFixtureWithToken(t, "an expired token")
-	verdict := w.Validate(context.Background(), claimRef)
+	verdict := w.Validate(context.Background(), applierRef)
 	require.Equal(t, ReasonDescribeRefused, verdict.Reason, verdict.Message)
 
-	require.NoError(t, os.WriteFile(w.TokenFile, []byte(applierToken), 0o600))
-	verdict = w.Validate(context.Background(), claimRef)
+	require.NoError(t, os.WriteFile(w.access.TokenFile, []byte(applierToken), 0o600))
+	verdict = w.Validate(context.Background(), applierRef)
 	require.True(t, verdict.OK, verdict.Message)
-	started, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "tok-1"})
+	started, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-1"})
 	require.NoError(t, err)
 	require.NoError(t, started.Unconfirmed)
 	require.Len(t, stub.applied, 1)
@@ -32,7 +36,7 @@ func TestFolderApply_ReadsTheTokenForEveryCall(t *testing.T) {
 // Without the token mounted the claim is not Configured, and says which token is missing.
 func TestFolderApply_WithoutItsTokenTheClaimIsNotConfigured(t *testing.T) {
 	w, _ := newApplierFixtureWithToken(t, "")
-	verdict := w.Validate(context.Background(), claimRef)
+	verdict := w.Validate(context.Background(), applierRef)
 	assert.False(t, verdict.OK)
 	assert.Equal(t, ReasonTokenNotFound, verdict.Reason)
 	assert.Contains(t, verdict.Message, v1alpha3.FolderApplyTokenAudience)
@@ -43,19 +47,64 @@ func TestFolderApply_WithoutItsTokenTheClaimIsNotConfigured(t *testing.T) {
 func TestFolderApply_TheRequestCarriesTheFilesReadForTheAppliersFolder(t *testing.T) {
 	w, stub := newApplierFixture(t)
 	files := map[string][]byte{"apps/web/settings.yaml": []byte("kind: ConfigMap\n")}
-	_, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "tok-1",
+	_, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-1",
 		Files: &git.RequestFiles{Path: "apps/web", Files: files}})
 	require.NoError(t, err)
 	require.Len(t, stub.applied, 1)
 	assert.Equal(t, files, stub.applied[0].Files)
 
-	_, err = w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "tok-2",
+	_, err = w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-2",
 		Files: &git.RequestFiles{Path: "apps", Files: files}})
 	require.ErrorContains(t, err, "the files were read for folder apps")
 	assert.False(t, isPermanent(err), "tried again once the claim publishes the folder")
 
-	_, err = w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "tok-3",
+	_, err = w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-3",
 		Files: &git.RequestFiles{Err: os.ErrNotExist}})
 	require.Error(t, err)
 	assert.Len(t, stub.applied, 1, "nothing more was sent")
+}
+
+// The token and the request's files go to the endpoint the installation names and nowhere else: a redirect
+// is an answer like any other refusal, for every call a claim's FolderApplier gets.
+func TestFolderApply_ARedirectIsNeverFollowedWithTheToken(t *testing.T) {
+	var leaked atomic.Int64
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Add(1) }))
+	t.Cleanup(elsewhere.Close)
+	redirects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer "+applierToken, r.Header.Get("Authorization"))
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirects.Close)
+	w := NewFolderApply(FolderApplyAccess{URL: redirects.URL, TokenFile: mountToken(t, applierToken)})
+	at, err := w.endpoint(applierRef)
+	require.NoError(t, err)
+
+	verdict := w.Validate(context.Background(), applierRef)
+	assert.Equal(t, ReasonDescribeRefused, verdict.Reason, verdict.Message)
+	var answered answeredError
+	require.ErrorAs(t, w.post(context.Background(), at, []byte("{}")), &answered)
+	assert.Equal(t, http.StatusTemporaryRedirect, answered.status)
+	sink := newReportSink()
+	_, err = w.requestReported(context.Background(), at, Ask{Reports: sink.reports},
+		protocol.Request{ID: "tok-1", ExpectKey: make([]byte, protocol.KeyBytes)}, []byte("{}"), Started{})
+	require.ErrorAs(t, err, &answered)
+	// The judge's own calls go through the client it is given.
+	require.NoError(t, w.readyReports(context.Background(), at, sink.reports))
+	resp, err := sink.reports.Dispatcher.HTTP.Get(at)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
+
+	assert.Zero(t, leaked.Load(), "a request reached the host the redirect names")
+}
+
+// Without folder-apply in the installation there is nowhere to ask, and the claim says so.
+func TestFolderApply_WithoutFolderApplyInstalledTheClaimIsNotConfigured(t *testing.T) {
+	w := NewFolderApply(FolderApplyAccess{TokenFile: mountToken(t, applierToken)})
+	verdict := w.Validate(context.Background(), applierRef)
+	assert.False(t, verdict.OK)
+	assert.Equal(t, ReasonFolderApplyNotInstalled, verdict.Reason)
+	require.NoError(t, verdict.Err)
+	_, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t"})
+	assert.True(t, isPermanent(err))
 }

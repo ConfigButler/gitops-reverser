@@ -46,7 +46,7 @@ spec:
           branch: it applies that folder, with server-side apply, at the commit
           GitOps Reverser names in a request, and reports each write it makes. It
           applies only when asked. The applier process reconciles it and serves its
-          protocol at /appliers/<namespace>/<name>; a FolderApplyClaim names that URL.
+          protocol; a FolderApplyClaim in its namespace names it.
           Who may ask it is RBAC: the verbs "describe", "apply" and "plan" on
           folderappliers.
         properties:

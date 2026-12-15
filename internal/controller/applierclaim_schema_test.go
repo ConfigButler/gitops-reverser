@@ -54,8 +54,8 @@ var _ = Describe("Applier claim schema", func() {
 		return &configbutleraiv1alpha3.FolderApplyClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 			Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
-				KubeProviderRef: meta.NamespacedObjectReference{Name: "hub"},
-				URL:             "http://applier.example:8080",
+				KubeProviderRef:  meta.NamespacedObjectReference{Name: "hub"},
+				FolderApplierRef: meta.LocalObjectReference{Name: "web"},
 			},
 		}
 	}
@@ -82,6 +82,10 @@ var _ = Describe("Applier claim schema", func() {
 		noKustomization := flux("flux-no-ks")
 		noKustomization.Spec.KustomizationRef.Name = ""
 		Expect(create(noKustomization)).To(MatchError(ContainSubstring("spec.kustomizationRef.name must not be empty")))
+
+		noFolderApplier := applyClaim("folder-apply-no-applier")
+		noFolderApplier.Spec.FolderApplierRef.Name = ""
+		Expect(create(noFolderApplier)).To(MatchError(ContainSubstring("spec.folderApplierRef.name must not be empty")))
 	})
 
 	// An applier claim no GitTarget names adopts nothing, so it carries no finalizer and deletes at once;
@@ -127,12 +131,11 @@ var _ = Describe("Applier claim schema", func() {
 		Expect(update(argoClaim, func() { argoClaim.Spec.ApplicationRef.Namespace = "elsewhere" })).
 			To(MatchError(ContainSubstring("spec.applicationRef is immutable")))
 
-		// An apply in flight is followed at the url it was asked at: another url has no record of
-		// it.
+		// An apply in flight is followed by asking its FolderApplier: another has no record of it.
 		claim := applyClaim("folder-apply-immutable")
 		Expect(create(claim)).To(Succeed())
-		Expect(update(claim, func() { claim.Spec.URL = "http://other.example:8080" })).
-			To(MatchError(ContainSubstring("spec.url is immutable")))
+		Expect(update(claim, func() { claim.Spec.FolderApplierRef.Name = "other" })).
+			To(MatchError(ContainSubstring("spec.folderApplierRef is immutable")))
 		Expect(update(claim, func() { claim.Spec.KubeProviderRef.Name = "other" })).
 			To(MatchError(ContainSubstring("spec.kubeProviderRef is immutable")))
 		Expect(update(claim, func() {

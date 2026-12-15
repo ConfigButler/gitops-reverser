@@ -25,7 +25,7 @@ certificate. No secret is shared.
 flowchart LR
     subgraph op["Operator pod: ServiceAccount gitops-reverser"]
         GT["GitTarget<br/>spec.applierClaimRef"]
-        WA["FolderApplyClaim<br/>url, how to authenticate"]
+        WA["FolderApplyClaim<br/>which FolderApplier to ask"]
         BW["Branch worker<br/>decides when to apply"]
         DSP["Dispatcher<br/>sends requests, reads reports"]
         GITCRED["Git write credentials"]
@@ -58,15 +58,18 @@ keys or write the applied cluster, and nothing in the applier's pod can push to 
 | Object | Lives with | Read by | Says |
 | --- | --- | --- | --- |
 | `GitTarget` | Operator | Operator | Which applier applies its folder: `spec.applierClaimRef: {kind: FolderApplyClaim, name}` |
-| `FolderApplyClaim` | Operator | Operator | Where to send requests. Its `status.operation` is the operator's record of the attempt it asked for |
+| `FolderApplyClaim` | Operator | Operator | Which `FolderApplier` to ask, in its own namespace. Its `status.operation` is the operator's record of the attempt it asked for |
 | `FolderApplier` | Applier | Applier | What to apply (repository, branch, path), as whom, prune, decryption. Its status records the operation, the inventory, the last plan and the last run, for the applier and for a person with `kubectl` |
 | Key Secret | Applier | Applier only | The SOPS private keys, in Flux's layout |
 
 ## The calls
 
-Three calls, all under the URL in `FolderApplyClaim.spec.url`, for example
+Three calls, all under one URL: where the installation serves folder-apply (the operator's
+`--folder-apply-url`, which the chart sets to its Service), then `/appliers/<namespace>/<name>` of the
+`FolderApplier`, for example
 `https://gitops-reverser-folder-apply.flux-system.svc:9443/appliers/team-a/web`. Every call carries the
-operator's ServiceAccount token ([who may call](#who-may-call-and-who-answers)).
+operator's ServiceAccount token ([who may call](#who-may-call-and-who-answers)), so nothing a user
+creates names that host, and the operator follows no redirect from it.
 
 | Call | Who sends it | Answer |
 | --- | --- | --- |
@@ -350,7 +353,8 @@ metadata:
   name: web
   namespace: team-a
 spec:
-  url: https://gitops-reverser-folder-apply.flux-system.svc:9443/appliers/team-a/web
+  folderApplierRef:
+    name: web
 ---
 apiVersion: configbutler.ai/v1alpha3
 kind: GitTarget

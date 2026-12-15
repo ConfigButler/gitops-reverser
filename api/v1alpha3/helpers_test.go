@@ -188,11 +188,11 @@ func TestNewApplierClaim_KnowsEveryKind(t *testing.T) {
 	assert.Nil(t, NewApplierClaim("CustomClaim"))
 }
 
-// A FolderApplyClaim stands for its FolderApplier: it is its own applier, reads its binding from what
-// the FolderApplier answered, shares no source and suspends nothing.
-func TestFolderApplyClaim_IsItsOwnApplierAndHoldsNothing(t *testing.T) {
+// A FolderApplyClaim names a FolderApplier of its own namespace, reads its binding from what that
+// FolderApplier answered, shares no source and suspends nothing.
+func TestFolderApplyClaim_NamesAnApplierOfItsNamespaceAndHoldsNothing(t *testing.T) {
 	w := &FolderApplyClaim{}
-	w.Namespace, w.Name = "team-a", "web"
+	w.Namespace, w.Name, w.Spec.FolderApplierRef.Name = "team-a", "checkout", "web"
 	assert.Equal(t, "team-a/web", w.Applier().String())
 	_, _, known := w.SourceBinding()
 	assert.False(t, known, "nothing answered yet")

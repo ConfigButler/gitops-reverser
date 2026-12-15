@@ -174,7 +174,8 @@ Every case runs under both strategies, in
 | An edit after a recovery's plan takes a field, then the recovery's write is lost | The write drops the field and is planned again as sent: it is judged by the fields it sent |
 | An object is deleted, held by a finalizer, between the read and the write | The read after the conflict finds it terminating: the write is refused |
 | The report breaks off and the run is still going, or the applier does not answer, when the wait ends | Its objects stay held, and no next request is sent until the run's end is confirmed |
-| The applier cannot read its stored state when a run starts | The run fails and stores nothing: the inventory and plan stay as they were |
+| The applier cannot read its stored state when a run starts | No run starts and nothing is stored: the inventory and plan stay as they were, and the worker asks again |
+| The applier cannot store a run's end | Describe answers the end the report said, and stores it as soon as the store takes it. Should the applier die first, the run is `Interrupted` and asked again |
 
 The one limit accepted, and pinned by its own test: a write that never lands while someone else's
 lands in its place carrying exactly the commit's values is taken for the applier's write. Only that
@@ -618,11 +619,11 @@ with `kind: FolderApplyClaim`.
 
 | Field | Meaning |
 | --- | --- |
-| `spec.url` | Where requests go: for our applier, its Service and the `FolderApplier`'s name |
+| `spec.folderApplierRef` | The `FolderApplier` to ask, by name, in the claim's own namespace. Where folder-apply is served is the installation's to say (`--folder-apply-url`): the operator's token goes there and nowhere else |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 
-The spec is immutable but for `spec.catchUpAfter`: an apply in flight is followed at the url it
-was asked at, and another url has no record of it. Delete and recreate the claim to change one.
+The spec is immutable but for `spec.catchUpAfter`: an apply in flight is followed by asking its
+`FolderApplier`, and another has no record of it. Delete and recreate the claim to change one.
 
 On the applier's side, `FolderApplier`, namespaced, reconciled by the applier, never by the
 operator.

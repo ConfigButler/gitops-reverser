@@ -64,6 +64,9 @@ spec:
         - --insecure-allow-missing-known-hosts
         # Dev/e2e only: the in-cluster Gitea serves Git over plain HTTP. Never set this in production.
         - --insecure-allow-git-http
+        # Where FolderApplyClaims are asked: the folder-apply the e2e suite deploys beside the operator
+        # (test/e2e/folder_apply_e2e_test.go). Dev/e2e only: plain HTTP, which shows the token on the way.
+        - --folder-apply-url=http://folder-apply.gitops-reverser.svc:8080
         command:
         - /manager
         env:

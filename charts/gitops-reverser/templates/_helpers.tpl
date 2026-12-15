@@ -152,6 +152,13 @@ the suffix: without it, they would be rendered over the operator's own. 50 leave
 {{- end }}
 
 {{/*
+Where GitOps Reverser reaches folder-apply: its Service. The only place it sends its folder-apply token.
+*/}}
+{{- define "gitops-reverser.folderApplyURL" -}}
+{{- printf "%s://%s.%s.svc:%d" (ternary "https" "http" .Values.folderApply.tls.enabled) (include "gitops-reverser.folderApplyName" .) .Release.Namespace (int .Values.folderApply.port) }}
+{{- end }}
+
+{{/*
 folder-apply's pod labels: its own, so no selector of the operator's matches its pods. The name is cut
 as folderApplyName's is, since a label value is 63 characters too.
 */}}

@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/judge"
@@ -32,8 +31,10 @@ import (
 
 // The FolderApplier (docs/future/folder-apply-plan.md), asked over HTTP with the protocol of
 // internal/folderapply/protocol. GitOps Reverser asks it what it applies (GET {url}, describe), and
-// asks it for an apply (POST {url}/apply). Both present this process's ServiceAccount token. An apply is
-// followed by the operation its describe names.
+// asks it for an apply (POST {url}/apply). Both present this process's ServiceAccount token, so both go
+// to the one endpoint the installation names (FolderApplyAccess) and nowhere else: a FolderApplyClaim
+// only says which FolderApplier to ask there, and a redirect is never followed. An apply is followed by
+// the operation its describe names.
 //
 // The answer to an apply is its report: the (uid, resourceVersion) of each write it makes. When the
 // branch worker asks with somewhere to send it (Ask.Reports), the report is read on a goroutine of its
@@ -41,14 +42,16 @@ import (
 // from edits by it (internal/git/applier_reports.go). An object the report leaves undecided is read
 // from the cluster the FolderApplier applies to, through Cluster.
 //
-// The FolderApplier has no object GitOps Reverser reads: the FolderApplyClaim stands for it, so the client
-// reads the FolderApplyClaim from the control cluster.
+// GitOps Reverser does not read the FolderApplier object: what it applies is what describe answers.
 
 // OutcomeAsked is a request the FolderApplier accepted.
 const OutcomeAsked Outcome = "Asked"
 
 // Configured reasons of a FolderApplyClaim.
 const (
+	// ReasonFolderApplyNotInstalled is a FolderApplyClaim in a process that was not told where folder-apply
+	// is served.
+	ReasonFolderApplyNotInstalled = "FolderApplyNotInstalled"
 	// ReasonTokenNotFound is a FolderApplyClaim in a process that has no token for the applier's audience
 	// mounted.
 	ReasonTokenNotFound = "TokenNotFound"
@@ -59,9 +62,6 @@ const (
 	ReasonProtocolNotSupported = "ProtocolNotSupported"
 )
 
-// kindFolderApplyClaim names the claim in messages.
-const kindFolderApplyClaim = v1alpha3.ApplierClaimKindFolderApply
-
 const (
 	// maxDescribeBytes bounds a describe answer, and maxRefusalBytes what a refusal's message keeps.
 	maxDescribeBytes = 1 << 20
@@ -71,15 +71,9 @@ const (
 	defaultResumePoll  = 5 * time.Second
 )
 
-// FolderApply asks the FolderAppliers of FolderApplyClaims. It reads each FolderApplyClaim through
-// reader, the control cluster, and calls the FolderApplier with HTTP.
+// FolderApply asks FolderAppliers, over HTTP, at the endpoint its access names.
 type FolderApply struct {
-	reader client.Reader
-	// HTTP sends the calls; its timeout bounds each one. Defaults to a client with a 30 second timeout.
-	HTTP *http.Client
-	// TokenFile holds the ServiceAccount token every call presents, read anew for each: the kubelet
-	// renews it. Defaults to DefaultFolderApplyTokenFile.
-	TokenFile string
+	access FolderApplyAccess
 	// Now is the clock request ids are taken from.
 	Now func() time.Time
 	// Cluster reads the cluster the FolderApplier applies to, for the objects its report leaves
@@ -95,72 +89,62 @@ type FolderApply struct {
 
 var _ Client = (*FolderApply)(nil)
 
-// NewFolderApply returns a FolderApply that reads FolderApplyClaims through reader.
-func NewFolderApply(reader client.Reader) *FolderApply {
-	return &FolderApply{reader: reader, HTTP: &http.Client{Timeout: defaultCallTimeout}, Now: time.Now}
-}
-
-// FolderApplyAccess is how this process reaches FolderAppliers: the client that sends the calls, which
-// trusts the certificate the chart mints for the applier, and the token it presents.
+// FolderApplyAccess is how this process reaches FolderAppliers: where the installation serves them, the
+// client that sends the calls, which trusts the certificate the chart mints for the applier, and the
+// token it presents.
 type FolderApplyAccess struct {
-	// HTTP sends the calls; nil is a client with a 30 second timeout and the system's roots.
+	// URL is where folder-apply is served: scheme, host and port. Each FolderApplier is asked under it
+	// (protocol.ApplierURL). Empty when folder-apply is not installed.
+	URL string
+	// HTTP sends the calls; its timeout bounds each one, except the reading of a report. Nil is a client
+	// with a 30 second timeout and the system's roots.
 	HTTP *http.Client
-	// TokenFile is FolderApply.TokenFile.
+	// TokenFile holds the ServiceAccount token every call presents, read anew for each: the kubelet
+	// renews it. Defaults to DefaultFolderApplyTokenFile.
 	TokenFile string
 }
 
-// NewFolderApplyWith returns a FolderApply that reads FolderApplyClaims through reader and reaches their
-// FolderAppliers as access says.
-func NewFolderApplyWith(reader client.Reader, access FolderApplyAccess) *FolderApply {
-	w := NewFolderApply(reader)
-	if access.HTTP != nil {
-		w.HTTP = access.HTTP
+// NewFolderApply returns a FolderApply that reaches FolderAppliers as access says.
+func NewFolderApply(access FolderApplyAccess) *FolderApply {
+	if access.HTTP == nil {
+		access.HTTP = &http.Client{Timeout: defaultCallTimeout}
 	}
-	w.TokenFile = access.TokenFile
-	return w
+	if access.TokenFile == "" {
+		access.TokenFile = DefaultFolderApplyTokenFile
+	}
+	return &FolderApply{access: access, Now: time.Now}
 }
 
 // DefaultFolderApplyTokenFile is where the chart mounts the ServiceAccount token issued for the audience
 // v1alpha3.FolderApplyTokenAudience.
 const DefaultFolderApplyTokenFile = "/var/run/secrets/gitops-reverser/folder-apply/token" //nolint:gosec // a path, no credential
 
-// endpoint is one FolderApplyClaim as a call needs it: where to send, and the file of the token to
-// present.
-type endpoint struct {
-	claim     *v1alpha3.FolderApplyClaim
-	tokenFile string
+// refusedError is a FolderApplier that cannot be asked as configured, or refused to say what it applies:
+// the reason of the claim's Configured condition. Nothing but a change of configuration clears it.
+type refusedError struct {
+	reason, msg string
 }
 
-// tokenError is a ServiceAccount token that cannot be read.
-type tokenError struct{ msg string }
+func (e refusedError) Error() string { return e.msg }
 
-func (e tokenError) Error() string { return e.msg }
-
-// read reads the FolderApplyClaim ref names, and checks that the token to present can be read.
-func (w *FolderApply) read(ctx context.Context, ref types.NamespacedName) (endpoint, error) {
-	claim := &v1alpha3.FolderApplyClaim{}
-	if err := w.reader.Get(ctx, ref, claim); err != nil {
-		return endpoint{}, err
+// endpoint is the URL the FolderApplier ref is asked at. It errs when folder-apply is not installed, or there
+// is no token to present.
+func (w *FolderApply) endpoint(ref types.NamespacedName) (string, error) {
+	if w.access.URL == "" {
+		return "", refusedError{ReasonFolderApplyNotInstalled,
+			"folder-apply is not installed with GitOps Reverser (--folder-apply-url; the chart's folderApply.enabled)"}
 	}
-	t := endpoint{claim: claim, tokenFile: w.tokenFile()}
-	if _, err := t.token(); err != nil {
-		return endpoint{}, tokenError{msg: fmt.Sprintf(
+	if _, err := w.token(); err != nil {
+		return "", refusedError{ReasonTokenNotFound, fmt.Sprintf(
 			"the ServiceAccount token for audience %q is not mounted at %s: %v",
-			v1alpha3.FolderApplyTokenAudience, t.tokenFile, err)}
+			v1alpha3.FolderApplyTokenAudience, w.access.TokenFile, err)}
 	}
-	return t, nil
+	return protocol.ApplierURL(w.access.URL, ref.Namespace, ref.Name), nil
 }
 
-func (w *FolderApply) tokenFile() string {
-	if w.TokenFile != "" {
-		return w.TokenFile
-	}
-	return DefaultFolderApplyTokenFile
-}
-
-// token reads the ServiceAccount token the endpoint presents.
-func (t endpoint) token() (string, error) {
-	raw, err := os.ReadFile(t.tokenFile)
+// token reads the ServiceAccount token every call presents.
+func (w *FolderApply) token() (string, error) {
+	raw, err := os.ReadFile(w.access.TokenFile)
 	if err != nil {
 		return "", err
 	}
@@ -171,83 +155,63 @@ func (t endpoint) token() (string, error) {
 	return token, nil
 }
 
-// describeError is a describe call the FolderApplier refused, or answered with something else than a describe.
-type describeError struct {
-	reason, msg string
+// describe asks the FolderApplier ref names what it applies.
+func (w *FolderApply) describe(ctx context.Context, ref types.NamespacedName) (string, protocol.Describe, error) {
+	at, err := w.endpoint(ref)
+	if err != nil {
+		return "", protocol.Describe{}, err
+	}
+	d, err := w.describeAt(ctx, at)
+	return at, d, err
 }
 
-func (e describeError) Error() string { return e.msg }
-
-// describe asks the FolderApplier what it applies.
-func (w *FolderApply) describe(ctx context.Context, t endpoint) (protocol.Describe, error) {
-	url := strings.TrimRight(t.claim.Spec.URL, "/")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func (w *FolderApply) describeAt(ctx context.Context, at string) (protocol.Describe, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, at, nil)
 	if err != nil {
 		return protocol.Describe{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := w.authorized(t, w.http()).Do(req)
+	resp, err := w.client(w.access.HTTP.Timeout).Do(req)
 	if err != nil {
 		return protocol.Describe{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return protocol.Describe{}, describeError{ReasonDescribeRefused,
-			fmt.Sprintf("GET %s answered %s: the FolderApplier must answer what it applies", url, resp.Status)}
+		return protocol.Describe{}, refusedError{ReasonDescribeRefused,
+			fmt.Sprintf("GET %s answered %s: the FolderApplier must answer what it applies", at, resp.Status)}
 	}
 	var d protocol.Describe
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDescribeBytes)).Decode(&d); err != nil {
-		return protocol.Describe{}, describeError{ReasonDescribeRefused,
-			fmt.Sprintf("GET %s answered no describe: %v", url, err)}
+		return protocol.Describe{}, refusedError{ReasonDescribeRefused,
+			fmt.Sprintf("GET %s answered no describe: %v", at, err)}
 	}
 	if d.Protocol != protocol.Version {
-		return protocol.Describe{}, describeError{ReasonProtocolNotSupported,
-			fmt.Sprintf("GET %s answered protocol %d; GitOps Reverser speaks %d", url, d.Protocol, protocol.Version)}
+		return protocol.Describe{}, refusedError{ReasonProtocolNotSupported,
+			fmt.Sprintf("GET %s answered protocol %d; GitOps Reverser speaks %d", at, d.Protocol, protocol.Version)}
 	}
 	if d.Repository == "" || d.Branch == "" {
-		return protocol.Describe{}, describeError{ReasonUnsupportedSource,
-			fmt.Sprintf("GET %s names no repository and branch it applies", url)}
+		return protocol.Describe{}, refusedError{ReasonUnsupportedSource,
+			fmt.Sprintf("GET %s names no repository and branch it applies", at)}
 	}
 	return d, nil
 }
 
-// Validate answers a FolderApplyClaim's Configured condition: its token can be read, and the
-// FolderApplier answers what it applies.
+// Validate answers a FolderApplyClaim's Configured condition: folder-apply is installed, its token can be
+// read, and the FolderApplier ref names answers what it applies.
 func (w *FolderApply) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
-	t, err := w.read(ctx, ref)
-	if verdict, failed := readVerdict(ref, err); failed {
-		return verdict
-	}
-	d, err := w.describe(ctx, t)
-	var refused describeError
+	_, d, err := w.describe(ctx, ref)
+	var refused refusedError
 	switch {
 	case errors.As(err, &refused):
 		return Verdict{Reason: refused.reason, Message: refused.msg}
 	case err != nil:
 		return Verdict{Reason: ReasonCheckFailed, Err: err,
-			Message: fmt.Sprintf("could not ask %s %s what it applies: %v", kindFolderApplyClaim, ref, err)}
+			Message: fmt.Sprintf("could not ask FolderApplier %s what it applies: %v", ref, err)}
 	}
 	return Verdict{
-		OK: true, Reason: ReasonSucceeded, Source: folderApplySource(t.claim, d),
-		Message: fmt.Sprintf("the FolderApplier at %s applies %s of branch %q of %s",
-			t.claim.Spec.URL, displayPath(d.Path), d.Branch, d.Repository),
-	}
-}
-
-// readVerdict is the verdict of a failed read of the FolderApplyClaim or the token, and whether it failed.
-func readVerdict(ref types.NamespacedName, err error) (Verdict, bool) {
-	var token tokenError
-	switch {
-	case err == nil:
-		return Verdict{}, false
-	case errors.As(err, &token):
-		return Verdict{Reason: ReasonTokenNotFound, Message: token.msg}, true
-	case apierrors.IsNotFound(err):
-		return Verdict{Reason: ReasonApplierNotFound,
-			Message: fmt.Sprintf("%s %s not found", kindFolderApplyClaim, ref)}, true
-	default:
-		return Verdict{Reason: ReasonCheckFailed, Err: err,
-			Message: fmt.Sprintf("could not read %s %s: %v", kindFolderApplyClaim, ref, err)}, true
+		OK: true, Reason: ReasonSucceeded, Source: folderApplySource(ref, d),
+		Message: fmt.Sprintf("FolderApplier %s applies %s of branch %q of %s",
+			ref, displayPath(d.Path), d.Branch, d.Repository),
 	}
 }
 
@@ -260,11 +224,11 @@ func displayPath(path string) string {
 
 // folderApplySource is what a describe answer says the FolderApplier applies. The dependency graph is
 // told it applies its folder as a Flux Kustomization would (a kustomization when the folder has one,
-// every YAML file below it otherwise): Declaration draws one, named as the FolderApplyClaim.
-func folderApplySource(claim *v1alpha3.FolderApplyClaim, d protocol.Describe) *Source {
+// every YAML file below it otherwise): Declaration draws one, named as the FolderApplier.
+func folderApplySource(ref types.NamespacedName, d protocol.Describe) *Source {
 	source := &Source{
 		URL: d.Repository, Revision: d.Branch, Path: d.Path,
-		Declaration: folderApplyDeclaration(claim, d.Path),
+		Declaration: folderApplyDeclaration(ref, d.Path),
 	}
 	if op := d.Operation; op != nil && op.Commit != "" {
 		switch op.Phase {
@@ -277,15 +241,15 @@ func folderApplySource(claim *v1alpha3.FolderApplyClaim, d protocol.Describe) *S
 	return source
 }
 
-// folderApplyDeclaration is the Flux Kustomization the dependency graph draws for a FolderApplyClaim that
+// folderApplyDeclaration is the Flux Kustomization the dependency graph draws for a FolderApplier that
 // applies path (depgraph.DeclarationOf's form).
-func folderApplyDeclaration(claim *v1alpha3.FolderApplyClaim, path string) string {
+func folderApplyDeclaration(ref types.NamespacedName, path string) string {
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": v1alpha3.ApplierKindKustomization,
-		"metadata": map[string]any{"namespace": claim.Namespace, "name": claim.Name},
+		"metadata": map[string]any{"namespace": ref.Namespace, "name": ref.Name},
 		"spec": map[string]any{
 			"path": path, "prune": true,
-			"sourceRef": map[string]any{"kind": "GitRepository", "name": claim.Name},
+			"sourceRef": map[string]any{"kind": "GitRepository", "name": ref.Name},
 		},
 	})
 	if err != nil {
@@ -299,7 +263,7 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	if ask.Commit == "" {
 		return Started{}, permanentError{errors.New("no commit to apply: the remote does not carry the branch")}
 	}
-	t, d, err := w.bound(ctx, ref, ask.Want)
+	at, d, err := w.bound(ctx, ref, ask.Want)
 	if err != nil {
 		return Started{}, err
 	}
@@ -318,7 +282,7 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	if err != nil {
 		return Started{}, err
 	}
-	if err := w.readyReports(ctx, t, ask.Reports); err != nil {
+	if err := w.readyReports(ctx, at, ask.Reports); err != nil {
 		return Started{}, err
 	}
 	if !ask.holds() {
@@ -332,19 +296,19 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	}
 	started := Started{Outcome: OutcomeAsked, Token: ask.Token, Commit: ask.Commit}
 	if ask.Reports != nil {
-		return w.requestReported(ctx, t, ask, req, body, started)
+		return w.requestReported(ctx, at, ask, req, body, started)
 	}
-	return w.requestUnreported(ctx, t, body, started)
+	return w.requestUnreported(ctx, at, body, started)
 }
 
 // requestUnreported sends an apply request whose report nobody reads: only its answer counts.
 func (w *FolderApply) requestUnreported(
 	ctx context.Context,
-	t endpoint,
+	at string,
 	body []byte,
 	started Started,
 ) (Started, error) {
-	err := w.post(ctx, t, body)
+	err := w.post(ctx, at, body)
 	var answered answeredError
 	switch {
 	case err == nil:
@@ -360,42 +324,34 @@ func (w *FolderApply) requestUnreported(
 	}
 }
 
-// bound reads the FolderApplyClaim and asks its FolderApplier what it applies, and errs, permanently, when that
-// is not want or cannot be used.
-func (w *FolderApply) bound(ctx context.Context, ref types.NamespacedName, want Binding) (endpoint, protocol.Describe,
+// bound asks the FolderApplier ref names what it applies, and errs, permanently, when that is not want or
+// cannot be used.
+func (w *FolderApply) bound(ctx context.Context, ref types.NamespacedName, want Binding) (string, protocol.Describe,
 	error) {
-	t, err := w.read(ctx, ref)
-	var token tokenError
-	switch {
-	case errors.As(err, &token):
-		return endpoint{}, protocol.Describe{}, permanentError{err}
-	case err != nil:
-		return endpoint{}, protocol.Describe{}, err
-	}
-	d, err := w.describe(ctx, t)
-	var refused describeError
+	at, d, err := w.describe(ctx, ref)
+	var refused refusedError
 	switch {
 	case errors.As(err, &refused):
-		return endpoint{}, protocol.Describe{}, permanentError{err}
+		return "", protocol.Describe{}, permanentError{err}
 	case err != nil:
-		return endpoint{}, protocol.Describe{}, err
+		return "", protocol.Describe{}, err
 	}
 	if !repourl.Same(d.Repository, want.RepositoryURL) || d.Branch != want.Branch {
-		return endpoint{}, protocol.Describe{}, permanentError{fmt.Errorf(
-			"the FolderApplier at %s applies branch %q of %s, not %s of %s",
-			t.claim.Spec.URL, d.Branch, d.Repository, want.Branch, want.RepositoryURL)}
+		return "", protocol.Describe{}, permanentError{fmt.Errorf(
+			"FolderApplier %s applies branch %q of %s, not %s of %s",
+			ref, d.Branch, d.Repository, want.Branch, want.RepositoryURL)}
 	}
-	return t, d, nil
+	return at, d, nil
 }
 
 // readyReports points the judge's dispatcher at the FolderApplier, and follows a run whose report broke
 // off to its end: it may still write, so no request goes until it has ended. Nothing for a request
 // with no report.
-func (w *FolderApply) readyReports(ctx context.Context, t endpoint, reports *git.ApplyReports) error {
+func (w *FolderApply) readyReports(ctx context.Context, at string, reports *git.ApplyReports) error {
 	if reports == nil {
 		return nil
 	}
-	reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.authorized(t, w.http()))
+	reports.Dispatcher.SetEndpoint(at, w.client(w.access.HTTP.Timeout))
 	reports.Dispatcher.SetLive(w.live(reports))
 	return reports.Dispatcher.Ready(ctx)
 }
@@ -429,9 +385,9 @@ func (w *FolderApply) resume(ctx context.Context, ref types.NamespacedName, ask 
 		}
 	}()
 	for {
-		t, d, err := w.described(ctx, ref)
+		at, d, err := w.describe(ctx, ref)
 		if err == nil {
-			ask.Reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.authorized(t, w.http()))
+			ask.Reports.Dispatcher.SetEndpoint(at, w.client(w.access.HTTP.Timeout))
 			ask.Reports.Dispatcher.SetLive(w.live(ask.Reports))
 			// Without the files a plan of the run's commit cannot be made: an object it would decide
 			// stays held, never mirrored.
@@ -466,16 +422,6 @@ func requestFiles(files *git.RequestFiles, d protocol.Describe) (map[string][]by
 	return files.Files, nil
 }
 
-// described reads the FolderApplyClaim ref names and asks its FolderApplier what it applies.
-func (w *FolderApply) described(ctx context.Context, ref types.NamespacedName) (endpoint, protocol.Describe, error) {
-	t, err := w.read(ctx, ref)
-	if err != nil {
-		return endpoint{}, protocol.Describe{}, err
-	}
-	d, err := w.describe(ctx, t)
-	return t, d, err
-}
-
 func (w *FolderApply) resumePoll() time.Duration {
 	if w.ResumePoll > 0 {
 		return w.ResumePoll
@@ -487,14 +433,14 @@ func (w *FolderApply) resumePoll() time.Duration {
 // begins just before it is sent, and the report is read into it on a goroutine of its own, for as long
 // as the run lasts, under ask.Follow. Only the wait for the answer's headers is bounded by ctx, the
 // attempt's.
-func (w *FolderApply) requestReported(ctx context.Context, t endpoint, ask Ask, req protocol.Request, body []byte,
+func (w *FolderApply) requestReported(ctx context.Context, at string, ask Ask, req protocol.Request, body []byte,
 	started Started) (Started, error) {
 	d := ask.Reports.Dispatcher
 	follow := ask.Follow
 	if follow == nil {
 		follow = context.WithoutCancel(ctx)
 	}
-	url := strings.TrimRight(t.claim.Spec.URL, "/") + "/apply"
+	url := at + "/apply"
 	sendCtx, cancelSend := context.WithCancel(follow)
 	hreq, err := http.NewRequestWithContext(sendCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -505,7 +451,7 @@ func (w *FolderApply) requestReported(ctx context.Context, t endpoint, ask Ask, 
 	hreq.Header.Set("Accept", protocol.ContentType)
 	stop := context.AfterFunc(ctx, cancelSend)
 	d.Begin(req, nil)
-	resp, err := w.authorized(t, &http.Client{Transport: w.http().Transport}).Do(hreq)
+	resp, err := w.client(0).Do(hreq)
 	stop()
 	if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBytes))
@@ -543,26 +489,31 @@ func followReport(ctx context.Context, done context.CancelFunc, abandoned <-chan
 	_, _ = d.Follow(ctx, req, resp, sendErr)
 }
 
-// authorized is a client that presents the endpoint's token on every call, on top of base's transport
-// and timeout. A report is read with a base with no timeout: for as long as the run lasts, bounded by
-// the request's context.
-func (w *FolderApply) authorized(t endpoint, base *http.Client) *http.Client {
-	return &http.Client{Transport: bearerTransport{endpoint: t, next: base.Transport}, Timeout: base.Timeout}
+// client is how every call to a FolderApplier is made: with the token presented, and following no redirect,
+// which would carry the token and the request's files to whatever host the answer names. A redirect is an
+// answer like any other that is not a success. A timeout of zero is for a report, which is read for as long
+// as the run lasts, bounded by the request's context.
+func (w *FolderApply) client(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport:     bearerTransport{token: w.token, next: w.access.HTTP.Transport},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       timeout,
+	}
 }
 
-// bearerTransport presents the endpoint's ServiceAccount token on each request, read anew each time.
+// bearerTransport presents the ServiceAccount token on each request, read anew each time.
 type bearerTransport struct {
-	endpoint endpoint
-	next     http.RoundTripper
+	token func() (string, error)
+	next  http.RoundTripper
 }
 
 func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	token, err := b.endpoint.token()
+	token, err := b.token()
 	if err != nil {
 		if r.Body != nil {
 			_ = r.Body.Close()
 		}
-		return nil, fmt.Errorf("read the token at %s: %w", b.endpoint.tokenFile, err)
+		return nil, fmt.Errorf("read the ServiceAccount token: %w", err)
 	}
 	authorized := r.Clone(r.Context())
 	authorized.Header.Set("Authorization", "Bearer "+token)
@@ -640,14 +591,14 @@ func (e answeredError) permanent() bool {
 }
 
 // post sends an apply request. Any 2xx is accepted; the body of a report stream is not read.
-func (w *FolderApply) post(ctx context.Context, t endpoint, body []byte) error {
-	url := strings.TrimRight(t.claim.Spec.URL, "/") + "/apply"
+func (w *FolderApply) post(ctx context.Context, at string, body []byte) error {
+	url := at + "/apply"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return answeredError{url: url, status: http.StatusBadRequest, text: err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.authorized(t, w.http()).Do(req)
+	resp, err := w.client(w.access.HTTP.Timeout).Do(req)
 	if err != nil {
 		return err
 	}
@@ -665,11 +616,7 @@ func (w *FolderApply) post(ctx context.Context, t endpoint, body []byte) error {
 // this process did not send, never reached the FolderApplier when its describe names no running
 // operation and none of the request's: it is then asked again.
 func (w *FolderApply) Progress(ctx context.Context, ref types.NamespacedName, s *Started) (Progress, error) {
-	t, err := w.read(ctx, ref)
-	if err != nil {
-		return Progress{}, err
-	}
-	d, err := w.describe(ctx, t)
+	_, d, err := w.describe(ctx, ref)
 	if err != nil {
 		return Progress{}, err
 	}
@@ -699,11 +646,4 @@ func operationProgress(op protocol.Operation) Progress {
 	default:
 		return Progress{Outcome: git.ApplyRunning}
 	}
-}
-
-func (w *FolderApply) http() *http.Client {
-	if w.HTTP != nil {
-		return w.HTTP
-	}
-	return http.DefaultClient
 }

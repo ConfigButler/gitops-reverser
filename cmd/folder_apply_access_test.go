@@ -52,7 +52,7 @@ func get(t *testing.T, c *http.Client, url string) error {
 	return err
 }
 
-// The client trusts the CA in the file the chart mounts, and follows it when cert-manager rotates
+// The client trusts the CA in the file the chart mounts and no other, and follows it when cert-manager rotates
 // it: a call to an applier whose certificate the file does not hold is refused, and succeeds once the
 // file holds it.
 func TestFolderApplierAccess_TrustsTheMountedCAAndFollowsItsRotation(t *testing.T) {
@@ -60,8 +60,9 @@ func TestFolderApplierAccess_TrustsTheMountedCAAndFollowsItsRotation(t *testing.
 	t.Cleanup(applier.Close)
 	caFile := filepath.Join(t.TempDir(), "ca.crt")
 	require.NoError(t, os.WriteFile(caFile, otherCA(t), 0o600))
-	access, err := folderApplyAccess("/token", caFile)
+	access, err := folderApplyAccess(applier.URL, "/token", caFile)
 	require.NoError(t, err)
+	require.Equal(t, applier.URL, access.URL)
 	require.Equal(t, "/token", access.TokenFile)
 	require.Error(t, get(t, access.HTTP, applier.URL), "a certificate the mounted CA did not sign")
 
@@ -75,12 +76,41 @@ func TestFolderApplierAccess_TrustsTheMountedCAAndFollowsItsRotation(t *testing.
 func TestFolderApplierAccess_WithoutTheFileOrWithABrokenOne(t *testing.T) {
 	applier := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(applier.Close)
-	access, err := folderApplyAccess("/token", filepath.Join(t.TempDir(), "absent"))
+	access, err := folderApplyAccess("", "/token", filepath.Join(t.TempDir(), "absent"))
 	require.NoError(t, err)
 	require.Error(t, get(t, access.HTTP, applier.URL))
 
 	broken := filepath.Join(t.TempDir(), "ca.crt")
 	require.NoError(t, os.WriteFile(broken, []byte("not a certificate"), 0o600))
-	_, err = folderApplyAccess("/token", broken)
+	_, err = folderApplyAccess("", "/token", broken)
 	require.Error(t, err)
+}
+
+// The endpoint is the one place the token is sent, so it is a host and nothing a caller could bend.
+func TestFolderApplierAccess_TheEndpointIsASchemeAndAHost(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+	for _, ok := range []string{"", "https://folder-apply.gitops-reverser.svc:9443", "http://folder-apply:8080"} {
+		_, err := folderApplyAccess(ok, "/token", absent)
+		require.NoError(t, err, ok)
+	}
+	for _, bad := range []string{"folder-apply:9443", "ftp://folder-apply", "https://", "https://user:pw@folder-apply",
+		"https://folder-apply/appliers", "https://folder-apply?to=elsewhere", "https://folder apply"} {
+		_, err := folderApplyAccess(bad, "/token", absent)
+		require.ErrorContains(t, err, "--folder-apply-url", bad)
+		require.NotContains(t, err.Error(), "pw")
+	}
+}
+
+// folder-apply is a Service of this cluster: the token never goes by way of a proxy the process is
+// configured with.
+func TestFolderApplierAccess_NoProxyIsUsed(t *testing.T) {
+	transport, err := (&reloadingTransport{file: filepath.Join(t.TempDir(), "absent"),
+		base: http.DefaultTransport.(*http.Transport)}).current() //nolint:forcetypeassert // the standard library's
+	require.NoError(t, err)
+	require.NotNil(t, transport.Proxy, "the standard transport uses one")
+	access, err := folderApplyAccess("", "/token", filepath.Join(t.TempDir(), "absent"))
+	require.NoError(t, err)
+	transport, err = access.HTTP.Transport.(*reloadingTransport).current() //nolint:forcetypeassert // made above
+	require.NoError(t, err)
+	require.Nil(t, transport.Proxy)
 }

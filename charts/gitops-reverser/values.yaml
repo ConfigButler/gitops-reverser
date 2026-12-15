@@ -142,9 +142,11 @@ applierAccess:
 
 # folder-apply, GitOps Reverser's own applier, in a Deployment and ServiceAccount of its own: it
 # applies a FolderApplier's folder when GitOps Reverser asks through a FolderApplyClaim, and reports each
-# write it makes. It holds the cluster write access; GitOps Reverser holds the Git credentials. Off
-# unless asked for. A FolderApplyClaim reaches it at
-# https://<release>-folder-apply.<namespace>.svc:<port>/appliers/<namespace>/<name>.
+# write it makes. It holds the cluster write access; GitOps Reverser holds the Git credentials. GitOps
+# Reverser is told where this Service is (--folder-apply-url) and sends its token nowhere else; a
+# FolderApplyClaim names only the FolderApplier, in its own namespace.
+# Off unless asked for, and not for production yet: when GitOps Reverser and folder-apply both stop in the
+# middle of an apply, the part of the commit that had not been applied yet can be reverted in Git.
 folderApply:
   enabled: false
   image:

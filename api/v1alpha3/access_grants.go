@@ -196,19 +196,20 @@ type KubeProviderGitTargetGrant struct {
 	ClusterResources []ClusterResourceIdentity `json:"clusterResources,omitempty"`
 }
 
-// KubeProviderApplierClaimGrant admits the FluxClaims and ArgoCDClaims of some
-// namespaces to hold an applier through a KubeProvider, and bounds the
-// namespaces that applier may be in.
+// KubeProviderApplierClaimGrant admits the applier claims (FluxClaims,
+// ArgoCDClaims and FolderApplyClaims) of some namespaces to hold an applier
+// through a KubeProvider, and bounds the namespaces that applier may be in.
 type KubeProviderApplierClaimGrant struct {
-	// ConsumerNamespaces are the namespaces whose FluxClaims and ArgoCDClaims this
-	// grant admits. from: "Same" is this KubeProvider's namespace.
+	// ConsumerNamespaces are the namespaces whose applier claims this grant
+	// admits. from: "Same" is this KubeProvider's namespace.
 	// +required
 	ConsumerNamespaces ConsumerNamespaces `json:"consumerNamespaces"`
 
 	// ApplierNamespaces are the namespaces, in this KubeProvider's cluster, where
-	// the Kustomization or Application of an admitted applier claim may be: exact
-	// names, "{consumer.namespace}" for the namespace named like the claim's, or
-	// "*" for every namespace. The scope is the union over every grant admitting
+	// the Kustomization, Application or FolderApplier of an admitted applier claim
+	// may be: exact names, "{consumer.namespace}" for the namespace named like the
+	// claim's, or "*" for every namespace. A FolderApplier is always in its
+	// claim's own namespace. The scope is the union over every grant admitting
 	// the claim, checked when the claim reconciles and when a grant changes. An
 	// applier outside it is refused (ApplierNamespaceNotAllowed), and a claim
 	// holding it hands it back.

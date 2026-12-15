@@ -136,8 +136,8 @@ type Dispatcher struct {
 	// report can name an object of a kind no event showed the resource of. Nil leaves such an object
 	// held until an event names it.
 	ApplierDiscovery func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error)
-	// FolderApplyAccess is how a FolderApplier is reached: the client that trusts its certificate, and the
-	// token presented to it.
+	// FolderApplyAccess is how a FolderApplier is reached: where folder-apply is served, the client that
+	// trusts its certificate, and the token presented to it.
 	FolderApplyAccess FolderApplyAccess
 
 	runMu    sync.RWMutex
@@ -451,11 +451,11 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 	}
 }
 
-// clientOf is the Client for an applier: a FolderApplier's, which reads its FolderApplyClaim from
-// the control cluster, or one over the client of the cluster the applier lives in.
+// clientOf is the Client for an applier: a FolderApplier's, which asks folder-apply, or one over the
+// client of the cluster the applier lives in.
 func (d *Dispatcher) clientOf(ctx context.Context, ref git.ApplierRef) (Client, error) {
 	if ref.Kind == v1alpha3.ApplierKindFolderApplier {
-		folderApply := NewFolderApplyWith(d.reader, d.FolderApplyAccess)
+		folderApply := NewFolderApply(d.FolderApplyAccess)
 		folderApply.Now = d.Now
 		return folderApply, nil
 	}

@@ -1,5 +1,5 @@
-# A FolderApplyClaim asks folder-apply, GitOps Reverser's own applier, over HTTP to apply
-# example-target's folder: the FolderApplier of folderapplier.yaml. It needs the chart's
+# A FolderApplyClaim asks folder-apply, GitOps Reverser's own applier, to apply example-target's folder
+# through the FolderApplier of folderapplier.yaml. It needs the chart's
 # folderApply.enabled. Name the claim from the GitTarget with
 # spec.applierClaimRef: {kind: FolderApplyClaim, name: example-claim}.
 apiVersion: configbutler.ai/v1alpha3
@@ -14,8 +14,8 @@ spec:
   kubeProviderRef:
     name: local
     namespace: gitops-reverser
-  # The Service and port the chart renders for a release named gitops-reverser in the namespace
-  # gitops-reverser, then /appliers/<namespace>/<name> of the FolderApplier.
+  # The FolderApplier to ask, in this namespace. Where folder-apply is served comes from the installation.
   # GitOps Reverser presents its own ServiceAccount token, and the chart grants that ServiceAccount the
   # verbs (folderApply.allowOperator): there is no Secret to create.
-  url: https://gitops-reverser-folder-apply.gitops-reverser.svc:9443/appliers/default/example-applier
+  folderApplierRef:
+    name: example-applier

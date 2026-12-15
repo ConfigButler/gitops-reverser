@@ -290,7 +290,7 @@ cluster.
 
 **Applier claim.** This operator's resource that declares GitOps Reverser should take and retain
 control of when one applier applies: a `FluxClaim` (`spec.kustomizationRef`), an `ArgoCDClaim`
-(`spec.applicationRef`) or a `FolderApplyClaim` (`spec.url`), each with the `KubeProvider` that reaches
+(`spec.applicationRef`) or a `FolderApplyClaim` (`spec.folderApplierRef`), each with the `KubeProvider` that reaches
 it, or that the `FolderApplier` applies to. That control covers apply
 timing and nothing else: the applier still fetches, renders, applies, prunes and reports health.
 The applier claim does not say when to apply either; the branch worker decides that. Among applier

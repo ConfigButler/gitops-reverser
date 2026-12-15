@@ -17,8 +17,7 @@ import (
 // only when asked, so there is no suspend to keep and nothing to hand back,
 // and the claim carries no finalizer and no InControl condition.
 
-// FolderApplyClaimSpec says where a FolderApplyClaim reaches its
-// FolderApplier.
+// FolderApplyClaimSpec names the FolderApplier a FolderApplyClaim asks.
 type FolderApplyClaimSpec struct {
 	// Why a KubeProvider for an applier reached over HTTP: the FolderApplier
 	// writes the cluster it applies to, and that cluster's KubeProvider decides
@@ -37,25 +36,27 @@ type FolderApplyClaimSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.kubeProviderRef is immutable; delete and recreate the FolderApplyClaim to apply elsewhere"
 	KubeProviderRef meta.NamespacedObjectReference `json:"kubeProviderRef"`
 
-	// Why immutable: an apply in flight is followed by asking the url where it
-	// stands. A url changed mid-apply would ask an endpoint with no record of it,
-	// and the apply would never end. The spec is immutable wherever a change could
-	// not be followed safely; catchUpAfter alone is a knob.
+	// Why a name and no URL: every request carries GitOps Reverser's own
+	// ServiceAccount token, so whoever chose the URL would choose who receives it.
+	// Where folder-apply is served is the installation's to say
+	// (--folder-apply-url). And why no namespace: the token may ask every
+	// FolderApplier its RBAC allows, so a claim reaching into another namespace
+	// would lend that permission to whoever can create the claim.
+	//
+	// Why immutable: an apply in flight is followed by asking its FolderApplier
+	// where it stands, and another one has no record of it. The spec is immutable
+	// wherever a change could not be followed safely; catchUpAfter alone is a knob.
 
-	// URL is the FolderApplier's endpoint. GitOps Reverser asks it what it
-	// applies with GET on the URL, and asks for an apply with POST on the URL
-	// followed by "/apply". Every request carries GitOps Reverser's own
-	// ServiceAccount token, issued for the audience "folder-apply", and a Role
-	// must grant that ServiceAccount the verbs "describe" and "apply" on the
-	// folderappliers object. Use "https", which keeps the token from being
-	// read on the way. The applier runs in the same cluster as GitOps
-	// Reverser. Immutable: delete and recreate the FolderApplyClaim to change
-	// it.
+	// FolderApplierRef names the FolderApplier to ask, in this
+	// FolderApplyClaim's namespace. The KubeProvider's
+	// spec.allowedApplierClaims must list this namespace in applierNamespaces,
+	// and RBAC must grant GitOps Reverser's ServiceAccount the verbs "describe",
+	// "apply" and "plan" on it; the chart grants them. Immutable: delete and
+	// recreate the FolderApplyClaim to change it.
 	// +required
-	// +kubebuilder:validation:MaxLength=2048
-	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.url is immutable; delete and recreate the FolderApplyClaim to ask another FolderApplier"
-	URL string `json:"url"`
+	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.folderApplierRef.name must not be empty"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.folderApplierRef is immutable; delete and recreate the FolderApplyClaim to ask another FolderApplier"
+	FolderApplierRef meta.LocalObjectReference `json:"folderApplierRef"`
 
 	// CatchUpAfter is how long the FolderApplier stays behind the branch after
 	// a push of GitOps Reverser's own before an apply of the tip is asked for,
@@ -90,11 +91,11 @@ type FolderApplyClaimStatus struct {
 	// Ready, Reconciling and Stalled follow kstatus.
 	//
 	// Configured is True when an eligible GitTarget names this FolderApplyClaim,
-	// its KubeProvider admits it, the signing Secret holds a key, and the
-	// FolderApplier answers what it applies: the repository and branch an
-	// eligible GitTarget writes, and a folder. An eligible GitTarget is in
-	// this namespace, is admitted by its KubeProviders, and writes that
-	// branch.
+	// its KubeProvider admits it, no FolderApplyClaim created earlier holds the
+	// FolderApplier, and the FolderApplier answers what it applies: the
+	// repository and branch an eligible GitTarget writes, and a folder. An
+	// eligible GitTarget is in this namespace, is admitted by its KubeProviders,
+	// and writes that branch.
 	//
 	// A FolderApplyClaim no GitTarget names asks nothing and is Ready=True, reason
 	// NotReferenced.
@@ -154,7 +155,7 @@ type FolderApplyClaimSource struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
-// +kubebuilder:printcolumn:name="URL",type=string,JSONPath=`.spec.url`
+// +kubebuilder:printcolumn:name="FolderApplier",type=string,JSONPath=`.spec.folderApplierRef.name`
 // +kubebuilder:printcolumn:name="Operation",type=string,JSONPath=`.status.operation.phase`
 // +kubebuilder:printcolumn:name="Commit",type=string,JSONPath=`.status.operation.commit`,priority=1
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.spec.kubeProviderRef.name`,priority=1
@@ -218,10 +219,10 @@ func (t *FolderApplyClaim) KubeProviderKey() types.NamespacedName {
 // ApplierKind is FolderApplier.
 func (t *FolderApplyClaim) ApplierKind() string { return ApplierKindFolderApplier }
 
-// Applier is the FolderApplyClaim itself: the FolderApplier has no object
-// GitOps Reverser reads, and is reached through this object's spec.
+// Applier is spec.folderApplierRef, in the FolderApplyClaim's own namespace.
+// GitOps Reverser does not read that object: it asks folder-apply for it.
 func (t *FolderApplyClaim) Applier() types.NamespacedName {
-	return types.NamespacedName{Namespace: t.Namespace, Name: t.Name}
+	return types.NamespacedName{Namespace: t.Namespace, Name: t.Spec.FolderApplierRef.Name}
 }
 
 // SourceBinding is status.source's repository and branch.

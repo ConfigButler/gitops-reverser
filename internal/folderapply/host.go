@@ -9,11 +9,9 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/types"
-)
 
-// PathPrefix is where the applier process serves each FolderApplier's protocol:
-// {PathPrefix}{namespace}/{name}.
-const PathPrefix = "/appliers/"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
+)
 
 // Caller is who a request came from, as the authenticator found it.
 type Caller struct {
@@ -31,7 +29,7 @@ type Authorizer interface {
 }
 
 // Host serves the protocol of every FolderApplier the applier process reconciles, each under
-// {PathPrefix}{namespace}/{name}. It authenticates a caller before it reads anything of the request,
+// {protocol.PathPrefix}{namespace}/{name}. It authenticates a caller before it reads anything of the request,
 // and every refusal, an unknown FolderApplier and an unauthenticated caller included, answers 404, as
 // an unknown path does.
 type Host struct {
@@ -112,9 +110,9 @@ func (h *Host) allowed(r *http.Request, key types.NamespacedName, verb Verb) boo
 	return h.Authorizer.Allowed(r.Context(), caller, key, verb)
 }
 
-// splitPath reads {PathPrefix}{namespace}/{name}{/rest} into the FolderApplier's key and the rest.
+// splitPath reads {protocol.PathPrefix}{namespace}/{name}{/rest} into the FolderApplier's key and the rest.
 func splitPath(p string) (types.NamespacedName, string, bool) {
-	rest, ok := strings.CutPrefix(p, PathPrefix)
+	rest, ok := strings.CutPrefix(p, protocol.PathPrefix)
 	if !ok {
 		return types.NamespacedName{}, "", false
 	}

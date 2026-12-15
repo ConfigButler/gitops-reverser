@@ -406,7 +406,8 @@ func TestObserveApplierClaim_AFolderApplyClaimNeedsNoAudit(t *testing.T) {
 	claim := &configbutleraiv1alpha3.FolderApplyClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a", Generation: 1},
 		Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
-			KubeProviderRef: claimProviderRef(claimLocalProvider), URL: "http://applier.example",
+			KubeProviderRef:  claimProviderRef(claimLocalProvider),
+			FolderApplierRef: meta.LocalObjectReference{Name: "web"},
 		},
 	}
 	claim.Status.Conditions = []metav1.Condition{

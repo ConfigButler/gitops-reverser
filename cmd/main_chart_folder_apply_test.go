@@ -3,7 +3,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -113,6 +113,9 @@ func TestChartFolderApply_RendersNothingUnlessTurnedOn(t *testing.T) {
 	for _, v := range operator.Spec.Template.Spec.Volumes {
 		require.NotEqual(t, "folder-apply-token", v.Name)
 	}
+	for _, arg := range operator.Spec.Template.Spec.Containers[0].Args {
+		require.NotContains(t, arg, "--folder-apply-url")
+	}
 }
 
 // Turned on, the applier runs with its own selector, so no Service of the operator's reaches its pods;
@@ -139,6 +142,8 @@ func TestChartFolderApply_RendersTheApplierBesideTheOperator(t *testing.T) {
 	}
 	require.Contains(t, volumes, "folder-apply-token")
 	require.Contains(t, volumes, "folder-apply-ca")
+	require.Contains(t, operator.Spec.Template.Spec.Containers[0].Args,
+		"--folder-apply-url=https://gitops-reverser-folder-apply.gitops-reverser.svc:9443")
 
 	require.Len(t, applier.Spec.Template.Spec.Containers, 1)
 	require.Contains(t, applier.Spec.Template.Spec.Containers[0].Args,
@@ -188,22 +193,29 @@ func TestChartFolderApply_LongNamesKeepItApartFromTheOperator(t *testing.T) {
 	}
 }
 
-// The FolderApplyClaim sample, and the one in the configuration guide, reach the applier the chart
-// installs: its Service and port, the FolderApplier of the sample beside it. The
-// FolderApplier applies the folder the quickstart GitTarget writes.
-func TestFolderApplyClaimExamples_ReachTheAppliersTheChartInstalls(t *testing.T) {
-	var values struct {
-		FolderApply struct {
-			Port int `json:"port"`
-		} `json:"folderApply"`
-	}
-	readYAML(t, "../charts/gitops-reverser/values.yaml", &values)
+// The operator is told the Service the chart renders, whatever the release, its port and its TLS: the URL is
+// where it sends its token.
+func TestChartFolderApply_TheOperatorIsToldTheServiceTheChartRenders(t *testing.T) {
+	long := strings.Repeat("a", 63)
+	objects := renderChart(t, "folderApply.enabled=true", "folderApply.port=10443", "folderApply.tls.enabled=false",
+		"fullnameOverride="+long)
+	operator, ok := named(objects, "Deployment", long)
+	require.True(t, ok)
+	service := strings.Repeat("a", 50) + "-folder-apply"
+	_, ok = named(objects, "Service", service)
+	require.True(t, ok)
+	require.Contains(t, operator.Spec.Template.Spec.Containers[0].Args,
+		"--folder-apply-url=http://"+service+".gitops-reverser.svc:10443")
+}
+
+// The FolderApplyClaim sample names the FolderApplier of the sample beside it, and that one applies the
+// folder the quickstart GitTarget writes.
+func TestFolderApplyClaimExamples_FitTogether(t *testing.T) {
 	var applier v1alpha3.FolderApplier
 	readYAML(t, "../config/samples/folderapplier.yaml", &applier)
 	var claim v1alpha3.FolderApplyClaim
 	readYAML(t, "../config/samples/folderapplyclaim.yaml", &claim)
-	service := fmt.Sprintf("https://gitops-reverser-folder-apply.gitops-reverser.svc:%d", values.FolderApply.Port)
-	require.Equal(t, fmt.Sprintf("%s/appliers/%s/%s", service, applier.Namespace, applier.Name), claim.Spec.URL)
+	require.Equal(t, types.NamespacedName{Namespace: applier.Namespace, Name: applier.Name}, claim.Applier())
 
 	var target v1alpha3.GitTarget
 	readYAML(t, "../config/samples/quickstart-gittarget.yaml", &target)
@@ -214,13 +226,6 @@ func TestFolderApplyClaimExamples_ReachTheAppliersTheChartInstalls(t *testing.T)
 	require.Equal(t, provider.Spec.URL, applier.Spec.Repository)
 	require.Equal(t, branch.Spec.Branch, applier.Spec.Branch)
 	require.Equal(t, target.Spec.Path, applier.Spec.Path)
-
-	guide, err := os.ReadFile("../docs/configuration.md")
-	require.NoError(t, err)
-	_, example, ok := strings.Cut(string(guide), "kind: FolderApplyClaim\n")
-	require.True(t, ok)
-	example, _, _ = strings.Cut(example, "```")
-	require.Contains(t, example, "url: "+service+"/appliers/team-a/checkout")
 }
 
 func readYAML(t *testing.T, path string, into any) {

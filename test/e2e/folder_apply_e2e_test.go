@@ -12,8 +12,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// folder-apply (cmd/folder-apply), deployed in the spec's namespace, applying the folder of
-// a GitTarget that mirrors through a KubeProvider no audit fact reaches: its audit route is its default,
+// folder-apply (cmd/folder-apply), deployed beside the operator where --folder-apply-url names it, applying
+// the folder of a GitTarget that mirrors through a KubeProvider no audit fact reaches: its audit route is its default,
 // which the cluster's API server never posts under. The FolderApplyClaim presents GitOps Reverser's
 // ServiceAccount token, which the applier checks with a TokenReview and a SubjectAccessReview. The
 // applier reports every write it makes, and that report, not audit, tells its writes from edits:
@@ -29,7 +29,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		kubeProvider = "folder-apply-no-audit"
 		destName     = "folder-apply-dest"
 		ruleName     = "folder-apply-rule"
-		claimName    = "folder-apply"
+		claimName    = "folder-apply-claim"
 		applierName  = "web"
 		gitPath      = "apps/folder-apply"
 		pushedName   = "folder-apply-pushed"
@@ -68,7 +68,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		cleanupNamespacedResource(testNs, folderApplyClaimResource, claimName)
 		cleanupNamespacedResource(testNs, "folderapplier", applierName)
 		deleteGitProvider(testNs, providerName)
-		deleteFolderApplyClusterAccess(testNs)
+		removeFolderApply(testNs)
 		cleanupNamespace(testNs)
 	})
 
@@ -87,7 +87,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
 		By("creating a FolderApplyClaim no GitTarget names: it is Ready, and asks nothing")
-		createFolderApplyClaim(testNs, claimName, folderApplyURL(testNs, applierName), kubeProvider)
+		createFolderApplyClaim(testNs, claimName, applierName, kubeProvider)
 		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Ready", "True", "NotReferenced", "")
 		Expect(readFolderApplierOperation(Default, testNs, applierName)).To(Equal("||"), "no run was asked for")
 
@@ -189,14 +189,9 @@ const folderApplyClaimResource = "folderapplyclaim"
 // (_folder-apply-loaded); never pulled.
 const folderApplyImage = "folder-apply:e2e"
 
-// folderApplyService names folder-apply's Deployment, ServiceAccount and Service in a spec's
-// namespace.
+// folderApplyService names folder-apply's Deployment, ServiceAccount and Service in the operator's
+// namespace: the host --folder-apply-url names (config/deployment.yaml).
 const folderApplyService = "folder-apply"
-
-// folderApplyURL is where folder-apply in namespace serves the FolderApplier name.
-func folderApplyURL(namespace, name string) string {
-	return fmt.Sprintf("http://%s.%s.svc:8080/appliers/%s/%s", folderApplyService, namespace, namespace, name)
-}
 
 // applyKubeProviderWithoutAudit applies a KubeProvider in namespace reaching the operator's own cluster
 // through the kubeconfig Secret of its name. Its audit route is its default, which this cluster's API
@@ -223,7 +218,7 @@ spec:
 	Expect(err).NotTo(HaveOccurred(), "failed to apply KubeProvider %s/%s", namespace, name)
 }
 
-// deployFolderApply runs folder-apply in namespace, over plain HTTP, with what it needs: read
+// deployFolderApply runs folder-apply in the operator's namespace, over plain HTTP, with what it needs: read
 // FolderAppliers and write their status, check its callers (system:auth-delegator), and write
 // ConfigMaps in namespace. GitOps Reverser's ServiceAccount may ask the FolderAppliers of namespace.
 func deployFolderApply(namespace string) {
@@ -233,7 +228,7 @@ func deployFolderApply(namespace string) {
 kind: ServiceAccount
 metadata:
   name: %[1]s
-  namespace: %[2]s
+  namespace: %[3]s
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -252,14 +247,14 @@ kind: ClusterRoleBinding
 metadata:
   name: %[2]s-%[1]s
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: %[2]s-%[1]s}
-subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[2]s}]
+subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[3]s}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: %[2]s-%[1]s-auth-delegator
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:auth-delegator"}
-subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[2]s}]
+subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[3]s}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -277,7 +272,7 @@ metadata:
   name: %[1]s-apply
   namespace: %[2]s
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: %[1]s-apply}
-subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[2]s}]
+subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[3]s}]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -301,7 +296,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: %[1]s
-  namespace: %[2]s
+  namespace: %[3]s
 spec:
   replicas: 1
   selector:
@@ -331,21 +326,24 @@ apiVersion: v1
 kind: Service
 metadata:
   name: %[1]s
-  namespace: %[2]s
+  namespace: %[3]s
 spec:
   selector: {app: %[1]s}
   ports:
     - port: 8080
       targetPort: 8080
 `, name, namespace, resolveE2ENamespace(), folderApplyImage)
-	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
+	// No namespace on the command line: the manifest names two.
+	_, err := kubectlRunWithStdin("", manifest, "apply", "-f", "-")
 	Expect(err).NotTo(HaveOccurred(), "failed to deploy folder-apply")
-	_, err = kubectlRunInNamespace(namespace, "rollout", "status", "deployment/"+name, "--timeout=3m")
+	_, err = kubectlRunInNamespace(resolveE2ENamespace(), "rollout", "status", "deployment/"+name, "--timeout=3m")
 	Expect(err).NotTo(HaveOccurred(), "folder-apply must become ready")
 }
 
-// deleteFolderApplyClusterAccess removes the cluster-scoped grants deployFolderApply made.
-func deleteFolderApplyClusterAccess(namespace string) {
+// removeFolderApply removes what deployFolderApply made outside namespace.
+func removeFolderApply(namespace string) {
+	_, _ = kubectlRunInNamespace(resolveE2ENamespace(), "delete", "--ignore-not-found",
+		"deployment/"+folderApplyService, "service/"+folderApplyService, "serviceaccount/"+folderApplyService)
 	name := namespace + "-" + folderApplyService
 	_, _ = kubectlRun("delete", "clusterrolebinding", name, name+"-auth-delegator", "--ignore-not-found")
 	_, _ = kubectlRun("delete", "clusterrole", name, "--ignore-not-found")
@@ -368,9 +366,9 @@ spec:
 	Expect(err).NotTo(HaveOccurred(), "failed to apply FolderApplier %s/%s", namespace, name)
 }
 
-// createFolderApplyClaim creates the FolderApplyClaim name in namespace, for the FolderApplier at url,
+// createFolderApplyClaim creates the FolderApplyClaim name in namespace, for the FolderApplier applier,
 // through the KubeProvider kubeProvider of namespace.
-func createFolderApplyClaim(namespace, name, url, kubeProvider string) {
+func createFolderApplyClaim(namespace, name, applier, kubeProvider string) {
 	GinkgoHelper()
 	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
 kind: FolderApplyClaim
@@ -380,8 +378,9 @@ metadata:
 spec:
   kubeProviderRef:
     name: %s
-  url: %s
-`, name, namespace, kubeProvider, url)
+  folderApplierRef:
+    name: %s
+`, name, namespace, kubeProvider, applier)
 	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
 	Expect(err).NotTo(HaveOccurred(), "failed to create FolderApplyClaim %s/%s", namespace, name)
 }

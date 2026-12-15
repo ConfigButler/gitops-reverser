@@ -184,12 +184,12 @@ The `FolderApplier` applies only when asked, and answers what it applies. See [f
 | Field | Default | What it does |
 |---|---|---|
 | `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
-| `url` | **required** | The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Every call carries GitOps Reverser's own ServiceAccount token, so use `https` |
+| `folderApplierRef` | **required** | The `FolderApplier` to ask, by `name`, in this namespace, which must be in the `applierNamespaces` the `KubeProvider` gives it, as it is by default. Where folder-apply is served is the installation's to say, not the claim's. Immutable |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
 
 ### `FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply
 
-Served by folder-apply at `/appliers/<namespace>/<name>`, the URL a `FolderApplyClaim` names.
+Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` in its namespace names it.
 
 | Field | Default | What it does |
 |---|---|---|
@@ -2109,17 +2109,27 @@ folder-apply is GitOps Reverser's own applier: a service in the cluster that ser
 per folder. It never fetches from Git: GitOps Reverser sends it the files. A `FolderApplyClaim` asks one
 `FolderApplier` to apply, over HTTP, with [its protocol](future/folder-apply-protocol.md). The
 `FolderApplier` applies only when asked, so the claim holds nothing: it has no finalizer and no
-`InControl` condition, and deleting it leaves the `FolderApplier` as it is.
+`InControl` condition, and deleting it leaves the `FolderApplier` as it is. One claim asks a
+`FolderApplier`; a second one naming it reports `HeldByAnotherClaim`.
+
+**Not for production yet.** The chart installs it only with `folderApply.enabled`. One case is not
+built: when GitOps Reverser and folder-apply both stop in the middle of an apply, GitOps Reverser
+mirrors the cluster as it finds it once they are back, so the part of the commit that had not been
+applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
 
 - **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
   `FolderApplier` applies, the `path` of its folder, and its last `operation`. The claim is
   `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
-  `UnsupportedSource` or `TokenNotFound` otherwise, and each `GitTarget` naming it must write
-  that repository and branch, inside that folder.
+  `UnsupportedSource`, `TokenNotFound` or `FolderApplyNotInstalled` otherwise, and each `GitTarget`
+  naming it must write that repository and branch, inside that folder.
 - **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `commit`, `reason`
   and `mode: apply`. The apply is done once the operation describe names is the request's `id` and
   has ended (`Succeeded`, `Failed` or `Interrupted`). A `4xx` answer other than `408`, `409` and
   `429` is a refusal no retry changes; anything else is tried again by the branch worker.
+- **One endpoint, and the token goes nowhere else.** `{url}` is `/appliers/<namespace>/<name>` at the
+  operator's `--folder-apply-url`, which the chart sets to the Service it renders. No object a user
+  creates can change it, a redirect is never followed, no proxy is used, and the certificate must be
+  signed by the CA the chart mounts.
 - **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
   token, issued for the audience `folder-apply` and renewed by the kubelet. The applier asks the API
   server whose token it is, and whether RBAC lets that ServiceAccount `describe`, `apply` or `plan` this
@@ -2143,8 +2153,8 @@ spec:
   kubeProviderRef:             # the cluster the FolderApplier applies to
     name: local
     namespace: gitops-reverser
-  # <release>-folder-apply.<namespace>.svc:<folderApply.port>, then the FolderApplier's namespace/name
-  url: https://gitops-reverser-folder-apply.gitops-reverser.svc:9443/appliers/team-a/checkout
+  folderApplierRef:            # the FolderApplier to ask, in this namespace
+    name: checkout
 ```
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes

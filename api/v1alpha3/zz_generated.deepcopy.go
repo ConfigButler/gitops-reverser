@@ -1368,6 +1368,7 @@ func (in *FolderApplyClaimSource) DeepCopy() *FolderApplyClaimSource {
 func (in *FolderApplyClaimSpec) DeepCopyInto(out *FolderApplyClaimSpec) {
 	*out = *in
 	out.KubeProviderRef = in.KubeProviderRef
+	out.FolderApplierRef = in.FolderApplierRef
 	if in.CatchUpAfter != nil {
 		in, out := &in.CatchUpAfter, &out.CatchUpAfter
 		*out = new(v1.Duration)

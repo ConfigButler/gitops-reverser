@@ -71,10 +71,10 @@ type KubeProviderSpec struct {
 	// +kubebuilder:default={{consumerNamespaces: {from: Same}, sourceNamespaces: {"{consumer.namespace}"}}}
 	AllowedGitTargets []KubeProviderGitTargetGrant `json:"allowedGitTargets"`
 
-	// AllowedApplierClaims says which FluxClaims and ArgoCDClaims may hold an
-	// applier through this KubeProvider, and in which namespaces that applier
-	// may be (applierNamespaces). A namespace in allowedGitTargets gets no
-	// applier access from that.
+	// AllowedApplierClaims says which applier claims (FluxClaims, ArgoCDClaims
+	// and FolderApplyClaims) may hold an applier through this KubeProvider, and
+	// in which namespaces that applier may be (applierNamespaces). A namespace
+	// in allowedGitTargets gets no applier access from that.
 	//
 	// - Omitted: the claims in this KubeProvider's namespace, holding appliers
 	//   in the namespace of the same name.

@@ -334,10 +334,11 @@ kinds:
           The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own
           namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace.
           It needs no audit route
-      - path: url
+      - path: folderApplierRef
         doc: >-
-          The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply`
-          asks for an apply. Every call carries GitOps Reverser's own ServiceAccount token, so use `https`
+          The `FolderApplier` to ask, by `name`, in this namespace, which must be in the
+          `applierNamespaces` the `KubeProvider` gives it, as it is by default. Where folder-apply is
+          served is the installation's to say, not the claim's. Immutable
       - path: catchUpAfter
         doc: >-
           As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of
@@ -346,7 +347,7 @@ kinds:
 
   - kind: FolderApplier
     title: "`FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply"
-    intro: "Served by folder-apply at `/appliers/<namespace>/<name>`, the URL a `FolderApplyClaim` names."
+    intro: "Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` in its namespace names it."
     fields:
       - path: repository
         doc: >-

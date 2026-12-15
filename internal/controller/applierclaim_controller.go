@@ -392,7 +392,7 @@ func (r *ApplierClaimReconciler) applierVerdict(
 ) claimCheck {
 	kind, ref, cluster := claim.ApplierKind(), claim.Applier(), claim.KubeProviderKey().String()
 	if kind == configbutleraiv1alpha3.ApplierKindFolderApplier {
-		verdict := applier.NewFolderApplyWith(r.Client, r.FolderApplyAccess).Validate(ctx, ref)
+		verdict := applier.NewFolderApply(r.FolderApplyAccess).Validate(ctx, ref)
 		return r.judgeVerdict(ctx, claim, targets, refs, verdict)
 	}
 	if r.ApplierClients == nil {

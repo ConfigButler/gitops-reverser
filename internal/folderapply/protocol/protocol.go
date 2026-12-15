@@ -15,11 +15,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 )
 
 // Version is the protocol version a request and a describe answer carry. A rollout can run an old
 // operator beside a new applier, so each side refuses a version it does not speak.
 const Version = 1
+
+// PathPrefix is where the applier process serves each FolderApplier's calls:
+// {PathPrefix}{namespace}/{name}.
+const PathPrefix = "/appliers/"
+
+// ApplierURL is where the applier process served at base answers for one FolderApplier. The namespace
+// and name are one path segment each, whatever they hold.
+func ApplierURL(base, namespace, name string) string {
+	return strings.TrimRight(base, "/") + PathPrefix + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+}
 
 // Mode says what an apply request asks for.
 type Mode string

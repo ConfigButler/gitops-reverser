@@ -96,7 +96,7 @@ func (p *process) call(
 		reader = bytes.NewReader(nil)
 	}
 	req, err := http.NewRequestWithContext(context.Background(), method,
-		p.url+PathPrefix+key.Namespace+"/"+key.Name+rest, reader)
+		p.url+protocol.PathPrefix+key.Namespace+"/"+key.Name+rest, reader)
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
@@ -227,12 +227,39 @@ func TestProcess_ASpecChangeReachesTheServedApplier(t *testing.T) {
 	require.Equal(t, 10*time.Minute, p.host.Applier(key).Timeout())
 }
 
+// A FolderApplier deleted and created again under its name starts with nothing of the one before it: not the
+// inventory of a run still going, nor of one whose end could not be stored.
+func TestProcess_AFolderApplierCreatedAgainTakesNothingOver(t *testing.T) {
+	ctx := context.Background()
+	p := startProcess(t)
+	ns := startAPIServer(t).namespace(t, "process-again")
+	key := p.folderApplier(t, ns)
+	p.reconcile(t, key)
+	before := p.host.Applier(key)
+	p.reconcile(t, key)
+	require.Same(t, before, p.host.Applier(key), "the same object keeps its applier")
+
+	// Deleted and created again before the process reconciled either.
+	da := p.get(t, key)
+	require.NoError(t, p.client.Delete(ctx, &da))
+	p.folderApplier(t, ns)
+	ended := State{Operation: &protocol.Operation{ID: "run-1", Commit: "c1", Phase: protocol.PhaseSucceeded},
+		Inventory: []InventoryEntry{{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "old", UID: "u"}}}
+	before.saveEnd(ctx, ended)
+	p.reconcile(t, key)
+	require.NotSame(t, before, p.host.Applier(key))
+	d, err := p.host.Applier(key).Describe(ctx)
+	require.NoError(t, err)
+	require.Nil(t, d.Operation)
+	require.Empty(t, p.get(t, key).Status.Inventory)
+}
+
 // The store keeps a plan event's expected values and the inventory across a load.
 func TestStatusStore_KeepsTheStateItSaves(t *testing.T) {
 	p := startProcess(t)
 	ns := startAPIServer(t).namespace(t, "process-store")
 	key := p.folderApplier(t, ns)
-	store := StatusStore{Client: p.client, Key: key}
+	store := StatusStore{Client: p.client, Key: key, UID: p.get(t, key).UID}
 	ref := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "settings"}
 	want := State{
 		Inventory: []InventoryEntry{{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "settings", UID: "u1"}},

@@ -21,13 +21,28 @@ import (
 type StatusStore struct {
 	Client client.Client
 	Key    types.NamespacedName
+	// UID is the FolderApplier's. One created again under its name may apply another folder: an inventory
+	// stored in it would have its prune delete what that folder never held.
+	UID types.UID
+}
+
+// read reads the FolderApplier, and errs when it is gone or is another under the same name.
+func (s StatusStore) read(ctx context.Context) (*v1alpha3.FolderApplier, error) {
+	da := &v1alpha3.FolderApplier{}
+	if err := s.Client.Get(ctx, s.Key, da); err != nil {
+		return nil, fmt.Errorf("read FolderApplier %s: %w", s.Key, err)
+	}
+	if da.UID != s.UID {
+		return nil, fmt.Errorf("FolderApplier %s was deleted and created again", s.Key)
+	}
+	return da, nil
 }
 
 // Load reads the state from the FolderApplier's status.
 func (s StatusStore) Load(ctx context.Context) (State, error) {
-	var da v1alpha3.FolderApplier
-	if err := s.Client.Get(ctx, s.Key, &da); err != nil {
-		return State{}, fmt.Errorf("read FolderApplier %s: %w", s.Key, err)
+	da, err := s.read(ctx)
+	if err != nil {
+		return State{}, err
 	}
 	return stateOf(da.Status), nil
 }
@@ -35,12 +50,12 @@ func (s StatusStore) Load(ctx context.Context) (State, error) {
 // Save writes the state to the FolderApplier's status, leaving its conditions as they are.
 func (s StatusStore) Save(ctx context.Context, st State) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var da v1alpha3.FolderApplier
-		if err := s.Client.Get(ctx, s.Key, &da); err != nil {
+		da, err := s.read(ctx)
+		if err != nil {
 			return err
 		}
 		setState(&da.Status, st)
-		return s.Client.Status().Update(ctx, &da)
+		return s.Client.Status().Update(ctx, da)
 	})
 }
 

@@ -94,7 +94,7 @@ func TestFolderApply_AReportedRequestReadsTheReportIntoTheJudge(t *testing.T) {
 		}
 		s.onApply = func() { sink.judge.Observe(watch.Modified, settingsAt("11")) }
 	})
-	started, err := w.Request(context.Background(), claimRef, Ask{
+	started, err := w.Request(context.Background(), applierRef, Ask{
 		Want: want(), Commit: "c1", Token: "tok-1", Reports: sink.reports,
 	})
 	require.NoError(t, err)
@@ -111,7 +111,7 @@ func TestFolderApply_ARefusedReportedRequestEndsTheJudgesAttempt(t *testing.T) {
 	w, stub := newApplierFixture(t)
 	sink := newReportSink()
 	stub.set(func(s *stubApplier) { s.applyStatus = http.StatusForbidden })
-	_, err := w.Request(context.Background(), claimRef, Ask{
+	_, err := w.Request(context.Background(), applierRef, Ask{
 		Want: want(), Commit: "c1", Token: "tok-1", Reports: sink.reports,
 	})
 	require.Error(t, err)
@@ -121,13 +121,13 @@ func TestFolderApply_ARefusedReportedRequestEndsTheJudgesAttempt(t *testing.T) {
 	assert.Equal(t, judge.AuthorEdit, v.Author)
 }
 
-// The answer to a reported request is lost. The judge asks describe, signed as every call is, which
+// The answer to a reported request is lost. The judge asks describe, which
 // names no run of the request: nothing of it was written, and the attempt ends.
 func TestFolderApply_AReportedRequestWithNoAnswerIsFollowedByDescribe(t *testing.T) {
 	w, stub := newApplierFixture(t)
 	sink := newReportSink()
 	stub.set(func(s *stubApplier) { s.dropApply = true })
-	started, err := w.Request(context.Background(), claimRef, Ask{
+	started, err := w.Request(context.Background(), applierRef, Ask{
 		Want: want(), Commit: "c1", Token: "tok-1", Reports: sink.reports,
 	})
 	require.NoError(t, err)
@@ -164,7 +164,7 @@ func TestFolderApply_ResumeFollowsARunAnEarlierProcessAskedForByItsRecord(t *tes
 	require.NoError(t, sink.reports.Dispatcher.Resume("tok-1"))
 	sink.judge.Observe(watch.Modified, settingsAt("11"))
 
-	w.Resume(claimRef, Ask{Commit: "c1", Token: "tok-1", Reports: sink.reports, Abandoned: make(chan struct{})})
+	w.Resume(applierRef, Ask{Commit: "c1", Token: "tok-1", Reports: sink.reports, Abandoned: make(chan struct{})})
 	v := sink.verdictOn(t, "11")
 	assert.Equal(t, judge.AuthorApplier, v.Author)
 	assert.Equal(t, judge.RuleInSet, v.Rule)

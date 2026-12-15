@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
 // Reconciler serves each FolderApplier's protocol on the Host while the FolderApplier exists, with the
@@ -76,16 +77,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse,
 			ReasonClientNotCreated, err.Error())
 	}
-	if a := r.Host.Applier(req.NamespacedName); a != nil {
+	// The store reads uncached, as the applier's own ServiceAccount: a run's Load must see the last Save,
+	// and an impersonated identity need not reach the status.
+	own, err := r.clientFor(req.Namespace, "")
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	store := StatusStore{Client: own, Key: req.NamespacedName, UID: da.UID}
+	// An applier with another store is that of a FolderApplier deleted since, and starts anew.
+	if a := r.Host.Applier(req.NamespacedName); a != nil && a.store == store {
 		a.Update(cfg, c, r.Mapper)
 	} else {
-		// The store reads uncached, as the applier's own ServiceAccount: a run's Load must see the
-		// last Save, and an impersonated identity need not reach the status.
-		own, err := r.clientFor(req.Namespace, "")
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		a = New(cfg, c, r.Mapper, StatusStore{Client: own, Key: req.NamespacedName})
+		a = New(cfg, c, r.Mapper, store)
 		// A run the stored state calls Running died with the process before this one.
 		if err := a.Start(ctx); err != nil {
 			_ = r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse, ReasonStateNotReadable,
@@ -95,7 +98,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		r.Host.Serve(req.NamespacedName, a)
 	}
 	return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionTrue, ReasonServing,
-		fmt.Sprintf("serving %s%s/%s", PathPrefix, req.Namespace, req.Name))
+		fmt.Sprintf("serving %s%s/%s", protocol.PathPrefix, req.Namespace, req.Name))
 }
 
 // ConfigOf is the Config a FolderApplier's spec says.

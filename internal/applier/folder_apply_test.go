@@ -14,15 +14,10 @@ import (
 	"sync"
 	"testing"
 
-	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
@@ -36,9 +31,10 @@ const (
 	applierToken = "operator-token"
 )
 
-var claimRef = types.NamespacedName{Namespace: "team-a", Name: "web"}
+// applierRef is the FolderApplier the stub serves.
+var applierRef = types.NamespacedName{Namespace: "team-a", Name: "web"}
 
-// stubApplier is a FolderApplier behind a FolderApplyClaim, as a test scripts it. It refuses every call
+// stubApplier is the FolderApplier applierRef names, as a test scripts it. It refuses every call
 // that does not present applierToken, as the applier refuses a token the API server does not know.
 type stubApplier struct {
 	t        *testing.T
@@ -68,13 +64,13 @@ func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/appliers/web":
+	case r.Method == http.MethodGet && r.URL.Path == "/appliers/team-a/web":
 		if s.describeStatus != 0 {
 			http.Error(w, "no", s.describeStatus)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(s.describe)
-	case r.Method == http.MethodPost && r.URL.Path == "/appliers/web/apply":
+	case r.Method == http.MethodPost && r.URL.Path == "/appliers/team-a/web/apply":
 		var req protocol.Request
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -98,7 +94,7 @@ func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveRun answers GET runs/{id} of the run the stub keeps, and 404 to anything else.
 func (s *stubApplier) serveRun(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet || s.run == nil || r.URL.Path != "/appliers/web/runs/"+s.run.Operation.ID {
+	if r.Method != http.MethodGet || s.run == nil || r.URL.Path != "/appliers/team-a/web/runs/"+s.run.Operation.ID {
 		http.NotFound(w, r)
 		return
 	}
@@ -129,7 +125,7 @@ func (s *stubApplier) set(change func(s *stubApplier)) {
 }
 
 // newApplierFixture serves a stub FolderApplier that applies applierRepo at applierBranch, and a FolderApply
-// client that reads a FolderApplyClaim for it from a fake control cluster and presents applierToken.
+// client that asks it, presenting applierToken.
 func newApplierFixture(t *testing.T) (*FolderApply, *stubApplier) {
 	t.Helper()
 	return newApplierFixtureWithToken(t, applierToken)
@@ -143,19 +139,7 @@ func newApplierFixtureWithToken(t *testing.T, token string) (*FolderApply, *stub
 	}}
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
-
-	scheme := runtime.NewScheme()
-	require.NoError(t, clientgoscheme.AddToScheme(scheme))
-	require.NoError(t, v1alpha3.AddToScheme(scheme))
-	claim := &v1alpha3.FolderApplyClaim{
-		ObjectMeta: metav1.ObjectMeta{Namespace: claimRef.Namespace, Name: claimRef.Name},
-		Spec: v1alpha3.FolderApplyClaimSpec{
-			KubeProviderRef: meta.NamespacedObjectReference{Name: "local"},
-			URL:             srv.URL + "/appliers/web",
-		},
-	}
-	return NewFolderApplyWith(fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build(),
-		FolderApplyAccess{TokenFile: mountToken(t, token)}), stub
+	return NewFolderApply(FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, token)}), stub
 }
 
 // mountToken writes token as the kubelet mounts it and returns the file's path; an empty token leaves
@@ -176,7 +160,7 @@ func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applier
 // its writes from edits.
 func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
 	w, _ := newApplierFixture(t)
-	verdict := w.Validate(context.Background(), claimRef)
+	verdict := w.Validate(context.Background(), applierRef)
 	require.True(t, verdict.OK, verdict.Message)
 	require.NotNil(t, verdict.Source)
 	assert.Equal(t, applierRepo, verdict.Source.URL)
@@ -187,7 +171,7 @@ func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.
 	declared := &unstructured.Unstructured{}
 	require.NoError(t, json.Unmarshal([]byte(verdict.Source.Declaration), &declared.Object))
 	assert.Equal(t, v1alpha3.ApplierKindKustomization, declared.GetKind())
-	assert.Equal(t, claimRef.Name, declared.GetName())
+	assert.Equal(t, applierRef.Name, declared.GetName())
 	path, _, _ := unstructured.NestedString(declared.Object, "spec", "path")
 	assert.Equal(t, "apps/web", path)
 }
@@ -213,7 +197,7 @@ func TestFolderApply_ValidateRefusesWhatItCannotUse(t *testing.T) {
 			if tc.stub != nil {
 				stub.set(tc.stub)
 			}
-			verdict := w.Validate(context.Background(), claimRef)
+			verdict := w.Validate(context.Background(), applierRef)
 			assert.False(t, verdict.OK)
 			assert.Equal(t, tc.reason, verdict.Reason, verdict.Message)
 			assert.NoError(t, verdict.Err, "a refusal is an answer, not a failed check")
@@ -229,7 +213,7 @@ func TestFolderApply_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 	stub.set(func(s *stubApplier) {
 		s.onApply = func() { assert.True(t, recorded, "recorded before the request reached the applier") }
 	})
-	started, err := w.Request(context.Background(), claimRef, Ask{
+	started, err := w.Request(context.Background(), applierRef, Ask{
 		Want: want(), Commit: "c0ffee1", Reason: v1alpha3.ApplyReasonForeignCommit, Token: "tok-1",
 		Record: func(context.Context) error { recorded = true; return nil },
 	})
@@ -249,7 +233,7 @@ func TestFolderApply_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 func TestFolderApply_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.T) {
 	w, stub := newApplierFixture(t)
 	stub.set(func(s *stubApplier) { s.describe.Branch = "release" })
-	_, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "t"})
+	_, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t"})
 	require.Error(t, err)
 	assert.True(t, isPermanent(err), "a binding no retry changes")
 	assert.Empty(t, stub.applied)
@@ -257,7 +241,7 @@ func TestFolderApply_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.
 
 func TestFolderApply_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
 	w, stub := newApplierFixture(t)
-	_, err := w.Request(context.Background(), claimRef, Ask{
+	_, err := w.Request(context.Background(), applierRef, Ask{
 		Want: want(), Commit: "c1", Token: "t", Current: func() bool { return false },
 	})
 	require.ErrorIs(t, err, errStale)
@@ -282,7 +266,7 @@ func TestFolderApply_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			w, stub := newApplierFixture(t)
 			stub.set(tc.stub)
-			started, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "t"})
+			started, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t"})
 			if tc.unconfirmed {
 				require.NoError(t, err)
 				require.Error(t, started.Unconfirmed)
@@ -332,7 +316,7 @@ func TestFolderApply_ProgressFollowsTheOperationTheApplierNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w, stub := newApplierFixture(t)
 			stub.set(func(s *stubApplier) { s.describe.Operation = tc.op })
-			progress, err := w.Progress(context.Background(), claimRef, &tc.started)
+			progress, err := w.Progress(context.Background(), applierRef, &tc.started)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, progress.Outcome, progress.Message)
 			if tc.want == git.ApplySucceeded && tc.op != nil {

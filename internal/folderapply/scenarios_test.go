@@ -4,6 +4,7 @@ package folderapply
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -1084,11 +1086,12 @@ func TestScenario_AnObjectDeletedBetweenTheReadAndTheWriteIsNotWritten(t *testin
 	})
 }
 
-// flakyStore fails the next Load once it is told to.
+// flakyStore fails the next Load, or every Save of a run that ended, while it is told to.
 type flakyStore struct {
 	*MemoryStore
 
-	failNext bool
+	failNext   bool
+	refuseEnds bool
 }
 
 func (s *flakyStore) Load(ctx context.Context) (State, error) {
@@ -1099,10 +1102,17 @@ func (s *flakyStore) Load(ctx context.Context) (State, error) {
 	return s.MemoryStore.Load(ctx)
 }
 
-// The applier cannot read its stored state when a run starts. The run fails, and the state stays as
-// it was: storing the outcome over state never read would erase the inventory, and with it what
-// the next apply prunes.
-func TestScenario_AStateThatCannotBeReadIsNotOverwritten(t *testing.T) {
+func (s *flakyStore) Save(ctx context.Context, st State) error {
+	if s.refuseEnds && st.Operation.Phase != protocol.PhaseRunning {
+		return errors.New("the state could not be stored")
+	}
+	return s.MemoryStore.Save(ctx, st)
+}
+
+// The applier cannot read its stored state when a run starts. No run starts, so the operator is told to ask
+// again instead of waiting for a run describe will never name, and the state stays as it was: storing an
+// outcome over state never read would erase the inventory, and with it what the next apply prunes.
+func TestScenario_AStateThatCannotBeReadStartsNoRun(t *testing.T) {
 	eachStrategy(t, func(t *testing.T, strategy Strategy) {
 		fx := newFixtureWith(t, strategy, "s-state-unread", true)
 		store := &flakyStore{MemoryStore: fx.store}
@@ -1113,10 +1123,13 @@ func TestScenario_AStateThatCannotBeReadIsNotOverwritten(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, before.Inventory, 3)
 
+		body, err := json.Marshal(fx.request(protocol.ModeApply, webFolder(fx.ns, 1)))
+		require.NoError(t, err)
 		store.failNext = true
-		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
-		require.Equal(t, protocol.PhaseFailed, endOf(t, events).Phase)
-		require.Contains(t, endOf(t, events).Reason, "load state")
+		answer := httptest.NewRecorder()
+		NewServer(fx.applier).ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/apply", bytes.NewReader(body)))
+		require.Equal(t, http.StatusInternalServerError, answer.Code)
+		require.Contains(t, answer.Body.String(), "load state")
 
 		after, err := store.Load(context.Background())
 		require.NoError(t, err)
@@ -1126,4 +1139,55 @@ func TestScenario_AStateThatCannotBeReadIsNotOverwritten(t *testing.T) {
 		require.Equal(t, protocol.PhaseSucceeded, endOf(t, pruned).Phase)
 		require.Len(t, ofType(pruned, protocol.EventDelete), 1, "the next apply still prunes what left")
 	})
+}
+
+// The end of a run cannot be stored. Describe answers the end the report said, not the Running the store
+// still holds, which the operator would wait on for ever; the end is stored as soon as it can be, and never
+// over a later run.
+func TestScenario_AnEndThatCannotBeStoredIsAnsweredAndStoredLater(t *testing.T) {
+	eachStrategy(t, func(t *testing.T, strategy Strategy) {
+		ctx := context.Background()
+		fx := newFixtureWith(t, strategy, "s-end-unstored", true)
+		store := &flakyStore{MemoryStore: fx.store, refuseEnds: true}
+		fx.applier.store = store
+		stored := func() *protocol.Operation {
+			st, err := fx.store.Load(ctx)
+			require.NoError(t, err)
+			return st.Operation
+		}
+		described := func() *protocol.Operation {
+			d, err := fx.applier.Describe(ctx)
+			require.NoError(t, err)
+			return d.Operation
+		}
+
+		require.Equal(t, protocol.PhaseSucceeded,
+			endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase)
+		require.Equal(t, protocol.PhaseRunning, stored().Phase)
+		require.Equal(t, protocol.PhaseSucceeded, described().Phase)
+		require.Equal(t, protocol.PhaseRunning, stored().Phase, "the store still refuses it")
+
+		// A run that starts meanwhile takes over, with what the one before it applied.
+		events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
+		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+		require.Len(t, ofType(events, protocol.EventDelete), 1)
+		require.Equal(t, "run-2", described().ID)
+
+		store.refuseEnds = false
+		require.Equal(t, protocol.PhaseSucceeded, described().Phase)
+		require.Equal(t, protocol.Operation{ID: "run-2", Commit: "c0002", Mode: protocol.ModeApply,
+			Phase: protocol.PhaseSucceeded}, *stored(), "describe stored it")
+	})
+}
+
+// The process dies before the end of its last run could be stored: the next one calls that run Interrupted,
+// and the operator asks again.
+func TestScenario_AnEndNeverStoredIsInterruptedAfterARestart(t *testing.T) {
+	fx := newFixtureWith(t, StrategyLean, "s-end-lost", true)
+	fx.applier.store = &flakyStore{MemoryStore: fx.store, refuseEnds: true}
+	require.Equal(t, protocol.PhaseSucceeded, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
+	fx.restart(true)
+	d, err := fx.applier.Describe(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseInterrupted, d.Operation.Phase)
 }

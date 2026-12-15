@@ -532,8 +532,8 @@ func testClaim(namespace string, ref *configv1alpha3.ApplierClaimReference) clie
 		return &configv1alpha3.FolderApplyClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: namespace},
 			Spec: configv1alpha3.FolderApplyClaimSpec{
-				KubeProviderRef: meta.NamespacedObjectReference{Name: testKubeProvider},
-				URL:             "http://applier.example:8080",
+				KubeProviderRef:  meta.NamespacedObjectReference{Name: testKubeProvider},
+				FolderApplierRef: meta.LocalObjectReference{Name: ref.Name},
 			},
 		}
 	}

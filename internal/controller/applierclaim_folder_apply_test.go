@@ -10,10 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -30,7 +33,8 @@ const folderApplyTestToken = "operator-token"
 func describingApplier(t *testing.T, d protocol.Describe) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+folderApplyTestToken {
+		if r.Method != http.MethodGet || r.URL.Path != "/appliers/team-a/web" ||
+			r.Header.Get("Authorization") != "Bearer "+folderApplyTestToken {
 			http.NotFound(w, r)
 			return
 		}
@@ -40,24 +44,25 @@ func describingApplier(t *testing.T, d protocol.Describe) *httptest.Server {
 	return srv
 }
 
-// folderApplyReconciler reconciles FolderApplyClaims with folderApplyTestToken mounted.
-func folderApplyReconciler(t *testing.T, c ctrlclient.Client) *ApplierClaimReconciler {
+// folderApplyReconciler reconciles FolderApplyClaims with folderApplyTestToken mounted, and folder-apply
+// served at url.
+func folderApplyReconciler(t *testing.T, c ctrlclient.Client, url string) *ApplierClaimReconciler {
 	t.Helper()
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(tokenFile, []byte(folderApplyTestToken), 0o600))
 	return &ApplierClaimReconciler{Client: c, Kind: configbutleraiv1alpha3.ApplierClaimKindFolderApply,
-		FolderApplyAccess: applier.FolderApplyAccess{TokenFile: tokenFile}}
+		FolderApplyAccess: applier.FolderApplyAccess{URL: url, TokenFile: tokenFile}}
 }
 
-// folderApplyObjects are the FolderApplyClaim team-a/checkout for the FolderApplier at url, and a
+// folderApplyObjects are the FolderApplyClaim team-a/checkout for the FolderApplier team-a/web, and a
 // GitTarget naming it.
-func folderApplyObjects(url string) []ctrlclient.Object {
+func folderApplyObjects() []ctrlclient.Object {
 	return []ctrlclient.Object{
 		&configbutleraiv1alpha3.FolderApplyClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a", Generation: 1},
 			Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
-				KubeProviderRef: claimProviderRef(claimLocalProvider),
-				URL:             url,
+				KubeProviderRef:  claimProviderRef(claimLocalProvider),
+				FolderApplierRef: meta.LocalObjectReference{Name: "web"},
 			},
 		},
 		referencingTarget("checkout-folder-apply", configbutleraiv1alpha3.ApplierClaimKindFolderApply),
@@ -71,8 +76,8 @@ func TestFolderApplyClaim_ConfiguredFromWhatTheFolderApplierAnswers(t *testing.T
 		Protocol: protocol.Version, Repository: applierTestRepo, Branch: "main", Path: "checkout-folder-apply",
 		Operation: &protocol.Operation{ID: "t-0", Commit: "c0ffee1", Phase: protocol.PhaseSucceeded},
 	})
-	c := claimTestClient(t, folderApplyObjects(srv.URL)...)
-	r := folderApplyReconciler(t, c)
+	c := claimTestClient(t, folderApplyObjects()...)
+	r := folderApplyReconciler(t, c, srv.URL)
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: claimKey})
 	require.NoError(t, err)
 
@@ -112,8 +117,8 @@ func TestFolderApplyClaim_NotConfiguredForAnotherBranchOrNoAnswer(t *testing.T) 
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := claimTestClient(t, folderApplyObjects(tc.url(t))...)
-			r := folderApplyReconciler(t, c)
+			c := claimTestClient(t, folderApplyObjects()...)
+			r := folderApplyReconciler(t, c, tc.url(t))
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: claimKey})
 			require.NoError(t, err)
 			claim := &configbutleraiv1alpha3.FolderApplyClaim{}
@@ -123,5 +128,37 @@ func TestFolderApplyClaim_NotConfiguredForAnotherBranchOrNoAnswer(t *testing.T) 
 			assert.Equal(t, metav1.ConditionFalse, configured.Status, configured.Message)
 			assert.Equal(t, tc.reason, configured.Reason, configured.Message)
 		})
+	}
+}
+
+// Two FolderApplyClaims naming one FolderApplier do not both ask it: the one created first does.
+func TestFolderApplyClaim_OneClaimHoldsAFolderApplier(t *testing.T) {
+	srv := describingApplier(t, protocol.Describe{
+		Protocol: protocol.Version, Repository: applierTestRepo, Branch: "main", Path: "checkout-folder-apply",
+	})
+	objects := folderApplyObjects()
+	later, ok := objects[0].DeepCopyObject().(*configbutleraiv1alpha3.FolderApplyClaim)
+	require.True(t, ok)
+	later.Name = "later"
+	later.CreationTimestamp = metav1.NewTime(time.Now().Add(time.Hour))
+	target := referencingTarget("later-target", configbutleraiv1alpha3.ApplierClaimKindFolderApply)
+	target.Spec.ApplierClaimRef.Name = later.Name
+	c := claimTestClient(t, append(objects, later, target)...)
+	r := folderApplyReconciler(t, c, srv.URL)
+	// The first pass of each publishes the source the line is judged against.
+	for _, name := range []string{claimKey.Name, later.Name, claimKey.Name, later.Name} {
+		key := types.NamespacedName{Namespace: claimKey.Namespace, Name: name}
+		_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+	}
+	for name, reason := range map[string]string{
+		claimKey.Name: applier.ReasonSucceeded, later.Name: applier.ReasonHeldByAnotherClaim,
+	} {
+		claim := &configbutleraiv1alpha3.FolderApplyClaim{}
+		key := types.NamespacedName{Namespace: claimKey.Namespace, Name: name}
+		require.NoError(t, c.Get(context.Background(), key, claim))
+		configured := findCondition(claim.Status.Conditions, ApplierClaimConditionConfigured)
+		require.NotNil(t, configured)
+		assert.Equal(t, reason, configured.Reason, "%s: %s", name, configured.Message)
 	}
 }

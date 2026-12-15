@@ -34,8 +34,8 @@ const (
 	ApplierKindKustomization = "Kustomization"
 	// ApplierKindApplication is an Argo CD Application (ArgoCDClaim.spec.applicationRef).
 	ApplierKindApplication = "Application"
-	// ApplierKindFolderApplier is the FolderApplier, reached at a FolderApplyClaim's spec.url. GitOps Reverser
-	// reads no object of it: the FolderApplyClaim stands for it.
+	// ApplierKindFolderApplier is a FolderApplier (FolderApplyClaim.spec.folderApplierRef). GitOps Reverser
+	// does not read the object: it asks folder-apply for it.
 	ApplierKindFolderApplier = "FolderApplier"
 )
 
