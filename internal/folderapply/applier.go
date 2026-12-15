@@ -37,6 +37,8 @@ type Config struct {
 	// OverrideManagers are field managers whose fields the applier takes over, matched by prefix, beside
 	// those it always does (takenManagers).
 	OverrideManagers []string
+	// Decryption opens the folder's encrypted files; nil opens none, and one that holds any is refused.
+	Decryption *Decryption
 	// Prune deletes the objects that left the folder.
 	Prune bool
 	// Timeout bounds one run. Defaults to five minutes.
@@ -352,7 +354,8 @@ func (r *run) do(ctx context.Context) error {
 	if err := r.save(ctx); err != nil {
 		return failed(protocol.CauseStateNotStored, fmt.Errorf("record operation: %w", err))
 	}
-	objects, err := r.build()
+	dec := newDecryptor(r.cfg.Decryption)
+	objects, err := r.build(ctx, dec)
 	if err != nil {
 		return err
 	}
@@ -362,14 +365,15 @@ func (r *run) do(ctx context.Context) error {
 		r.out.Written = append(r.out.Written, w)
 	})
 	rec.owner, rec.takeOverFrom = r.cfg.Owner, r.cfg.TakeOverFrom
+	rec.confidential = func(obj client.Object) bool { return isSecret(obj) || dec.holds(obj) }
 	rec.afterAnswer = func() error { return r.stage("answered") }
 	return r.apply(ctx, rec, objects)
 }
 
 // build makes the folder's objects, as this FolderApplier's, and refuses a folder whose inventory would
 // not fit the status: nothing is written yet.
-func (r *run) build() ([]*unstructured.Unstructured, error) {
-	objects, err := buildFolder(r.req.Files, r.cfg.Path)
+func (r *run) build(ctx context.Context, dec *decryptor) ([]*unstructured.Unstructured, error) {
+	objects, err := buildFolder(ctx, r.req.Files, r.cfg.Path, dec)
 	r.req.Files = nil // a run holds its objects from here on, not their files too
 	if err != nil {
 		return nil, failed(protocol.CauseBuildFailed, err)

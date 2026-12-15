@@ -42,10 +42,15 @@ type Reconciler struct {
 	// Metrics counts the runs; nil counts none.
 	Metrics *Metrics
 
-	mu sync.Mutex
-	// clients are the clients applies are made with, by the ServiceAccount impersonated ("" for the
-	// applier's own).
-	clients map[types.NamespacedName]client.Client
+	mu      sync.Mutex
+	clients map[clientKey]client.Client
+}
+
+// clientKey is a client applies are made with: the ServiceAccount it impersonates, empty for the applier's own,
+// and whether it leaves the API server's warnings out of the log.
+type clientKey struct {
+	as    types.NamespacedName
+	quiet bool
 }
 
 // ConditionReady is a FolderApplier's Ready condition.
@@ -76,16 +81,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	cfg := ConfigOf(&da)
 	cfg.Concurrency, cfg.OverrideManagers = r.Concurrency, r.OverrideManagers
-	c, err := r.clientFor(req.Namespace, da.Spec.ServiceAccountName)
+	c, err := r.clientFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil)
 	if err != nil {
 		return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse,
 			ReasonClientNotCreated, err.Error())
 	}
 	// The store reads uncached, as the applier's own ServiceAccount: a run's Load must see the last Save,
 	// and an impersonated identity need not reach the status.
-	own, err := r.clientFor(req.Namespace, "")
+	own, err := r.clientFor(req.Namespace, "", false)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if d := da.Spec.Decryption; d != nil {
+		cfg.Decryption = &Decryption{
+			Secret: types.NamespacedName{Namespace: req.Namespace, Name: d.SecretRef.Name}, Reader: own,
+		}
 	}
 	store := StatusStore{Client: own, Key: req.NamespacedName, UID: da.UID}
 	// An applier with another store is that of a FolderApplier deleted since, and starts anew.
@@ -120,11 +130,12 @@ func ConfigOf(da *v1alpha3.FolderApplier) Config {
 }
 
 // clientFor is the client applies are made with: uncached, since a write is sent at the version just
-// read, and as the ServiceAccount name of namespace when name is set.
-func (r *Reconciler) clientFor(namespace, name string) (client.Client, error) {
-	key := types.NamespacedName{Namespace: namespace, Name: name}
+// read, and as the ServiceAccount name of namespace when name is set. A quiet one does not log the warnings of
+// the API server, which an admission policy can word with a value of the object.
+func (r *Reconciler) clientFor(namespace, name string, quiet bool) (client.Client, error) {
+	key := clientKey{as: types.NamespacedName{Namespace: namespace, Name: name}, quiet: quiet}
 	if name == "" {
-		key = types.NamespacedName{}
+		key.as = types.NamespacedName{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -135,12 +146,15 @@ func (r *Reconciler) clientFor(namespace, name string) (client.Client, error) {
 	if name != "" {
 		cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + namespace + ":" + name}
 	}
+	if quiet {
+		cfg.WarningHandlerWithContext = rest.NoWarnings{}
+	}
 	c, err := client.New(cfg, client.Options{Scheme: r.Scheme, Mapper: r.Mapper})
 	if err != nil {
 		return nil, fmt.Errorf("create the client to apply with: %w", err)
 	}
 	if r.clients == nil {
-		r.clients = map[types.NamespacedName]client.Client{}
+		r.clients = map[clientKey]client.Client{}
 	}
 	r.clients[key] = c
 	return c, nil

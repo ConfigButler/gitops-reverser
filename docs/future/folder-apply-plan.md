@@ -176,13 +176,16 @@ of a `PersistentVolumeClaim`.
 
 ### Encrypted files
 
-Built in step 7. folder-apply decrypts what Flux can decrypt, with the same `spec.decryption` and the
-same Secret layout. kustomize-controller's decryptor is ported, with its notice, and only age is
-supported at first.
+folder-apply decrypts what Flux can decrypt, with the same `spec.decryption` and the same Secret layout.
+kustomize-controller's decryptor is ported, with its notice, and only age is supported.
 
-- The private key is read per apply by folder-apply alone. The operator needs no access to it.
-- No plaintext reaches a status, event, log, metric or the answer.
-- Without `spec.decryption`, an encrypted folder is refused, as it is today.
+- The private key is read per apply by folder-apply alone. The operator sends the files encrypted.
+- No plaintext reaches a status, event, log, metric or the answer. SOPS, kustomize and the API server can
+  all quote a value in an error, so about a decrypted object their words are left out.
+- Without `spec.decryption`, or with a missing or wrong key, the apply fails with `BuildFailed` and writes
+  nothing.
+- As in Flux, the MAC of a file is not checked, since a kustomization may change a field beside the
+  encrypted ones.
 
 ## Speed, and why the request count decides it
 

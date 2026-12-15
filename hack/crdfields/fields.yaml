@@ -376,6 +376,15 @@ kinds:
         doc: >-
           Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an
           object that moves to this folder, until it has left the other one
+      - path: decryption.provider
+        doc: >-
+          How the folder's encrypted files are encrypted: `sops`, with age keys. Without `decryption`, a
+          folder that holds an encrypted object fails. See
+          [encrypted files](#encrypted-files-specdecryption)
+      - path: decryption.secretRef
+        doc: >-
+          The Secret, in this namespace, that holds the private age keys, in every entry named
+          `*.agekey`. folder-apply's own ServiceAccount needs `get` on it
 
   - kind: CommitRequest
     title: "`CommitRequest` (namespaced, here or on a source cluster): save now"

@@ -123,6 +123,9 @@ func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured
 		// read tells.
 		return false, nil
 	default:
+		if isSecret(live) || r.cfg.Decryption != nil { // the inventory does not say what was decrypted
+			err = withhold(err)
+		}
 		return false, fmt.Errorf("%s: delete: %w", e.ref(), err)
 	}
 }

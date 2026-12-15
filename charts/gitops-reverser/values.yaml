@@ -190,6 +190,8 @@ folderApply:
   # resource, as Flux's kustomize-controller can, without escalate, bind or impersonate; narrow them
   # to what your folders hold. A FolderApplier with spec.serviceAccountName applies as that
   # ServiceAccount instead, which needs "impersonate" on it, granted here or by a Role.
+  # A FolderApplier with spec.decryption has its key read by folder-apply's own ServiceAccount, which needs
+  # "get" on that Secret: the default rules hold it, and otherwise grant it with a Role.
   clusterRole:
     create: false
     rules:

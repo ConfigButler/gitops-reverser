@@ -200,6 +200,8 @@ Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` i
 | `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
 | `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded; never a `Namespace` or a CRD, and nothing when the folder is empty |
 | `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that moves to this folder, until it has left the other one |
+| `decryption.provider` | **required** | How the folder's encrypted files are encrypted: `sops`, with age keys. Without `decryption`, a folder that holds an encrypted object fails. See [encrypted files](#encrypted-files-specdecryption) |
+| `decryption.secretRef` | **required** | The Secret, in this namespace, that holds the private age keys, in every entry named `*.agekey`. folder-apply's own ServiceAccount needs `get` on it |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 
@@ -2151,6 +2153,8 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`, `StateNotStored` or
   `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
   [counts its runs](interpreting-metrics.md#folder-apply) by it.
+- **What the API server says of a secret is left out.** For a `Secret`, and for an object that can hold a
+  decrypted value, the reason of a failure names the field and not the message, which can quote the value.
 - **One folder holds about 7,000 objects**, and the files of one request 5.4 MiB. A larger folder fails
   before anything of it is applied: give each part a `FolderApplier` of its own.
 - **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
@@ -2183,6 +2187,37 @@ spec:
   folderApplierRef:            # the FolderApplier to ask, in this namespace
     name: checkout
 ```
+
+##### Encrypted files (`spec.decryption`)
+
+A `FolderApplier` opens what SOPS encrypted as Flux does, with the fields of a `Kustomization`'s
+`spec.decryption` and the same Secret, so a folder written for Flux keeps working. Only age keys are
+supported, so `serviceAccountName`, which Flux has for cloud key services, does not exist here.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplier
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  repository: https://github.com/acme/platform
+  branch: main
+  path: apps/checkout
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age           # every entry named *.agekey holds private age keys
+```
+
+- **What is decrypted:** a manifest of any kind, an entry of a `Secret`'s `data` that holds an encrypted
+  file, and the files a `secretGenerator` or a patch reads. An object annotated
+  `kustomize.toolkit.fluxcd.io/decrypt: disabled` is applied as it is.
+- **Who reads the key:** folder-apply, with its own ServiceAccount, for each apply that meets an encrypted
+  file. The chart grants it no Secret by itself ([RBAC](rbac.md#folder-apply)). GitOps Reverser
+  sends the files as they are in Git, and never reads this Secret unless a `GitTarget` names it too.
+- **When it cannot:** the apply fails with `BuildFailed`, names the file, and writes nothing. The same
+  holds for a folder with an encrypted object and no `spec.decryption`.
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes
 due, the branch worker closes every open commit window, publishes the writes decided up to that

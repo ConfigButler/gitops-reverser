@@ -3,6 +3,7 @@
 package folderapply
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
@@ -30,9 +31,35 @@ var buildMu sync.Mutex //nolint:gochecknoglobals // one for the process, as what
 // buildFolder makes the objects dir applies from the request's files, as kustomize-controller makes
 // them: kustomize builds dir, with a kustomization generated for a folder that has none, and the
 // objects are normalized. The build is the dependency graph's own, in memory and behind its fetch
-// guard, so it touches neither a disk nor the network.
-func buildFolder(files map[string][]byte, dir string) ([]*unstructured.Unstructured, error) {
+// guard, so it touches neither a disk nor the network. dec opens what is encrypted, where
+// kustomize-controller does: the files a kustomization reads before the build, and the objects after it.
+func buildFolder(ctx context.Context, files map[string][]byte, dir string,
+	dec *decryptor) ([]*unstructured.Unstructured, error) {
 	dir = strings.Trim(path.Clean("/"+dir), "/")
+	tree, err := treeOf(files, dir)
+	if err != nil || len(tree) == 0 {
+		return nil, err
+	}
+	if tree, err = dec.decryptSources(ctx, tree, dir); err != nil {
+		return nil, err
+	}
+	rendered, err := render(tree, dir)
+	switch {
+	case err != nil && dec != nil && len(dec.sources) > 0:
+		return nil, fmt.Errorf("build %s: kustomize refuses it, and its message is left out, since it can quote "+
+			"what was decrypted: %s", displayDir(dir), strings.Join(dec.sources, ", "))
+	case err != nil:
+		return nil, fmt.Errorf("build %s: %w", displayDir(dir), err)
+	}
+	if err := openObjects(ctx, rendered, dec); err != nil {
+		return nil, err
+	}
+	return normalized(rendered, dec)
+}
+
+// treeOf is the request's files in the order of their paths, with the kustomization kustomize-controller generates when
+// dir has none. It is empty when that leaves nothing to build.
+func treeOf(files map[string][]byte, dir string) ([]manifestedit.FileContent, error) {
 	tree := make([]manifestedit.FileContent, 0, len(files)+1)
 	for p, content := range files {
 		tree = append(
@@ -49,34 +76,50 @@ func buildFolder(files map[string][]byte, dir string) ([]*unstructured.Unstructu
 		tree = append(tree, generated)
 	}
 
-	objects, err := render(tree, dir)
-	if err != nil {
-		return nil, fmt.Errorf("build %s: %w", displayDir(dir), err)
-	}
-	if err := refuseEncrypted(objects); err != nil {
-		return nil, err
-	}
-	if err := normalize.UnstructuredList(objects); err != nil {
-		return nil, err
-	}
-	for _, obj := range objects {
-		utils.RemoveCABundleFromCRD(obj)
+	return tree, nil
+}
+
+// normalized are the rendered objects as kustomize-controller normalizes them.
+func normalized(rendered []manifestanalyzer.RenderedEvidence, dec *decryptor) ([]*unstructured.Unstructured, error) {
+	objects := make([]*unstructured.Unstructured, 0, len(rendered))
+	for _, r := range rendered {
+		if err := normalize.UnstructuredList([]*unstructured.Unstructured{r.Object}); err != nil {
+			if dec.holds(r.Object) {
+				err = fmt.Errorf("%s: what was decrypted is no valid %s", in(fileOf(r), r.Object), r.Object.GetKind())
+			}
+			return nil, err
+		}
+		utils.RemoveCABundleFromCRD(r.Object)
+		objects = append(objects, r.Object)
 	}
 	return objects, nil
 }
 
-func render(tree []manifestedit.FileContent, dir string) ([]*unstructured.Unstructured, error) {
+// openObjects decrypts the objects that are encrypted, and refuses those that still are.
+func openObjects(ctx context.Context, rendered []manifestanalyzer.RenderedEvidence, dec *decryptor) error {
+	var errs []error
+	for _, r := range rendered {
+		err := dec.decryptObject(ctx, r.Object, fileOf(r))
+		if err == nil && isEncrypted(r.Object) && !decryptDisabled(r.Object) {
+			err = fmt.Errorf("%s: %w", in(fileOf(r), r.Object), errEncrypted)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// fileOf is the file a rendered object came from: its own, or the kustomization that generated it.
+func fileOf(r manifestanalyzer.RenderedEvidence) string {
+	if r.OriginPath != "" {
+		return r.OriginPath
+	}
+	return r.GeneratedBy.ConfiguredIn
+}
+
+func render(tree []manifestedit.FileContent, dir string) ([]manifestanalyzer.RenderedEvidence, error) {
 	buildMu.Lock()
 	defer buildMu.Unlock()
-	rendered, err := manifestanalyzer.NewTreeRenderer(tree, manifestanalyzer.TreeRenderOptions{}).RenderWith(dir, nil)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*unstructured.Unstructured, 0, len(rendered))
-	for _, r := range rendered {
-		out = append(out, r.Object)
-	}
-	return out, nil
+	return manifestanalyzer.NewTreeRenderer(tree, manifestanalyzer.TreeRenderOptions{}).RenderWith(dir, nil)
 }
 
 func displayDir(dir string) string {
@@ -163,16 +206,4 @@ func outermostBuild(builds map[string]bool, p string) string {
 // errEncrypted refuses a build that holds an object as SOPS encrypted it. The API server would refuse
 // it too, when other objects may have been written already, and would store one whose encrypted values
 // are in stringData.
-var errEncrypted = errors.New("encrypted with SOPS, and this FolderApplier decrypts nothing")
-
-// refuseEncrypted refuses every object that still carries the block SOPS leaves beside what it
-// encrypted, as kustomize-controller refuses a Secret.
-func refuseEncrypted(objects []*unstructured.Unstructured) error {
-	var errs []error
-	for _, obj := range objects {
-		if sops, isMap := obj.Object["sops"].(map[string]any); isMap && sops["mac"] != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", refOf(obj), errEncrypted))
-		}
-	}
-	return errors.Join(errs...)
-}
+var errEncrypted = errors.New("encrypted with SOPS, and this FolderApplier has no spec.decryption")

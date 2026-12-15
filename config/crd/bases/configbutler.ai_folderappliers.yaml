@@ -87,6 +87,42 @@ spec:
                 - message: spec.branch is immutable; delete and recreate the FolderApplier
                     to apply another
                   rule: self == oldSelf
+              decryption:
+                description: |-
+                  Decryption opens the files of the folder that SOPS encrypted, as a Flux
+                  Kustomization's spec.decryption does: a manifest, an entry of a Secret's
+                  data, and the files a secretGenerator or a patch reads. Omitted, an
+                  apply of a folder that holds an encrypted object fails with
+                  "BuildFailed".
+                properties:
+                  provider:
+                    description: |-
+                      Provider is how the files are encrypted. Only "sops" is supported, with
+                      age keys.
+                    enum:
+                    - sops
+                    type: string
+                  secretRef:
+                    description: |-
+                      SecretRef names the Secret, in this namespace, that holds the private
+                      age keys: every entry whose name ends in ".agekey". The applier reads it
+                      for each apply that meets an encrypted file, with its own
+                      ServiceAccount, which needs "get" on it. A missing or wrong key fails
+                      the apply with "BuildFailed" before anything is written.
+                    properties:
+                      name:
+                        description: Name of the referent.
+                        type: string
+                    required:
+                    - name
+                    type: object
+                    x-kubernetes-validations:
+                    - message: spec.decryption.secretRef.name must not be empty
+                      rule: self.name != ''
+                required:
+                - provider
+                - secretRef
+                type: object
               path:
                 description: |-
                   Path is the folder of the repository this applier applies, relative to
@@ -282,8 +318,8 @@ spec:
                     description: |-
                       Cause is the code of a run that did not succeed:
 
-                      - "BuildFailed": the folder does not build, or holds an object that is
-                        still encrypted.
+                      - "BuildFailed": the folder does not build, or a file of it cannot be
+                        decrypted.
                       - "TooLarge": the folder holds more objects than this status can.
                       - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
                         lists them.
