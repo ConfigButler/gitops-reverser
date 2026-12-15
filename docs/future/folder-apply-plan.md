@@ -63,8 +63,8 @@ Taken on 2026-12-14 unless dated otherwise.
 | 9 | [It lives in this repository](#where-the-code-lives) while the protocol changes | One pull request changes both sides, and one e2e run proves them together |
 | 10 | Only Kubernetes decides who may ask: the operator's ServiceAccount token, a `TokenReview`, and RBAC (2026-12-15) | A shared key is one more `Secret` to create and rotate |
 | 11 | [One `FolderApplier` applies an object](#one-applier-per-object) (2026-12-15) | Two would overwrite each other, and one's prune would delete the other's |
-| 12 | An object changes hands only when its new `FolderApplier` [names the old one](#one-applier-per-object). Proposed 2026-12-15, in place of one automatic retry that takes over | A conflict does not say whether somebody moved the object or made a mistake, and a retry overwrites in both cases |
-| 13 | Where Flux has a rule for what an apply does to an object, it is ours too. Proposed 2026-12-15 | A folder then means the same under either applier, the graph models one behavior, and Flux has met the edge cases |
+| 12 | An object changes hands when [Git proves it moved, or a person says so](#one-applier-per-object) (2026-12-15) | A conflict alone does not say whether somebody moved the object or made a mistake |
+| 13 | Where Flux has a rule for what an apply does to an object, it is ours too (2026-12-15) | A folder then means the same under either applier, the graph models one behavior, and Flux has met the edge cases |
 
 ## What we take from Flux
 
@@ -380,23 +380,25 @@ folder, live and in snapshots. It has to read our annotation too, and to see the
 deletion, which the watch drops today for every kind of applier. The file then stays in the loser's
 folder, whose next apply fails and names the new owner.
 
-**Taking over is asked for by name** (step 5). `FolderApplier.spec.takeOverFrom` lists the
-`FolderApplier`s whose objects this one may take. An object that names one of them is applied, and
-the fields of the old manager are taken over as [`kubectl`'s are](#a-field-that-leaves-git). Any
-other owner is refused, as now. It replaces `takeOver` in the request, so the operator has no part
-in it.
+**An object changes hands in two ways** (step 5), and any other owner is refused, as now. The fields
+of the old manager are then taken over as [`kubectl`'s are](#a-field-that-leaves-git).
 
-- **Why not retry with a take-over:** two folders that share an object by mistake, through a common
-  base for instance, would take it from each other at every apply, and `catchUpAfter` and repairs
-  both cause applies without anybody pushing.
-- **A `FolderApplier` created again under another name** lists its old name. It need not exist any
-  more.
-- **To move an object**, list the old owner in the new one, add the object to the new folder, and
-  drop it from the old. When one commit does both, the old folder's prune can come first and delete
-  it. Annotate the object `configbutler.ai/prune: disabled` before, as a move between two Flux
-  `Kustomization`s needs too.
-- **What it may write is RBAC's to say**, through `spec.serviceAccountName`. `takeOverFrom` guards
-  against a mistake, not against somebody who may create a `FolderApplier`.
+| What Git shows | Example | What happens |
+| --- | --- | --- |
+| The old folder no longer holds the object | It moved between two folders of one branch | The operator hands it over in the request |
+| Both folders hold it | A shared base, or a mistake | Refused, naming both. Only a change in Git helps |
+| Nothing certain | A `FolderApplier` with a new name, or a move from another branch or repository | Refused, until `FolderApplier.spec.takeOverFrom` names the old owner |
+
+- **The operator hands over only what it can prove.** One worker asks every applier of a branch, and
+  its graph says what each applies at the commit. An old folder the graph cannot read in full proves
+  nothing. The request lists each object with its old owner, in place of `takeOver: true`, and the
+  applier checks that the object names that owner.
+- **The refusal comes first.** The operator looks at the owners a failed run lists, and asks once
+  more at once. When nothing is proven, it retries with its backoff as for any failure.
+- **The old folder's prune must wait**, or it deletes what is about to move. When one commit moves
+  an object, the folder that gains it is asked first, and the other after that retry at the latest.
+- **`takeOverFrom` guards against a mistake.** What a `FolderApplier` may write is RBAC's to say,
+  through `spec.serviceAccountName`.
 
 ### A failed apply says why
 
@@ -538,8 +540,9 @@ Each is one pull request, in this order. A step is done when [its tests](#what-p
 4. **Done: the applier**, its image, chart component and authentication, without decryption, and
    [one applier per object](#one-applier-per-object).
 5. **Writes only what is its own**: a field manager per `FolderApplier` and the create without
-   force, the owner rule in the operator with deletions, `spec.takeOverFrom`, [a field that leaves
-   Git](#a-field-that-leaves-git), one run per name, and a `uid` taken only from an answer.
+   force, the owner rule in the operator with deletions, how an object changes hands,
+   [a field that leaves Git](#a-field-that-leaves-git), one run per name, and a `uid` taken only from
+   an answer.
 6. **[One build](#one-build)**: the generated kustomization, the ignore patterns, `ssa/normalize`
    and the check for encrypted objects. Describe answers `prune`, which the graph is told is always
    on.
@@ -599,8 +602,9 @@ Still to prove:
 | Step | Claim | Test |
 | --- | --- | --- |
 | 5 | An object another `FolderApplier` creates between the read and the write is refused, and one a person creates is taken at its version, also when the create's answer is lost | envtest |
-| 5 | A write and a prune by one `FolderApplier` change nothing in the folder of another `GitTarget` that watches the object, live or in a snapshot; after a take-over only the new folder follows it | Worker tests, then e2e with two folders |
-| 5 | `takeOverFrom` takes from the owners it names, from no other, and leaves no field of the old one behind | envtest |
+| 5 | A write and a prune by one `FolderApplier` change nothing in the folder of another `GitTarget` that watches the object, live or in a snapshot; after it changed hands only the new folder follows it | Worker tests, then e2e with two folders |
+| 5 | One commit that moves an object between two folders keeps its `uid`, with prune on; an object both folders hold is refused, however often it is retried | Worker test, then e2e with two folders |
+| 5 | An object is taken only from the owner that the request or `takeOverFrom` names, and no field of the old one stays behind | envtest |
 | 5 | A field `kubectl` set and Git dropped is removed; a controller's field and a scaled `replicas` stay; an edit that added a field just before the apply is repaired | envtest, worker test |
 | 5 | A `FolderApplier` created again during a write of the old one starts no run until that ended; an object read and then refused gets no `uid`, and no prune | envtest |
 | 6 | For lists, nested and typed, duplicates across files, a subfolder that builds and a namespace set by a kustomization, the applier builds what Flux's generator and the graph do | Unit test with both as oracles |

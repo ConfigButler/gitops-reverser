@@ -111,7 +111,7 @@ the applier's keys (step 11).
 | `id` | Names the run in describe and in `runs/{id}` |
 | `mode` | `apply`; `plan`, which dry-runs and writes nothing; or `recover`, which applies without force. The operator does not send `recover` yet (step 10) |
 | `planOf` | With `mode: plan`, the mode to plan for. `recover` dry-runs as a recovery writes: without force, leaving the fields another manager changed |
-| `takeOver` | Lets the run change objects that name another `FolderApplier` as theirs. Without it, one such object fails the run ([one applier per object](folder-apply-plan.md#one-applier-per-object)). The operator never sends it, and step 5 replaces it with `FolderApplier.spec.takeOverFrom` |
+| `takeOver` | Lets the run change objects that name another `FolderApplier` as theirs. Without it, one such object fails the run ([one applier per object](folder-apply-plan.md#one-applier-per-object)). The operator never sends it. Step 5 replaces it with a list of objects, each with the owner it is taken from |
 | `expectKey` | Keys the hashes in the report's [expected values](#expected-values). New for each request, and never stored by the applier |
 | `files` | The files the build reads, from that commit, by path from the repository root. A request may be 64 MiB, and 16 MiB from step 8 |
 
