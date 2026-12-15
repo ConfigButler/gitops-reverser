@@ -105,9 +105,10 @@ other answer leaves the claim not `Configured`.
 }
 ```
 
-`id` names the run in describe and in `runs/{id}`. `files` are the files the build reads, from that
-commit, by path from the repository root. They are as Git holds them: an encrypted file is sent
-encrypted, and the applier alone reads the key
+`id` names the run in describe and in `runs/{id}`. `files` are every file of the folder, and the files
+outside it that its build reads, from that commit, by path from the repository root
+([step 8](folder-apply-plan.md#one-list-of-files) leaves out what no build reads). They are as Git holds
+them: an encrypted file is sent encrypted, and the applier alone reads the key
 ([encrypted files](../configuration.md#encrypted-files-specdecryption)). A request may be 8 MiB, in
 which base64 leaves room for 5.4 MiB of files.
 

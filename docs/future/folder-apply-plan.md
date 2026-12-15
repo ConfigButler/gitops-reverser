@@ -232,9 +232,60 @@ Audit has to work there too, and it does: the events of a workspace reach the au
 `KubeProvider` ([kcp workspaces](../kcp-workspaces.md)), which an e2e spec proves for Flux. So this step
 needs no exception.
 
-Start with a test that kcp honors `resourceVersion` and field conflicts on a server-side apply. Then
-add `spec.kubeConfig`, `spec.targetNamespace` and `configbutler.ai/reconcile: disabled`, each with the
-meaning it has in Flux.
+**First, a test that kcp honors `resourceVersion` and field conflicts** on a server-side apply. Every write
+depends on it. If kcp does not, this step stops there.
+
+Then these, each with the meaning it has in Flux:
+
+| Field | What it needs beyond the field |
+| --- | --- |
+| `spec.kubeConfig` | [A client for each target cluster](#a-client-for-each-target-cluster) |
+| `spec.targetNamespace` | Describe answers it, and the operator's dependency graph draws it. Otherwise the graph expects every object in the namespace its file names |
+| `spec.ignore`, and the repository's `.sourceignore` | [One list of files](#one-list-of-files) |
+| `configbutler.ai/reconcile: disabled` on a live object | Nothing: the read before a write already has the annotations |
+
+#### One list of files
+
+The graph and the request do not agree today on which files a folder is built from:
+
+- **The request** carries every file of the folder, a `README.md` and a picture included. Only for files
+  outside the folder does it ask the graph. They all count for the 8 MiB.
+- **folder-apply** builds a folder without a `kustomization.yaml` from every YAML file below it, less Flux's
+  default exclusions, `.sops.yaml` among them.
+- **The graph** knows no exclusions. GitOps Reverser writes a `.sops.yaml` in each folder it encrypts, so for
+  such a folder without a `kustomization.yaml` the graph says that the build fails, and that what the
+  applier applies is not known. Every apply of it then closes every open commit window on the branch.
+
+So the operator makes the list once for each commit, and the graph and the request both use it:
+
+1. Leave out Flux's default exclusions, and what `.sourceignore` and `spec.ignore` name. Describe answers
+   `spec.ignore`.
+2. With a `kustomization.yaml`, take the files its build reads. Without one, take every YAML file that is
+   left, and what the builds below the folder read.
+3. When the graph cannot finish the build, take every file that is left. folder-apply can succeed where the
+   graph cannot, since it decrypts first, and otherwise its error is the one to show.
+
+The graph alone cannot replace `spec.ignore`. In a folder without a `kustomization.yaml` every YAML file is a
+manifest to apply, and a CRD that is kept there as a copy looks like any other.
+
+This is for a `FolderApplier` only. What a Flux source leaves out stays in
+[the graph's backlog](dependency-graph-plan-and-backlog.md).
+
+#### A client for each target cluster
+
+- The kubeconfig is read for each run, so a renewed one is used at once.
+- Each cluster has its own list of served types. Two kcp workspaces serve different ones.
+- `--kube-api-qps` and `--kube-api-burst` hold for it too. A client made from a kubeconfig otherwise falls back
+  to 5 requests a second, which is what makes Flux slow on kcp.
+- The decryption key and the `FolderApplier`'s status stay in the cluster folder-apply runs in.
+
+#### Done when
+
+- An e2e spec applies a folder into a kcp workspace and mirrors an edit back, in `spec.targetNamespace`.
+- An encrypted folder without a `kustomization.yaml` closes no window of another folder when it is applied.
+- A folder at the root of a repository leaves out what `spec.ignore` names, and no request carries a file that
+  no build reads, unless the graph could not finish the build.
+- A test fails when the client for a kubeconfig loses its request rate.
 
 ## Not planned
 
