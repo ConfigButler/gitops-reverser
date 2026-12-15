@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
@@ -174,6 +175,36 @@ func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.
 	assert.True(t, prune && verdict.Source.Prune)
 	path, _, _ := unstructured.NestedString(declared.Object, "spec", "path")
 	assert.Equal(t, "apps/web", path)
+	_, set, _ := unstructured.NestedString(declared.Object, "spec", "targetNamespace")
+	assert.False(t, set)
+
+	stub.set(func(s *stubApplier) { s.describe.TargetNamespace, s.describe.Ignore = "shop", "/docs/" })
+	declaration := w.Validate(context.Background(), applierRef).Source.Declaration
+	assert.Equal(t, "/docs/", depgraph.DeclaredIgnore(declaration))
+	assert.Contains(t, declaration, `"targetNamespace":"shop"`)
+}
+
+// Files read before the FolderApplier's spec.ignore changed are not sent: the claim reads it again first.
+func TestFolderApply_RequestSendsNoFilesReadForAnotherFolderOrIgnore(t *testing.T) {
+	w, stub := newApplierFixture(t)
+	stub.set(func(s *stubApplier) { s.describe.Ignore = "/docs/" })
+	for name, files := range map[string]git.RequestFiles{
+		"another ignore": {Path: "apps/web"},
+		"another folder": {Path: "apps/other", Ignore: "/docs/"},
+	} {
+		_, err := w.Request(
+			context.Background(),
+			applierRef,
+			Ask{Want: want(), Commit: "c1", Token: "t", Files: &files},
+		)
+		require.Error(t, err, name)
+		assert.False(t, isPermanent(err), "asked again once the claim read it")
+	}
+	assert.Empty(t, stub.applied)
+	_, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t",
+		Files: &git.RequestFiles{Path: "apps/web", Ignore: "/docs/"}})
+	require.NoError(t, err)
+	assert.Len(t, stub.applied, 1)
 }
 
 func TestFolderApply_ValidateRefusesWhatItCannotUse(t *testing.T) {

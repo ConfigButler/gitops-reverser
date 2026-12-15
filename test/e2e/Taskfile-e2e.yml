@@ -1181,6 +1181,7 @@ tasks:
       - cmd/folder-apply/Dockerfile
       - api/**/*.go
       - internal/folderapply/**/*.go
+      - internal/kubeconfig/**/*.go
       - internal/manifestanalyzer/**/*.go
       - internal/git/manifestedit/**/*.go
       - go.mod

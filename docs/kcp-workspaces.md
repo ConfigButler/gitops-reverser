@@ -385,6 +385,13 @@ holds the shard's client credential can submit any route, so protect it like the
 Run a separate GitOps Reverser when one tenant must not be able to influence another tenant's
 commit authors, even through that credential.
 
+## Apply a folder back into a workspace
+
+To have a change made in Git reach the workspace too, let an applier in the control cluster apply the folder
+into it. [folder-apply](bi-directional-folder-apply.md#apply-to-another-cluster) does so with a kubeconfig of
+its own for the workspace, and needs no Flux. It needs the commit authors of steps 2 to 4: nothing is applied
+until the workspace's audit facts arrive.
+
 ## Saving from inside a workspace
 
 A workspace user can save their open commit window with a `CommitRequest` created in the workspace

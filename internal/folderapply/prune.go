@@ -166,6 +166,8 @@ func refusePrune(owner string, e InventoryEntry, live *unstructured.Unstructured
 			protocol.OwnerAnnotation, live.GetAnnotations()[protocol.OwnerAnnotation])
 	case live.GetAnnotations()[PruneDisabledAnnotation] == "disabled":
 		return "annotated " + PruneDisabledAnnotation + ": disabled"
+	case reconcileDisabled(live):
+		return "annotated " + ReconcileAnnotation + ": disabled"
 	case live.GetLabels()[fluxOwnerLabel] != "" || live.GetAnnotations()[argoTrackingIDKey] != "":
 		return "carries another applier's marks: not deleted"
 	}

@@ -53,7 +53,9 @@ spec:
           Every object it writes names it in the annotation
           configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
           before it changes an object that names another FolderApplier, unless
-          spec.takeOverFrom names that one.
+          spec.takeOverFrom names that one. An object annotated
+          configbutler.ai/reconcile: disabled, on the cluster or in Git, is left as
+          it is.
         properties:
           apiVersion:
             description: |-
@@ -123,6 +125,49 @@ spec:
                 - provider
                 - secretRef
                 type: object
+              ignore:
+                description: |-
+                  Ignore names files of the repository to leave out, in the .gitignore
+                  format, with paths from the repository's root ("/docs/"). The
+                  repository's .sourceignore files are read the same way, before these
+                  lines. A file left out is not applied, and a kustomization.yaml that
+                  names it fails the build. In a folder without a kustomization.yaml the
+                  files Flux leaves out by default are never applied either, such as
+                  .sops.yaml and .github/. Omitted, nothing more is left out.
+                maxLength: 16384
+                type: string
+              kubeConfig:
+                description: |-
+                  KubeConfig names the cluster to apply to. Omitted, the cluster the
+                  applier runs in.
+                  Immutable: delete and recreate the FolderApplier to change it.
+                properties:
+                  secretRef:
+                    description: |-
+                      SecretRef names the Secret, in this namespace, that holds the
+                      kubeconfig, and the key it is under. Without a key, "value" is read and
+                      then "value.yaml". The applier reads it for each apply, so a renewed
+                      one is used at once, with its own ServiceAccount, which needs "get" on
+                      it. The kubeconfig must hold its credentials itself: one that runs a
+                      command, names a file or skips TLS verification fails the apply with
+                      "KubeConfigInvalid".
+                    properties:
+                      key:
+                        description: Key in the Secret, when not specified an implementation-specific
+                          default key is used.
+                        type: string
+                      name:
+                        description: Name of the Secret.
+                        type: string
+                    required:
+                    - name
+                    type: object
+                    x-kubernetes-validations:
+                    - message: spec.kubeConfig.secretRef.name must not be empty
+                      rule: self.name != ''
+                required:
+                - secretRef
+                type: object
               path:
                 description: |-
                   Path is the folder of the repository this applier applies, relative to
@@ -142,7 +187,9 @@ spec:
                   annotation is left alone, and so is one annotated
                   configbutler.ai/prune: disabled, or one that Flux or Argo CD marks as its
                   own. A Namespace and a CustomResourceDefinition are never deleted, and
-                  nothing is when the folder holds no object. Defaults to true.
+                  nothing is when the folder holds no object. An object annotated
+                  configbutler.ai/reconcile: disabled is neither deleted nor changed.
+                  Defaults to true.
                 type: boolean
               repository:
                 description: |-
@@ -160,8 +207,9 @@ spec:
                 description: |-
                   ServiceAccountName names a ServiceAccount in this namespace the applier
                   impersonates for every read and write of an apply. Omitted, it applies
-                  as its own ServiceAccount. Impersonating needs the "impersonate" verb on
-                  that ServiceAccount, granted to the applier's own.
+                  as its own ServiceAccount, or as the user of spec.kubeConfig.
+                  Impersonating needs the "impersonate" verb on that ServiceAccount, in
+                  the cluster applied to, granted to whoever it applies as otherwise.
                 maxLength: 253
                 type: string
               takeOverFrom:
@@ -179,6 +227,18 @@ spec:
                 maxItems: 32
                 type: array
                 x-kubernetes-list-type: set
+              targetNamespace:
+                description: |-
+                  TargetNamespace puts every namespaced object of the folder in this
+                  namespace, whatever its file says, as a Flux Kustomization's
+                  spec.targetNamespace does. The namespace must exist, or be in the
+                  folder: a Namespace object of the folder gets this name too. Omitted,
+                  each object goes where its file says.
+                  Immutable: delete and recreate the FolderApplier to change it.
+                maxLength: 63
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               timeout:
                 default: 5m
                 description: |-
@@ -199,6 +259,14 @@ spec:
                 to apply another folder
               rule: '!has(self.path) || size(self.path) == 0 ? !has(oldSelf.path)
                 || size(oldSelf.path) == 0 : has(oldSelf.path) && self.path == oldSelf.path'
+            - message: spec.kubeConfig is immutable; delete and recreate the FolderApplier
+                to apply to another cluster
+              rule: has(self.kubeConfig) == has(oldSelf.kubeConfig) && (!has(self.kubeConfig)
+                || self.kubeConfig == oldSelf.kubeConfig)
+            - message: spec.targetNamespace is immutable; delete and recreate the
+                FolderApplier to apply to another namespace
+              rule: has(self.targetNamespace) == has(oldSelf.targetNamespace) && (!has(self.targetNamespace)
+                || self.targetNamespace == oldSelf.targetNamespace)
           status:
             description: status defines the observed state of FolderApplier.
             properties:
@@ -318,6 +386,8 @@ spec:
                     description: |-
                       Cause is the code of a run that did not succeed:
 
+                      - "KubeConfigInvalid": the kubeconfig spec.kubeConfig names cannot be
+                        read or used.
                       - "BuildFailed": the folder does not build, or a file of it cannot be
                         decrypted.
                       - "TooLarge": the folder holds more objects than this status can.

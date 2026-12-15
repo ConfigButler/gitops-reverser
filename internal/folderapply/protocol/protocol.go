@@ -37,9 +37,9 @@ func ApplierURL(base, namespace, name string) string {
 // Git: it says who applies the object, which is no part of what the object should be.
 const OwnerAnnotation = "configbutler.ai/folder-applier"
 
-// Request asks the applier to apply one folder at one commit. Files carries every file of the
-// commit's tree under the applier's path, and the files outside it that the build reads, by slash
-// path from the repository root.
+// Request asks the applier to apply one folder at one commit. Files carries the files of the commit's tree
+// that the folder is built from, by slash path from the repository root, without those Describe.Ignore and the
+// repository's .sourceignore files leave out: the applier builds what it is sent.
 type Request struct {
 	Protocol   int               `json:"protocol"`
 	ID         string            `json:"id"`
@@ -87,6 +87,8 @@ const (
 type Cause string
 
 const (
+	// CauseKubeConfigInvalid says the kubeconfig of the cluster to apply to cannot be read or used.
+	CauseKubeConfigInvalid Cause = "KubeConfigInvalid"
 	// CauseBuildFailed says the folder does not build, or a file of it cannot be decrypted.
 	CauseBuildFailed Cause = "BuildFailed"
 	// CauseTooLarge says the run's inventory does not fit the FolderApplier's status.
@@ -147,6 +149,12 @@ type Describe struct {
 	Path       string `json:"path"`
 	// Prune says whether an apply deletes the objects that left the folder.
 	Prune bool `json:"prune"`
+	// TargetNamespace is the namespace every namespaced object of the folder is put in; empty for the one its
+	// file says.
+	TargetNamespace string `json:"targetNamespace,omitempty"`
+	// Ignore names the files to leave out, beside those the repository's .sourceignore files name, in the
+	// .gitignore format, with paths from the repository's root.
+	Ignore string `json:"ignore,omitempty"`
 	// Operation is the last run, or the one that is going.
 	Operation *Operation `json:"operation,omitempty"`
 }

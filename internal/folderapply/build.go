@@ -33,7 +33,8 @@ var buildMu sync.Mutex //nolint:gochecknoglobals // one for the process, as what
 // objects are normalized. The build is the dependency graph's own, in memory and behind its fetch
 // guard, so it touches neither a disk nor the network. dec opens what is encrypted, where
 // kustomize-controller does: the files a kustomization reads before the build, and the objects after it.
-func buildFolder(ctx context.Context, files map[string][]byte, dir string,
+// namespace is spec.targetNamespace, empty for none.
+func buildFolder(ctx context.Context, files map[string][]byte, dir, namespace string,
 	dec *decryptor) ([]*unstructured.Unstructured, error) {
 	dir = strings.Trim(path.Clean("/"+dir), "/")
 	tree, err := treeOf(files, dir)
@@ -42,6 +43,9 @@ func buildFolder(ctx context.Context, files map[string][]byte, dir string,
 	}
 	if tree, err = dec.decryptSources(ctx, tree, dir); err != nil {
 		return nil, err
+	}
+	if tree, err = inNamespace(tree, dir, namespace); err != nil {
+		return nil, fmt.Errorf("build %s: %w", displayDir(dir), err)
 	}
 	rendered, err := render(tree, dir)
 	switch {
@@ -76,6 +80,31 @@ func treeOf(files map[string][]byte, dir string) ([]manifestedit.FileContent, er
 		tree = append(tree, generated)
 	}
 
+	return tree, nil
+}
+
+// inNamespace is tree with the kustomization of dir putting every object in namespace, as kustomize-controller
+// writes spec.targetNamespace into it. A kustomization that does not parse is left for kustomize to refuse.
+func inNamespace(tree []manifestedit.FileContent, dir, namespace string) ([]manifestedit.FileContent, error) {
+	if namespace == "" {
+		return tree, nil
+	}
+	tree = slices.Clone(tree)
+	for i, f := range tree {
+		var kustomization map[string]any
+		if !isKustomizationOf(dir, f.Path) || yaml.Unmarshal(f.Content, &kustomization) != nil {
+			continue
+		}
+		if kustomization == nil {
+			kustomization = map[string]any{}
+		}
+		kustomization["namespace"] = namespace
+		content, err := yaml.Marshal(kustomization)
+		if err != nil {
+			return nil, err
+		}
+		tree[i].Content = content
+	}
 	return tree, nil
 }
 

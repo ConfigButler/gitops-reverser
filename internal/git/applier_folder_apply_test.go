@@ -29,7 +29,10 @@ const secondFolder = "team-b"
 
 // folderApplierOf declares, on target, a FolderApplyClaim of its own for a FolderApplier of the same name that
 // answered it applies target's folder, as its reconciler would publish it.
-func folderApplierOf(f *echoFixture, target string) {
+func folderApplierOf(f *echoFixture, target string) { folderApplierLeavingOut(f, target, "") }
+
+// folderApplierLeavingOut is folderApplierOf with a spec.ignore.
+func folderApplierLeavingOut(f *echoFixture, target, ignore string) {
 	f.t.Helper()
 	w := f.worker
 	if w.observed == nil {
@@ -56,7 +59,7 @@ func folderApplierOf(f *echoFixture, target string) {
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"namespace": "default", "name": target},
 		"spec": map[string]any{"path": target, "prune": true,
-			"sourceRef": map[string]any{"kind": "GitRepository", "name": target}},
+			"sourceRef": map[string]any{"kind": "GitRepository", "name": target, "ignore": ignore}},
 	})
 	require.NoError(f.t, err)
 	w.observed.Observe(claim, string(declaration), target, ApplierWriters{})
@@ -201,6 +204,29 @@ func TestRequestFiles_HoldWhatASubfoldersBuildReadsFromOutside(t *testing.T) {
 	assert.Contains(t, files.Files, "base/cm.yaml")
 	assert.Contains(t, files.Files, echoTarget+"/overlay/kustomization.yaml")
 	assert.NotContains(t, files.Files, "elsewhere/cm.yaml")
+	assert.NotContains(t, files.Files, echoTarget+"/overlay/unused/example.yaml", "no build reads it")
+}
+
+// An apply of a folder closes the windows of no other folder, also when the folder holds the .sops.yaml GitOps
+// Reverser writes into a folder it encrypts and has no kustomization: what is applied is then known.
+func TestFolderApply_ASopsConfigInThePlainFolderLeavesOtherFoldersWindowsOpen(t *testing.T) {
+	f := twoFolders(t, "plain-sops", map[string]string{
+		echoTarget + "/cm.yaml":    echoDocument("x", "x1"),
+		echoTarget + "/.sops.yaml": "creation_rules:\n  - age: age1\n",
+		echoTarget + "/README.md":  "# Web\n",
+		secondFolder + "/cm.yaml":  echoDocument("z", "z1"),
+	})
+	claim := f.stateOf(echoTarget).ref.ApplierClaim
+	view, err := f.worker.currentView()
+	require.NoError(t, err)
+	assert.Empty(t, f.worker.flushScopeOf(claim, f.worker.inbox.lastTip(), "", view).all)
+
+	files := f.loop.requestFiles(f.stateOf(echoTarget), f.worker.inbox.lastTip())
+	require.NoError(t, files.Err)
+	assert.Equal(t, []string{echoTarget + "/cm.yaml"}, sortedKeys(files.Files), "only what is applied is sent")
+	files = f.loop.requestFiles(f.stateOf(secondFolder), f.worker.inbox.lastTip())
+	require.NoError(t, files.Err)
+	assert.Equal(t, []string{secondFolder + "/cm.yaml"}, sortedKeys(files.Files))
 }
 
 // saveOf is a save by alice of team-a's folder that closes its window the moment it attaches.

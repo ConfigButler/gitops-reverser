@@ -1,7 +1,7 @@
 # Plan: folder-apply, an applier in a process of its own
 
-Status: **steps 0 to 7 are built.** The [guide](../bi-directional-folder-apply.md) is how to use it, and an e2e
-spec [shows it](#seeing-it-work). Next is [step 8](#step-8-the-first-adopter-on-kcp).
+Status: **built, steps 0 to 8.** The [guide](../bi-directional-folder-apply.md) is how to use it, and an e2e
+spec [shows it](#seeing-it-work). Next is its first adopter, gitops-api, which applies into kcp workspaces.
 
 folder-apply is GitOps Reverser's own applier, beside Flux and Argo CD. Think of it as
 `kubectl apply -k` behind one HTTP call: the operator sends a folder, and the answer says whether the
@@ -38,8 +38,8 @@ either is outside this plan.
 | --- | --- | --- |
 | 1 | The operator never deploys. An applier applies a commit when asked, and GitOps Reverser ships one | The ground rule stays true for the operator |
 | 2 | Its own Deployment and image, in the same chart, off by default | Git write credentials and cluster write access stay in separate pods |
-| 3 | The request carries the files the build reads | The applier needs no Git credential, and builds what the graph built |
-| 4 | It applies as its own ServiceAccount, or one it impersonates | The operator needs no write access to any cluster |
+| 3 | The request carries [the files the folder is built from](#one-list-of-files), and no other | The applier needs no Git credential, and builds what the graph built |
+| 4 | It applies as its own ServiceAccount, one it impersonates, or the user of [a kubeconfig](#another-cluster) | The operator needs no write access to any cluster |
 | 5 | The operator's ServiceAccount token, a `TokenReview` and RBAC decide who may ask | There is no key to create or rotate |
 | 6 | [One answer, when the apply has ended](#the-answer), lists what it wrote. Everything else is an edit | One rule, one comparison, and no stream to follow |
 | 7 | [One `FolderApplier` per object](#one-applier-per-object), and `spec.takeOverFrom` is the only exception | A person decides when an object changes hands |
@@ -56,7 +56,7 @@ Neither side reads the other's object. Only the protocol's calls cross.
 | Object | Owned by | Says |
 | --- | --- | --- |
 | `FolderApplyClaim` | The operator | Which `FolderApplier` to ask, in its own namespace. `status.operation` records the apply asked for |
-| `FolderApplier` | folder-apply | What to apply (`repository`, `branch`, `path`), as whom (`serviceAccountName`), `prune`, `takeOverFrom` and `timeout`. Its status holds the last operation and the inventory |
+| `FolderApplier` | folder-apply | What to apply (`repository`, `branch`, `path`, `ignore`), where (`kubeConfig`, `targetNamespace`), as whom (`serviceAccountName`), `prune`, `takeOverFrom` and `timeout`. Its status holds the last operation and the inventory |
 
 ### How an apply runs
 
@@ -142,8 +142,8 @@ There is none.
 The inventory lists each applied object with its `uid`. After an apply whose writes all succeeded, an
 object that left the folder is deleted when its `uid` is unchanged and it still names this
 `FolderApplier` as its owner. Never deleted are a `Namespace`, a CRD, an object annotated
-`configbutler.ai/prune: disabled`, one that Flux or Argo CD marks, and anything at all when the folder
-is empty. Deleting a `FolderApplier` deletes nothing in the cluster.
+`configbutler.ai/prune: disabled` or `configbutler.ai/reconcile: disabled`, one that Flux or Argo CD marks,
+and anything at all when the folder is empty. Deleting a `FolderApplier` deletes nothing in the cluster.
 
 ### One applier per object
 
@@ -172,6 +172,41 @@ again: that is downtime for a `Deployment`, and can lose the data of a `Persiste
 - 4 runs at once, with 4 writes each, as in Flux. A fifth run is answered `429`, and asked again.
 - A request may be 8 MiB, and the inventory 1.25 MiB, which is about 7,000 objects.
 - One replica serves every `FolderApplier`.
+
+### One list of files
+
+The operator lists the files a folder is built from once for each commit
+([`source_files.go`](../../internal/depgraph/source_files.go)). The request carries those files, and the
+dependency graph draws what is applied from the same rules, so the two cannot disagree:
+
+1. Leave out what `.sourceignore` and `spec.ignore` name.
+2. With a `kustomization.yaml`, take the files its build reads. Without one, take every YAML file that is
+   left, less Flux's default exclusions, and what the builds below the folder read.
+3. When the graph cannot finish the build, take every file that is left. folder-apply can succeed where the
+   graph cannot, since it decrypts first, and otherwise its error is the one to show.
+
+A file that is missing from the list is an object that is pruned. So the list is read from the commit the
+request names and from no other: when that tree cannot be read, nothing is sent, and the attempt is tried again.
+
+The graph alone cannot replace `spec.ignore`: in a folder without a `kustomization.yaml` every YAML file is a
+manifest to apply, and a CRD that is kept there as a copy looks like any other. What a Flux source leaves out
+stays in [the graph's backlog](dependency-graph-plan-and-backlog.md).
+
+### Another cluster
+
+- The kubeconfig is read for each run, so a renewed one is used at once. It is checked as a
+  `KubeProvider`'s is, with the same code.
+- Each run has a REST mapper of its own, since each cluster serves its own types, and two kcp workspaces serve
+  different ones.
+- `--kube-api-qps` and `--kube-api-burst` hold for it too. A client made from a kubeconfig otherwise falls back
+  to 5 requests a second, which is what makes Flux slow on kcp: 75 `ConfigMap`s then take 13 seconds.
+- The decryption key and the `FolderApplier`'s status stay in the cluster folder-apply runs in.
+- Where it applies (`kubeConfig`, `targetNamespace`) is immutable, as the folder is: the inventory names the
+  objects of that place.
+
+kcp honors `resourceVersion` and field conflicts on a server-side apply, which every write depends on. The e2e
+spec tests that first. One thing differs: the first apply that changes nothing still makes a version there, as kcp
+then stores its `kcp.io/cluster` annotation. The answer lists that version like any other.
 
 ### Encrypted files
 
@@ -202,9 +237,10 @@ own later. One small package is used by both sides: the protocol.
 
 Each step is one pull request.
 
-**Steps 0 to 7 are built.** The last three made it what it is: folder-apply's own side (step 5), the one answer
-with the operator's side of it (step 6), and the audit gate, decryption and
-[the guide](../bi-directional-folder-apply.md) (step 7).
+**Steps 0 to 8 are built.** The last four made it what it is: folder-apply's own side (step 5), the one answer
+with the operator's side of it (step 6), the audit gate, decryption and
+[the guide](../bi-directional-folder-apply.md) (step 7), and what the first adopter needs on kcp: another
+cluster, a target namespace, and leaving files and objects alone (step 8).
 
 ### Seeing it work
 
@@ -226,66 +262,12 @@ arrive, and prints each step, with the author of each commit:
 E2E_LABEL_FILTER=folder-apply task test-e2e
 ```
 
-### Step 8: the first adopter, on kcp
+A second spec does it on kcp: it applies a repository into a workspace, mirrors an edit made there, and deletes
+there what leaves Git.
 
-Audit has to work there too, and it does: the events of a workspace reach the audit route of its
-`KubeProvider` ([kcp workspaces](../kcp-workspaces.md)), which an e2e spec proves for Flux. So this step
-needs no exception.
-
-**First, a test that kcp honors `resourceVersion` and field conflicts** on a server-side apply. Every write
-depends on it. If kcp does not, this step stops there.
-
-Then these, each with the meaning it has in Flux:
-
-| Field | What it needs beyond the field |
-| --- | --- |
-| `spec.kubeConfig` | [A client for each target cluster](#a-client-for-each-target-cluster) |
-| `spec.targetNamespace` | Describe answers it, and the operator's dependency graph draws it. Otherwise the graph expects every object in the namespace its file names |
-| `spec.ignore`, and the repository's `.sourceignore` | [One list of files](#one-list-of-files) |
-| `configbutler.ai/reconcile: disabled` on a live object | Nothing: the read before a write already has the annotations |
-
-#### One list of files
-
-The graph and the request do not agree today on which files a folder is built from:
-
-- **The request** carries every file of the folder, a `README.md` and a picture included. Only for files
-  outside the folder does it ask the graph. They all count for the 8 MiB.
-- **folder-apply** builds a folder without a `kustomization.yaml` from every YAML file below it, less Flux's
-  default exclusions, `.sops.yaml` among them.
-- **The graph** knows no exclusions. GitOps Reverser writes a `.sops.yaml` in each folder it encrypts, so for
-  such a folder without a `kustomization.yaml` the graph says that the build fails, and that what the
-  applier applies is not known. Every apply of it then closes every open commit window on the branch.
-
-So the operator makes the list once for each commit, and the graph and the request both use it:
-
-1. Leave out Flux's default exclusions, and what `.sourceignore` and `spec.ignore` name. Describe answers
-   `spec.ignore`.
-2. With a `kustomization.yaml`, take the files its build reads. Without one, take every YAML file that is
-   left, and what the builds below the folder read.
-3. When the graph cannot finish the build, take every file that is left. folder-apply can succeed where the
-   graph cannot, since it decrypts first, and otherwise its error is the one to show.
-
-The graph alone cannot replace `spec.ignore`. In a folder without a `kustomization.yaml` every YAML file is a
-manifest to apply, and a CRD that is kept there as a copy looks like any other.
-
-This is for a `FolderApplier` only. What a Flux source leaves out stays in
-[the graph's backlog](dependency-graph-plan-and-backlog.md).
-
-#### A client for each target cluster
-
-- The kubeconfig is read for each run, so a renewed one is used at once.
-- Each cluster has its own list of served types. Two kcp workspaces serve different ones.
-- `--kube-api-qps` and `--kube-api-burst` hold for it too. A client made from a kubeconfig otherwise falls back
-  to 5 requests a second, which is what makes Flux slow on kcp.
-- The decryption key and the `FolderApplier`'s status stay in the cluster folder-apply runs in.
-
-#### Done when
-
-- An e2e spec applies a folder into a kcp workspace and mirrors an edit back, in `spec.targetNamespace`.
-- An encrypted folder without a `kustomization.yaml` closes no window of another folder when it is applied.
-- A folder at the root of a repository leaves out what `spec.ignore` names, and no request carries a file that
-  no build reads, unless the graph could not finish the build.
-- A test fails when the client for a kubeconfig loses its request rate.
+```bash
+SOURCE_CLUSTER_LABEL_FILTER='folder-apply && source-cluster' task test-e2e-source-cluster
+```
 
 ## Not planned
 

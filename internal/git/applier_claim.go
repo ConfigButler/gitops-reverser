@@ -195,12 +195,11 @@ const applierRetryInterval = 10 * time.Second
 // branchTarget is one GitTarget on this branch that names an applier, as listed on this pass.
 type branchTarget struct {
 	// applierFolder is the folder its claim's applier applies, for an applier that builds from the
-	// request, and applierFolderKnown whether the claim published it (applier_files.go).
-	applierFolder      string
-	applierFolderKnown bool
-	ref                itypes.ResourceReference
-	uid                k8stypes.UID
-	applier            ApplierRef
+	// request: nil while the claim has not read it (applier_files.go).
+	applierFolder *requestFolder
+	ref           itypes.ResourceReference
+	uid           k8stypes.UID
+	applier       ApplierRef
 	// consents is whether it asks for a Refusal request now (ConsentsToReapply).
 	consents bool
 	// recorded and repairPending are the applier claim's status.operation and status.repairPending, as listed:
@@ -259,20 +258,18 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 		if !may {
 			continue
 		}
-		applied, folderKnown := applierFolder(applierClaim)
 		listed = append(listed, branchTarget{
-			applierFolder:      applied,
-			applierFolderKnown: folderKnown,
-			writers:            writers,
-			ref:                itypes.NewResourceReference(target.Name, target.Namespace),
-			uid:                target.UID,
-			applier:            ApplierOf(applierClaim),
-			consents:           ConsentsToReapply(target),
-			recorded:           applierClaim.Operation(),
-			repairPending:      applierClaim.RepairPending(),
-			group:              sourceGroup(applierClaim),
-			folder:             sanitizePath(target.Spec.Path),
-			cluster:            gitTargetCluster(target),
+			applierFolder: w.requestFolderOf(applierClaim),
+			writers:       writers,
+			ref:           itypes.NewResourceReference(target.Name, target.Namespace),
+			uid:           target.UID,
+			applier:       ApplierOf(applierClaim),
+			consents:      ConsentsToReapply(target),
+			recorded:      applierClaim.Operation(),
+			repairPending: applierClaim.RepairPending(),
+			group:         sourceGroup(applierClaim),
+			folder:        sanitizePath(target.Spec.Path),
+			cluster:       gitTargetCluster(target),
 		})
 	}
 	sort.Slice(listed, func(i, j int) bool { return listed[i].ref.String() < listed[j].ref.String() })
@@ -395,10 +392,9 @@ type applierState struct {
 	followedSuspend string
 	// reports is what an applier that says what it wrote said, nil for any other (applier_reports.go).
 	reports *reportedWrites
-	// folder is the folder an applier that builds from the request applies, as its claim last
-	// published it, and folderKnown whether it published one (applier_files.go).
-	folder      string
-	folderKnown bool
+	// folder is the folder an applier that builds from the request applies, as its claim last read it,
+	// nil while it has not (applier_files.go).
+	folder *requestFolder
 }
 
 // restoreLag sets lag for the converge an attempt gives back, before it is merged: it is only
@@ -1024,7 +1020,7 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 	}
 	state.targets = named
 	state.writers = named[0].writers
-	state.folder, state.folderKnown = named[0].applierFolder, named[0].applierFolderKnown
+	state.folder = named[0].applierFolder
 	for _, target := range named {
 		if !state.named[target.uid] {
 			state.named[target.uid], state.converge, state.lag = true, true, false

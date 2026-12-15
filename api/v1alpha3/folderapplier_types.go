@@ -28,9 +28,14 @@ const FolderApplierDefaultTimeout = "5m"
 // empty are both the root. The rule compares sizes: gofmt rewrites an empty
 // pair of single quotes in a comment, which breaks it.
 
-// FolderApplierSpec says what a FolderApplier applies, and as whom.
+// Why kubeConfig and targetNamespace have the same kind of rule: the inventory
+// in status names objects of one cluster, in the namespaces they were applied to.
+
+// FolderApplierSpec says what a FolderApplier applies, where, and as whom.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.path) || size(self.path) == 0 ? !has(oldSelf.path) || size(oldSelf.path) == 0 : has(oldSelf.path) && self.path == oldSelf.path",message="spec.path is immutable; delete and recreate the FolderApplier to apply another folder"
+// +kubebuilder:validation:XValidation:rule="has(self.kubeConfig) == has(oldSelf.kubeConfig) && (!has(self.kubeConfig) || self.kubeConfig == oldSelf.kubeConfig)",message="spec.kubeConfig is immutable; delete and recreate the FolderApplier to apply to another cluster"
+// +kubebuilder:validation:XValidation:rule="has(self.targetNamespace) == has(oldSelf.targetNamespace) && (!has(self.targetNamespace) || self.targetNamespace == oldSelf.targetNamespace)",message="spec.targetNamespace is immutable; delete and recreate the FolderApplier to apply to another namespace"
 type FolderApplierSpec struct {
 	// Why immutable: the inventory and the operation in status belong to the
 	// folder they were applied from. Another folder would prune by an inventory it
@@ -64,10 +69,45 @@ type FolderApplierSpec struct {
 	// +kubebuilder:validation:MaxLength=1024
 	Path string `json:"path,omitempty"`
 
+	// Why added to the default exclusions, where a GitRepository's spec.ignore
+	// replaces them: a folder GitOps Reverser encrypts holds a .sops.yaml, which is
+	// no manifest, and losing that exclusion with the first line written here would
+	// fail every apply of it.
+
+	// Ignore names files of the repository to leave out, in the .gitignore
+	// format, with paths from the repository's root ("/docs/"). The
+	// repository's .sourceignore files are read the same way, before these
+	// lines. A file left out is not applied, and a kustomization.yaml that
+	// names it fails the build. In a folder without a kustomization.yaml the
+	// files Flux leaves out by default are never applied either, such as
+	// .sops.yaml and .github/. Omitted, nothing more is left out.
+	// +optional
+	// +kubebuilder:validation:MaxLength=16384
+	Ignore string `json:"ignore,omitempty"`
+
+	// TargetNamespace puts every namespaced object of the folder in this
+	// namespace, whatever its file says, as a Flux Kustomization's
+	// spec.targetNamespace does. The namespace must exist, or be in the
+	// folder: a Namespace object of the folder gets this name too. Omitted,
+	// each object goes where its file says.
+	// Immutable: delete and recreate the FolderApplier to change it.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+	TargetNamespace string `json:"targetNamespace,omitempty"`
+
+	// KubeConfig names the cluster to apply to. Omitted, the cluster the
+	// applier runs in.
+	// Immutable: delete and recreate the FolderApplier to change it.
+	// +optional
+	KubeConfig *FolderApplierKubeConfig `json:"kubeConfig,omitempty"`
+
 	// ServiceAccountName names a ServiceAccount in this namespace the applier
 	// impersonates for every read and write of an apply. Omitted, it applies
-	// as its own ServiceAccount. Impersonating needs the "impersonate" verb on
-	// that ServiceAccount, granted to the applier's own.
+	// as its own ServiceAccount, or as the user of spec.kubeConfig.
+	// Impersonating needs the "impersonate" verb on that ServiceAccount, in
+	// the cluster applied to, granted to whoever it applies as otherwise.
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
@@ -88,7 +128,9 @@ type FolderApplierSpec struct {
 	// annotation is left alone, and so is one annotated
 	// configbutler.ai/prune: disabled, or one that Flux or Argo CD marks as its
 	// own. A Namespace and a CustomResourceDefinition are never deleted, and
-	// nothing is when the folder holds no object. Defaults to true.
+	// nothing is when the folder holds no object. An object annotated
+	// configbutler.ai/reconcile: disabled is neither deleted nor changed.
+	// Defaults to true.
 	// +optional
 	// +kubebuilder:default=true
 	Prune *bool `json:"prune,omitempty"`
@@ -116,6 +158,24 @@ type FolderApplierSpec struct {
 	// +kubebuilder:validation:items:MaxLength=317
 	// +kubebuilder:validation:items:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$"
 	TakeOverFrom []string `json:"takeOverFrom,omitempty"`
+}
+
+// Why a type of its own and not Flux's: that one also takes a ConfigMap, for the
+// workload identity of cloud providers, which is not supported.
+
+// FolderApplierKubeConfig says how the cluster a FolderApplier applies to is
+// reached.
+type FolderApplierKubeConfig struct {
+	// SecretRef names the Secret, in this namespace, that holds the
+	// kubeconfig, and the key it is under. Without a key, "value" is read and
+	// then "value.yaml". The applier reads it for each apply, so a renewed
+	// one is used at once, with its own ServiceAccount, which needs "get" on
+	// it. The kubeconfig must hold its credentials itself: one that runs a
+	// command, names a file or skips TLS verification fails the apply with
+	// "KubeConfigInvalid".
+	// +required
+	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.kubeConfig.secretRef.name must not be empty"
+	SecretRef meta.SecretKeyReference `json:"secretRef"`
 }
 
 // Why no serviceAccountName, which Flux's spec.decryption has: it is for the
@@ -196,6 +256,8 @@ type FolderApplierOperation struct {
 
 	// Cause is the code of a run that did not succeed:
 	//
+	// - "KubeConfigInvalid": the kubeconfig spec.kubeConfig names cannot be
+	//   read or used.
 	// - "BuildFailed": the folder does not build, or a file of it cannot be
 	//   decrypted.
 	// - "TooLarge": the folder holds more objects than this status can.
@@ -288,7 +350,9 @@ type FolderApplierStatus struct {
 // Every object it writes names it in the annotation
 // configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
 // before it changes an object that names another FolderApplier, unless
-// spec.takeOverFrom names that one.
+// spec.takeOverFrom names that one. An object annotated
+// configbutler.ai/reconcile: disabled, on the cluster or in Git, is left as
+// it is.
 type FolderApplier struct {
 	metav1.TypeMeta `json:",inline"`
 

@@ -4,6 +4,7 @@ package depgraph
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -924,7 +926,7 @@ func (b *builder) fluxKustomization(in instance) {
 		}
 		ignoreMissing, _, _ := unstructured.NestedBool(spec, "ignoreMissingComponents")
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"),
-			nestedStringList(spec, "components"), ignoreMissing)
+			nestedStringList(spec, "components"), ignoreMissing, b.sourceFilterOf(dep, nestedStr(spec, "path"), spec))
 	} else {
 		b.g.gapf(dep, "%s: source %s/%s is not one of this tree's URLs, and no observed applier binds it", dep,
 			srcKind, srcName)
@@ -1153,12 +1155,12 @@ func applierKindOf(obj *unstructured.Unstructured) string {
 
 // applyFluxPath lists what a Flux Kustomization builds from dir: the build of dir when it holds a
 // kustomization, or else what kustomize-controller generates, every YAML file under dir plus
-// the build of every top-level kustomization below it.
-func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMissing bool) []string {
-	if dir == "" || dir == "." {
-		dir = "."
-	}
-	if _, ok := b.buildOf(dir); ok {
+// the build of every top-level kustomization below it. Of either, filter leaves files out.
+func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMissing bool,
+	filter *sourceFilter,
+) []string {
+	dir = cmp.Or(dir, ".")
+	if file, ok := b.buildOf(dir); ok && !filter.leavesOut(file) {
 		return b.applyBuildOrComponents(dep, dir, components, ignoreMissing, "spec.path",
 			"spec.path with spec.components")
 	}
@@ -1183,15 +1185,16 @@ func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMiss
 	)
 	b.g.edge(set, dep, EdgeControlsDiscovery, "spec.path (generated kustomization)")
 	var outputs []string
-	for _, sub := range b.topKustomizationsUnder(dir) {
+	builds := b.sourceBuildsUnder(dir, filter)
+	for _, sub := range topmost(builds) {
 		outputs = append(outputs, b.applyBuild(dep, sub, "spec.path (generated kustomization)")...)
 		b.g.edge(b.g.node(KindBuild, sub), set, EdgeMayInfluence, "a member of the generated kustomization")
 	}
 	if !fault(faultNoGeneratedSet) {
-		b.invalidMembers(set, dir)
+		b.invalidMembers(set, dir, builds, filter)
 	}
 	for _, d := range b.docsUnder(dir) {
-		if !isYAMLPath(d.file) || b.coveredByKustomization(d.file, dir) {
+		if !isYAMLPath(d.file) || coveredByKustomization(d.file, builds) || filter.skips(d.file) {
 			continue
 		}
 		b.applies(d.id)
@@ -1209,9 +1212,9 @@ func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMiss
 // whole build, which the graph does not run. Every member file reaches the set, not only its
 // documents: a document that does not decode is not a node, so a file that gains one changes no
 // document the graph holds.
-func (b *builder) invalidMembers(set, dir string) {
+func (b *builder) invalidMembers(set, dir string, builds []string, filter *sourceFilter) {
 	for _, p := range b.filesUnder(dir) {
-		if !isYAMLPath(p) || b.coveredByKustomization(p, dir) {
+		if !isYAMLPath(p) || coveredByKustomization(p, builds) || filter.skips(p) {
 			continue
 		}
 		if !fault(faultNoMemberFiles) {
@@ -1302,26 +1305,32 @@ func under(file, dir string) bool {
 	return dir == "." || strings.HasPrefix(file, dir+"/")
 }
 
-// topKustomizationsUnder lists the kustomization directories under dir that no other
-// kustomization directory under dir contains.
-func (b *builder) topKustomizationsUnder(dir string) []string {
+// sourceBuildsUnder lists the kustomization directories under dir whose kustomization filter does not skip.
+func (b *builder) sourceBuildsUnder(dir string, filter *sourceFilter) []string {
+	builds := b.buildsUnder(dir)
+	if filter == nil {
+		return builds
+	}
+	return slices.DeleteFunc(builds, func(k string) bool {
+		file, ok := b.buildOf(k)
+		return ok && filter.skips(file)
+	})
+}
+
+// topmost are the directories of builds, sorted, that no other of them contains.
+func topmost(builds []string) []string {
 	var out []string
-	for _, k := range b.buildsUnder(dir) {
-		nestedInAnother := false
-		for _, other := range out {
-			if under(k, other) {
-				nestedInAnother = true
-			}
-		}
-		if !nestedInAnother {
+	for _, k := range builds {
+		if !coveredByKustomization(k, out) {
 			out = append(out, k)
 		}
 	}
 	return out
 }
 
-func (b *builder) coveredByKustomization(file, dir string) bool {
-	for _, k := range b.buildsUnder(dir) {
+// coveredByKustomization reports a path under one of the kustomization directories builds.
+func coveredByKustomization(file string, builds []string) bool {
+	for _, k := range builds {
 		if under(file, k) {
 			return true
 		}

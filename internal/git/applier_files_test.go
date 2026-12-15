@@ -6,19 +6,18 @@ import (
 	"testing"
 
 	gogit "github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// A request to the FolderApplier carries every file of the folder its claim publishes, read from the
-// commit it names: files outside the folder, and files the commit does not hold, are not sent.
+// A request to the FolderApplier carries the files its folder is built from, read from the commit it
+// names: files outside the folder, and files the commit does not hold, are not sent.
 func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 	f, _ := reportFixture(t, "files-of-the-commit")
 	state := f.echoApplier()
-	state.folder, state.folderKnown = echoTarget, true
+	state.folder = &requestFolder{path: echoTarget}
 
 	tip := f.worker.inbox.lastTip()
 	files := f.loop.requestFiles(state, tip)
@@ -27,7 +26,7 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 	assert.Equal(t, echoDocument("x", "x1"), string(files.Files[echoFile("x")]))
 	assert.Equal(t, echoDocument("y", "y1"), string(files.Files[echoFile("y")]))
 	for p := range files.Files {
-		assert.True(t, folderHolds(echoTarget, p), "%s is outside the folder", p)
+		assert.True(t, pathWithin(p, echoTarget), "%s is outside the folder", p)
 	}
 
 	f.pushFromOutside("x", "x2")
@@ -40,47 +39,52 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {
 	f, _ := reportFixture(t, "files-folder-unknown")
 	state := f.echoApplier()
-	state.folder, state.folderKnown = "", false
+	state.folder = nil
 	files := f.loop.requestFiles(state, f.worker.inbox.lastTip())
 	require.ErrorIs(t, files.Err, errFolderNotPublished)
 }
 
-// The folder is the one a FolderApplyClaim publishes in status.source.path; a FluxClaim's is not read.
-func TestApplierFolder_IsTheFolderApplyClaimsPublishedPath(t *testing.T) {
-	folderApply := &configv1alpha3.FolderApplyClaim{}
-	_, known := applierFolder(folderApply)
-	assert.False(t, known)
-	folderApply.Status.Source = &configv1alpha3.FolderApplyClaimSource{
+// The folder is the one a FolderApplyClaim publishes in status.source.path, with the files its declaration leaves
+// out. Until the claim read both since this process started, it is not known; a FluxClaim's never is.
+func TestRequestFolderOf_IsWhatTheFolderApplyClaimReadLast(t *testing.T) {
+	w := &BranchWorker{observed: &ObservedAppliers{}}
+	claim := &configv1alpha3.FolderApplyClaim{}
+	assert.Nil(t, w.requestFolderOf(claim), "nothing published")
+	claim.Status.Source = &configv1alpha3.FolderApplyClaimSource{
 		Repository: "r",
 		Branch:     "main",
 		Path:       "./apps/web/",
 	}
-	folder, known := applierFolder(folderApply)
-	assert.True(t, known)
-	assert.Equal(t, "apps/web", folder)
-	_, known = applierFolder(&configv1alpha3.FluxClaim{})
-	assert.False(t, known)
+	assert.Nil(t, w.requestFolderOf(claim), "published by an earlier process: what is left out is not known")
+	w.observed.Observe(claim, `{"spec":{"sourceRef":{"ignore":"/docs/"}}}`, "./apps/web/", ApplierWriters{})
+	assert.Equal(t, &requestFolder{path: "apps/web", ignore: "/docs/"}, w.requestFolderOf(claim))
+	assert.Nil(t, w.requestFolderOf(&configv1alpha3.FluxClaim{}))
 }
 
-// A file outside the folder that the folder's build reads is sent too; one the commit does not hold
-// is left out, and a build of more than the budget sends nothing.
-func TestCommitFiles_AddTheBuildsReadsOutsideTheFolderWithinTheBudget(t *testing.T) {
-	f, _ := reportFixture(t, "files-outside-reads")
+// A file the commit does not hold sends nothing, since the applier would prune what it held; nor does a commit the
+// checkout does not hold, or files of more than the budget.
+func TestCommitFiles_SendNothingWhenOneCannotBeRead(t *testing.T) {
+	f, _ := reportFixture(t, "files-of-commit-errors")
 	tip := f.worker.inbox.lastTip()
 
-	files, err := f.worker.commitFiles(tip, "elsewhere", []string{echoFile("x"), "no/such/file.yaml"})
+	files, err := f.worker.commitFiles(tip, []string{echoFile("x")})
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]byte{echoFile("x"): []byte(echoDocument("x", "x1"))}, files)
 
-	_, err = f.worker.commitFiles("0123456789012345678901234567890123456789", echoTarget, nil)
-	require.Error(t, err, "a commit the checkout does not hold")
+	_, err = f.worker.commitFiles(tip, []string{echoFile("x"), "no/such/file.yaml"})
+	require.ErrorContains(t, err, "no/such/file.yaml")
+	const unknown = "0123456789012345678901234567890123456789"
+	_, err = f.worker.commitFiles(unknown, []string{echoFile("x")})
+	require.Error(t, err)
+	_, err = f.worker.sourceFiles(unknown, requestFolder{path: echoTarget})
+	require.Error(t, err, "no graph of another tree stands in for it")
 
 	repo, err := gogit.PlainOpen(f.worker.repoPath())
 	require.NoError(t, err)
-	commit, err := repo.CommitObject(plumbing.NewHash(tip))
+	tree, err := commitTree(repo, tip)
 	require.NoError(t, err)
-	tree, err := commit.Tree()
+	file, err := tree.File(echoFile("x"))
 	require.NoError(t, err)
 	small := &budgetedReader{limit: 10, out: map[string][]byte{}}
-	require.ErrorContains(t, small.folder(tree, echoTarget), "hold more than 10 bytes")
+	require.ErrorContains(t, small.add(echoFile("x"), file), "hold more than 10 bytes")
 }

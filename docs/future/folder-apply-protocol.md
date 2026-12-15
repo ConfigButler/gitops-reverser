@@ -77,6 +77,8 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
   "branch": "main",
   "path": "apps/web",
   "prune": true,
+  "targetNamespace": "shop",
+  "ignore": "/docs/\n",
   "operation": {"id": "2026-12-14T10:02:11.48Z", "commit": "9d1e4b2", "phase": "Succeeded"}
 }
 ```
@@ -86,7 +88,9 @@ that path. `operation` is the last run, whose `phase` is `Running`, `Succeeded`,
 `Interrupted`. One that did not succeed has [a `cause`](#why-a-run-failed) and a `reason` in words. Any
 other answer leaves the claim not `Configured`.
 
-`prune` says whether an apply deletes what left the folder.
+`prune` says whether an apply deletes what left the folder, `targetNamespace` where every namespaced object of
+the folder is put, and `ignore` which files are left out, in the `.gitignore` format. The operator's dependency
+graph draws what they change.
 
 ### Apply
 
@@ -105,10 +109,9 @@ other answer leaves the claim not `Configured`.
 }
 ```
 
-`id` names the run in describe and in `runs/{id}`. `files` are every file of the folder, and the files
-outside it that its build reads, from that commit, by path from the repository root
-([step 8](folder-apply-plan.md#one-list-of-files) leaves out what no build reads). They are as Git holds
-them: an encrypted file is sent encrypted, and the applier alone reads the key
+`id` names the run in describe and in `runs/{id}`. `files` are the files the folder is built from, at that
+commit, by path from the repository root ([which those are](folder-apply-plan.md#one-list-of-files)). They are
+as Git holds them: an encrypted file is sent encrypted, and the applier alone reads the key
 ([encrypted files](../configuration.md#encrypted-files-specdecryption)). A request may be 8 MiB, in
 which base64 leaves room for 5.4 MiB of files.
 
@@ -144,6 +147,7 @@ The `cause` is the same in the answer, in describe and in the `FolderApplier`'s 
 
 | `cause` | The run did not succeed because |
 | --- | --- |
+| `KubeConfigInvalid` | The kubeconfig of `spec.kubeConfig` cannot be read, or is refused. Nothing was written |
 | `BuildFailed` | The folder does not build, or a file of it cannot be decrypted. Nothing was written |
 | `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
 | `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
@@ -186,7 +190,7 @@ token protects neither the request nor the answer on the way, and a forged `writ
 an edit look like the applier's.
 
 **Both run in one cluster**, since a `TokenReview` can only check a token of its own. The cluster the
-applier writes to may become another one (`spec.kubeConfig`, step 8).
+applier writes to can be another one (`spec.kubeConfig`).
 
 ## A normal apply
 

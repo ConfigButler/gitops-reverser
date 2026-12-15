@@ -2,8 +2,8 @@
 
 This page is for a folder that GitOps Reverser writes and folder-apply, GitOps Reverser's own applier,
 applies. [Bi-directional GitOps](bi-directional.md) explains the model; this page is the complete
-setup: install it, let audit events arrive, apply a first folder, decrypt, and move an object between
-folders.
+setup: install it, let audit events arrive, apply a first folder, decrypt, apply to another cluster, and
+move an object between folders.
 
 folder-apply is `kubectl apply -k` behind one HTTP call. GitOps Reverser sends a commit's files, and
 folder-apply answers once the apply has ended: whether it succeeded, and what it wrote. It applies only
@@ -18,7 +18,8 @@ folder-apply does what a Flux `Kustomization` does for a folder that GitOps Reve
 | Gets the files from | Its own fetch of the repository | The request, so it holds no Git credential |
 | Between applies | Is held suspended by the `FluxClaim` | Does nothing |
 | Builds, orders, prunes, decrypts | Yes | The same way, with age keys only |
-| Helm, `dependsOn`, `postBuild`, health checks, notifications, remote clusters | Yes | No |
+| Applies to another cluster, with a kubeconfig | Yes | Yes |
+| Helm, `dependsOn`, `postBuild`, health checks, notifications | Yes | No |
 | Applies folders that nobody mirrors | Yes | No: it never applies on its own |
 | Needs the cluster's audit events | Yes | Yes |
 
@@ -291,6 +292,54 @@ Only `Secret`s, and the types in [`--additional-sensitive-resources`](sops-age-g
 encrypted. An encrypted object of another kind is applied, and an edit of it is not mirrored. An edit of an
 object that an encrypted patch changes is refused, as GitOps Reverser cannot see what the patch holds.
 
+## Apply to another cluster
+
+folder-apply can apply to a cluster it does not run in, such as a [kcp workspace](kcp-workspaces.md) for each
+customer. Nothing has to run in that cluster. It must send its audit events, as any cluster a folder is applied
+back to.
+
+1. Connect the cluster with a `KubeProvider`
+   ([for kcp](kcp-workspaces.md#1-connect-each-workspace)). Let it admit the claim too:
+
+   ```yaml
+   # KubeProvider team-shop/shop-workspace
+   spec:
+     allowedApplierClaims:
+       - consumerNamespaces: {from: Same}
+         applierNamespaces: ["{consumer.namespace}"]
+   ```
+
+2. Store a second kubeconfig for that cluster, with the rights to write what the folder holds, in the
+   `FolderApplier`'s namespace. Give folder-apply's ServiceAccount `get` on that `Secret`, as for the
+   decryption key.
+3. Create the `FolderApplier`, and name the `KubeProvider` of that cluster in the claim and in the
+   `GitTarget`:
+
+   ```yaml
+   apiVersion: configbutler.ai/v1alpha3
+   kind: FolderApplier
+   metadata:
+     name: shop
+     namespace: team-shop
+   spec:
+     repository: https://github.com/acme/shop
+     branch: main
+     kubeConfig:
+       secretRef:
+         name: shop-workspace-applier
+     targetNamespace: storefront   # whatever namespace the files name
+     ignore: |                     # YAML files that are not to be applied
+       /docs/
+   ```
+
+With `targetNamespace`, set `serializeNamespace: false` on the `GitTarget`: GitOps Reverser then writes no
+namespace into the files, so the folder stays one that can be applied anywhere. And let the `WatchRule` name the
+namespace in that cluster with `sourceNamespace`.
+
+To keep the folder from changing one object of the cluster, annotate it `configbutler.ai/reconcile: disabled`:
+it is neither written nor deleted. [The reference](configuration.md#another-cluster-speckubeconfig) has the
+details of each field.
+
 ## Move an object to another folder
 
 Each object folder-apply writes names its `FolderApplier`, in the annotation
@@ -341,6 +390,7 @@ GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs
 
 | `cause` | What to do |
 | --- | --- |
+| `KubeConfigInvalid` | Check the `Secret` of `spec.kubeConfig`, its key, and folder-apply's `get` on it. The kubeconfig must hold its credentials itself |
 | `BuildFailed` | Build the folder with `kustomize build`. For an encrypted file, check the key in `spec.decryption`'s `Secret` and folder-apply's `get` on it |
 | `WriteRefused` | Read the reason: an invalid object, a missing permission of the ServiceAccount, or an object still being deleted |
 | `OwnedByAnother` | [Move the object](#move-an-object-to-another-folder), or drop it from one of the two folders |
@@ -368,7 +418,6 @@ Every limit here is one Flux has too, or is listed in
   the part of the commit that was not applied can be reverted in Git. The commit stays in the history.
 - **One replica serves every `FolderApplier`,** 4 applies at once. A restart waits for a running apply.
 - **Deleting a `FolderApplier` deletes nothing in the cluster.**
-- **It applies to the cluster it runs in.**
 
 ## What the tests prove
 
@@ -380,6 +429,10 @@ Every limit here is one Flux has too, or is listed in
 | A move in two commits keeps the object's `uid`; after one in a single commit the object exists | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
 | A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
 | An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
+| A folder is applied, changed and pruned in the cluster of a kubeconfig, at the process's request rate; a kubeconfig that reaches into the pod is refused | [`target_test.go`](../internal/folderapply/target_test.go) |
+| `targetNamespace` does what it does in Flux; an object annotated `configbutler.ai/reconcile: disabled` is left as it is | [`build_test.go`](../internal/folderapply/build_test.go), [`disabled_test.go`](../internal/folderapply/disabled_test.go) |
+| A request carries the files the folder is built from, without what `ignore` and `.sourceignore` name, and the dependency graph draws the same | [`source_files_test.go`](../internal/depgraph/source_files_test.go) |
+| The root of a repository is applied into a kcp workspace, in a `targetNamespace`; an edit made there is committed by the person who made it, and kept by the next apply | [folder-apply into a kcp workspace](../test/e2e/folder_apply_kcp_e2e_test.go) |
 
 `E2E_LABEL_FILTER=folder-apply task test-e2e` runs the Manager folder-apply rows, and prints what Git
 and the cluster hold after each step.
