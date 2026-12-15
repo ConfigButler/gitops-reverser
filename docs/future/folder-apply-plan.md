@@ -461,28 +461,26 @@ encrypted again after the operator's next restart, as with Flux.
 ## Speed, and why the request count decides it
 
 75 `ConfigMap`s, all changed, on the e2e k3d cluster with kustomize-controller's client rate, the
-median of five rounds. folder-apply's rows measure the apply engine alone: the HTTP call, the token
-check, and storing the run in the `FolderApplier`'s status come on top
-([`speed_test.go`](../../internal/folderapply/speed_test.go)). The row sent as Flux sends it was
-measured with the spike, and that way of sending is gone.
+median of five rounds. folder-apply's row measures the apply engine alone: the HTTP call, the token
+check, and storing the run in the `FolderApplier`'s status come on top. Flux's leaves out the fetch, the
+resume and the suspend ([`speed_test.go`](../../internal/folderapply/speed_test.go)).
 
 | | Time | Requests |
 | --- | --- | --- |
-| Flux, source already fetched | 424 ms | 225: a read, a dry run and a write each |
-| folder-apply, sent the same way | 215 ms | 225 |
-| folder-apply, lean: one metadata list, then the writes | 175 ms | 76 |
+| Flux, source already fetched | 430 ms | 225: a read, a dry run and a write each |
+| folder-apply | 75 ms | 76: one metadata list, then the writes |
 
-Flux's row leaves out the fetch, the resume and the suspend. The lean row was measured with one
-write at a time; the applier sends four. With a delay added to every request
-([`latency_test.go`](../../internal/folderapply/latency_test.go)):
+With a delay added to every request
+([`latency_test.go`](../../internal/folderapply/latency_test.go); Flux's way was measured with the
+spike):
 
-| Added per request | Flux's way, 4 at once | Lean, 1 at a time | Lean, 4 at once | Lean, 16 at once |
+| Added per request | Flux's way, 4 at once | 1 write at a time | 4 at once, the default | 16 at once |
 | --- | --- | --- | --- | --- |
 | none | 141 ms | 115 ms | 36 ms | 24 ms |
 | 20 ms | 2.7 s | 1.8 s | 464 ms | 147 ms |
 | 50 ms | 5.9 s | 4.0 s | 1.1 s | 327 ms |
 
-- **Lean drops the dry run**, which buys only the plan's changed paths. A write that changes nothing
+- **It sends no dry run**, which buys only the plan's changed paths. A write that changes nothing
   is harmless. Plan mode keeps it.
 - **The read is metadata only**, and a get when the stage holds one object of a kind: 788 bytes
   instead of 477 KB for one CRD in a cluster of 41.

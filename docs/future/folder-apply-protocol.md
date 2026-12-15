@@ -63,6 +63,7 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
 | --- | --- | --- |
 | `400` | The body is no request, or is longer than 8 MiB | Asks again, 15 seconds later at the earliest: only a change of configuration helps |
 | `404` | Not allowed, not known, or a request for another repository, branch or protocol version. One answer for all, so it tells a stranger nothing | As for `400` |
+| `408` | The request took over a minute to arrive | As for `409` |
 | `409` | Another run is going: a `FolderApplier` runs one at a time | Asks again after its backoff |
 | `429` | As many runs are going as the process takes, 4 by default ([limits](folder-apply-plan.md#limits)) | As for `409` |
 | `500` | The applier could not read its own state, and started nothing | As for `409` |
@@ -120,8 +121,8 @@ other answer leaves the claim not `Configured`.
 | `expectKey` | Keys the hashes in the report's [expected values](#expected-values). New for each request, and never stored by the applier |
 | `files` | The files the build reads, from that commit, by path from the repository root. A request may be 8 MiB, in which base64 leaves room for 5.4 MiB of files |
 
-A run goes on when the caller goes away. `spec.timeout` bounds it, and a write that cuts off is
-reported as `unknown`.
+A run goes on when the caller goes away, or stops reading the report for 10 seconds. `spec.timeout`
+bounds it, and a write that cuts off is reported as `unknown`.
 
 ### The report
 

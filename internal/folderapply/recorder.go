@@ -244,7 +244,7 @@ func (r *recorder) again(ctx context.Context, u *unstructured.Unstructured, s *o
 			return false, errors.Join(err, rerr)
 		}
 		return r.replan(u, s)
-	case apierrors.IsConflict(err):
+	case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
 		// Written after the version read, or made after it was read as absent: read again, and send at
 		// the new version. The version in between is not the applier's.
 		if rerr := r.reread(ctx, u, s); rerr != nil {

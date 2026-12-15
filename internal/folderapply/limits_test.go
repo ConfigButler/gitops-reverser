@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -153,6 +155,64 @@ func TestServer_ReadsARequestOnlyForACallerThatMayAsk(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, long.Code)
 	require.Contains(t, long.Body.String(), strconv.Itoa(protocol.MaxRequestBytes))
 	require.Equal(t, http.StatusBadRequest, post(bytes.NewReader([]byte("no json"))).Code)
+}
+
+// stalledCaller is a caller that takes the first line of its report and then reads no more: a write to it blocks
+// until its deadline.
+type stalledCaller struct {
+	*httptest.ResponseRecorder
+
+	writes   int
+	deadline time.Time
+}
+
+func (c *stalledCaller) SetWriteDeadline(at time.Time) error {
+	c.deadline = at
+	return nil
+}
+
+func (c *stalledCaller) Write(b []byte) (int, error) {
+	c.writes++
+	if c.writes == 1 {
+		return c.ResponseRecorder.Write(b)
+	}
+	if c.deadline.IsZero() || time.Until(c.deadline) > time.Minute {
+		return 0, errors.New("this write would block for ever")
+	}
+	return 0, os.ErrDeadlineExceeded
+}
+
+// A caller stops reading its report. Each event is written under a deadline, and after the first that misses
+// it no more are: the run goes on to its end, and gives its place back.
+func TestServer_ACallerThatStopsReadingDoesNotHoldTheRun(t *testing.T) {
+	fx := newFixture(t, "stalled-caller", true)
+	body, err := json.Marshal(fx.request(protocol.ModeApply, webFolder(fx.ns, 1, "alpha", "beta")))
+	require.NoError(t, err)
+	caller := &stalledCaller{ResponseRecorder: httptest.NewRecorder()}
+	NewServer(fx.applier).ServeHTTP(caller, httptest.NewRequest(http.MethodPost, "/apply", bytes.NewReader(body)))
+	require.Equal(t, 2, caller.writes, "the one it read, and the one it did not")
+	require.False(t, caller.deadline.IsZero())
+	require.Less(t, time.Until(caller.deadline), time.Minute)
+	d, err := fx.applier.Describe(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, protocol.PhaseSucceeded, d.Operation.Phase)
+	release, err := fx.applier.Reserve()
+	require.NoError(t, err)
+	release()
+}
+
+// slowBody is a request that stops arriving.
+type slowBody struct{}
+
+func (slowBody) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+// A request that takes too long to arrive is answered 408, which GitOps Reverser asks again after, and not the
+// 400 of a request no retry helps.
+func TestServer_ARequestThatStopsArrivingIsAnsweredATimeout(t *testing.T) {
+	s := NewServer(New(Config{Repository: testRepo, Branch: testBranch}, nil, nil, &MemoryStore{}))
+	answer := httptest.NewRecorder()
+	s.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/apply", slowBody{}))
+	require.Equal(t, http.StatusRequestTimeout, answer.Code)
 }
 
 // A FolderApplier is deleted and created again under its name while a run of the old one is going. The new
@@ -343,7 +403,7 @@ func measureMemory() error {
 	built.Add(DefaultConcurrent)
 	for range DefaultConcurrent {
 		go func() {
-			req, err := readRequest(
+			req, _, err := readRequest(
 				http.MaxBytesReader(nil, readCloser{bytes.NewReader(body)}, protocol.MaxRequestBytes),
 			)
 			if err != nil {

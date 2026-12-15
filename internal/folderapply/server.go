@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -16,8 +17,14 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// bodyTimeout bounds how long a caller may take to send a request's body: it holds a place meanwhile.
-const bodyTimeout = time.Minute
+// A run holds a place that every FolderApplier shares, so no caller may keep it waiting.
+const (
+	// bodyTimeout bounds how long a caller may take to send a request's body.
+	bodyTimeout = time.Minute
+	// eventTimeout bounds how long a caller may take to receive one event of the report. One that stopped
+	// reading gets no more of it, and the run goes on, as when the caller went away.
+	eventTimeout = 10 * time.Second
+)
 
 // Verb is what a caller asks of the applier, as a SubjectAccessReview would name it.
 type Verb string
@@ -113,9 +120,9 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
 		return
 	}
 	defer release()
-	req, err := readRequest(body)
+	req, code, err := readRequest(body)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), code)
 		return
 	}
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
@@ -131,7 +138,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
 	// The run goes on when the caller goes away: a run the applier started is finished and
 	// recorded, and the operator reads the record. Its own timeout bounds it.
 	ctx := context.WithoutCancel(r.Context())
-	started := false
+	started, gone := false, false
 	var out *protocol.EventWriter
 	_, err = a.RunReserved(ctx, req, func(ev protocol.Event) {
 		if !started {
@@ -140,8 +147,11 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
 			w.WriteHeader(http.StatusOK)
 			out = protocol.NewEventWriter(w)
 		}
-		// A caller that went away makes the write fail; the run carries on regardless.
-		_ = out.Write(ev)
+		if gone {
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(eventTimeout))
+		gone = out.Write(ev) != nil
 	})
 	switch {
 	case started:
@@ -173,18 +183,20 @@ func (s *Server) reserve(a *Applier) (func(), string, int) {
 	}, "", 0
 }
 
-// readRequest decodes an apply request.
-func readRequest(body io.Reader) (protocol.Request, error) {
+// readRequest decodes an apply request. With an error comes the status that answers it.
+func readRequest(body io.Reader) (protocol.Request, int, error) {
 	var req protocol.Request
 	err := json.NewDecoder(body).Decode(&req)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		return req, fmt.Errorf("a request may be %d bytes, its files in base64", tooLarge.Limit)
+		return req, http.StatusBadRequest, fmt.Errorf("a request may be %d bytes, its files in base64", tooLarge.Limit)
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return req, http.StatusRequestTimeout, errors.New("the request took too long to arrive")
 	case err != nil:
-		return req, errors.New("a request the applier cannot read")
+		return req, http.StatusBadRequest, errors.New("a request the applier cannot read")
 	}
-	return req, nil
+	return req, http.StatusOK, nil
 }
 
 func writeJSON(w http.ResponseWriter, v any, err error) {
