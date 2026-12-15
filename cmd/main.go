@@ -585,8 +585,8 @@ func parseFlagsWithArgs(fs *flag.FlagSet, args []string) (appConfig, error) {
 		&cfg.metricsCertKey,
 	)
 	fs.StringVar(&cfg.folderApplyTokenFile, "folder-apply-token-file", applier.DefaultFolderApplyTokenFile,
-		"File holding the ServiceAccount token, for the audience folder-apply, that a FolderApplyClaim "+
-			"with spec.auth.serviceAccountToken presents to its FolderApplier.")
+		"File holding the ServiceAccount token, for the audience folder-apply, that GitOps "+
+			"Reverser presents to FolderAppliers.")
 	fs.StringVar(&cfg.folderApplyCAFile, "folder-apply-ca-file", defaultFolderApplyCAFile,
 		"PEM file of the CA that signs FolderAppliers' serving certificates; trusted besides the system "+
 			"roots. A file that does not exist adds nothing.")

@@ -772,8 +772,8 @@ own sharding and HA.
 **The `FolderApplyClaim`**, the third applier claim kind, asks a `FolderApplier` of
 folder-apply, GitOps Reverser's own applier, over HTTP ([configuration](../configuration.md#folder-apply-folderapplyclaim),
 [plan](../future/folder-apply-plan.md)). It POSTs
-`{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, signed
-`X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks, and gets every
+`{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, with
+GitOps Reverser's own ServiceAccount token, and gets every
 reason, `CatchUp` included, as Flux and Argo CD do. It speaks the
 [folder-apply protocol](../future/folder-apply-protocol.md):
 

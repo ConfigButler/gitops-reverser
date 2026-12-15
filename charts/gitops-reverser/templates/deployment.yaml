@@ -191,8 +191,7 @@ spec:
               readOnly: true
             {{- end }}
             {{- if .Values.folderApply.enabled }}
-            # The token a FolderApplyClaim with spec.auth.serviceAccountToken presents, for the
-            # applier's audience only, and the CA of the applier's serving certificate.
+            # The ServiceAccount token presented to FolderAppliers, for their audience only, and the CA of the applier's serving certificate.
             - name: folder-apply-token
               mountPath: /var/run/secrets/gitops-reverser/folder-apply
               readOnly: true

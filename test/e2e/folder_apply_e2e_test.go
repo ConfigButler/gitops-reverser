@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -85,8 +86,12 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 			g.Expect(gitShowFiles(repo.CheckoutDir)).To(ContainSubstring("folder-apply-first-edit"))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
-		By("naming a FolderApplyClaim that presents GitOps Reverser's ServiceAccount token")
-		createFolderApplyClaimWithToken(testNs, claimName, folderApplyURL(testNs, applierName), kubeProvider)
+		By("creating a FolderApplyClaim no GitTarget names: it is Ready, and asks nothing")
+		createFolderApplyClaim(testNs, claimName, folderApplyURL(testNs, applierName), kubeProvider)
+		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Ready", "True", "NotReferenced", "")
+		Expect(readFolderApplierOperation(Default, testNs, applierName)).To(Equal("||"), "no run was asked for")
+
+		By("naming it from the GitTarget: Configured from what the applier answers")
 		nameApplierClaim(testNs, destName, "FolderApplyClaim", claimName, "")
 		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Configured", "True", "Succeeded",
 			"applies folder "+gitPath)
@@ -153,7 +158,32 @@ data:
 			g.Expect(out).To(ContainSubstring("color: blue"))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 	})
+
+	// Who may ask is RBAC and nothing else: with the grant gone the applier refuses the same token, and
+	// with it back the claim recovers. The applier keeps an answer of the API server for ten seconds.
+	It("is not Configured while no Role lets GitOps Reverser ask", func() {
+		By("removing the RoleBinding of the applier's callers")
+		_, err := kubectlRunInNamespace(testNs, "delete", "rolebinding", folderApplyService+"-callers")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			requestClaimReconcile(testNs, folderApplyClaimResource, claimName)
+			g.Expect(readConfiguredReason(g, testNs, claimName)).To(Equal("False|DescribeRefused"))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		verifyResourceCondition("gittarget", destName, testNs, "ApplierClaimReady", "False", "", "")
+
+		By("granting it again")
+		_, err = kubectlRunInNamespace(testNs, "create", "rolebinding", folderApplyService+"-callers",
+			"--role="+folderApplyService+"-callers", "--serviceaccount="+resolveE2ENamespace()+":gitops-reverser")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			requestClaimReconcile(testNs, folderApplyClaimResource, claimName)
+			g.Expect(readConfiguredReason(g, testNs, claimName)).To(Equal("True|Succeeded"))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+	})
 })
+
+// folderApplyClaimResource is the FolderApplyClaim kind as kubectl names it.
+const folderApplyClaimResource = "folderapplyclaim"
 
 // folderApplyImage is folder-apply's image the e2e Taskfile builds and loads
 // (_folder-apply-loaded); never pulled.
@@ -338,9 +368,9 @@ spec:
 	Expect(err).NotTo(HaveOccurred(), "failed to apply FolderApplier %s/%s", namespace, name)
 }
 
-// createFolderApplyClaimWithToken creates the FolderApplyClaim name in namespace, for the FolderApplier at url,
-// presenting GitOps Reverser's ServiceAccount token, through the KubeProvider kubeProvider of namespace.
-func createFolderApplyClaimWithToken(namespace, name, url, kubeProvider string) {
+// createFolderApplyClaim creates the FolderApplyClaim name in namespace, for the FolderApplier at url,
+// through the KubeProvider kubeProvider of namespace.
+func createFolderApplyClaim(namespace, name, url, kubeProvider string) {
 	GinkgoHelper()
 	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
 kind: FolderApplyClaim
@@ -351,8 +381,6 @@ spec:
   kubeProviderRef:
     name: %s
   url: %s
-  auth:
-    serviceAccountToken: {}
 `, name, namespace, kubeProvider, url)
 	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
 	Expect(err).NotTo(HaveOccurred(), "failed to create FolderApplyClaim %s/%s", namespace, name)
@@ -364,4 +392,17 @@ func readFolderApplierOperation(g Gomega, namespace, name string) string {
 		"jsonpath={.status.operation.id}|{.status.operation.commit}|{.status.operation.phase}")
 	g.Expect(err).NotTo(HaveOccurred())
 	return strings.TrimSpace(out)
+}
+
+// readConfiguredReason is the FolderApplyClaim's Configured condition as status|reason.
+func readConfiguredReason(g Gomega, namespace, name string) string {
+	out, err := kubectlRunInNamespace(namespace, "get", folderApplyClaimResource, name, "-o",
+		`jsonpath={range .status.conditions[?(@.type=="Configured")]}{.status}|{.reason}{end}`)
+	g.Expect(err).NotTo(HaveOccurred())
+	return strings.TrimSpace(out)
+}
+
+// isAncestor reports whether commit ancestor is in the history of commit descendant.
+func isAncestor(checkoutDir, ancestor, descendant string) bool {
+	return exec.Command("git", "-C", checkoutDir, "merge-base", "--is-ancestor", ancestor, descendant).Run() == nil
 }

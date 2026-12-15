@@ -1,8 +1,8 @@
 # How the operator and its applier talk
 
 Status: **explainer for a plan, built through step 4**. The operator's side is the `FolderApplyClaim`
-([configuration](../configuration.md#gitops-reversers-own-applier-folderapplyclaim)), with a
-ServiceAccount token or HMAC signing; the applier is `cmd/folder-apply`, which serves every
+([configuration](../configuration.md#folder-apply-folderapplyclaim)), which presents a ServiceAccount
+token; the applier is `cmd/folder-apply`, which serves every
 `FolderApplier` of its cluster. It walks through the protocol that
 [the folder-apply plan](folder-apply-plan.md) proposes, with diagrams. The plan holds the
 reasons and the decisions; this page shows how the pieces fit.
@@ -58,14 +58,14 @@ keys or write the applied cluster, and nothing in the applier's pod can push to 
 | Object | Lives with | Read by | Says |
 | --- | --- | --- | --- |
 | `GitTarget` | Operator | Operator | Which applier applies its folder: `spec.applierClaimRef: {kind: FolderApplyClaim, name}` |
-| `FolderApplyClaim` | Operator | Operator | Where to send requests, and how to authenticate. Its `status.operation` is the operator's record of the attempt it asked for |
+| `FolderApplyClaim` | Operator | Operator | Where to send requests. Its `status.operation` is the operator's record of the attempt it asked for |
 | `FolderApplier` | Applier | Applier | What to apply (repository, branch, path), as whom, prune, decryption. Its status records the operation, the inventory, the last plan and the last run, for the applier and for a person with `kubectl` |
 | Key Secret | Applier | Applier only | The SOPS private keys, in Flux's layout |
 
 ## The calls
 
 Three calls, all under the URL in `FolderApplyClaim.spec.url`, for example
-`https://gitops-reverser-folder-apply.flux-system.svc/appliers/team-a/web`. Every call carries the
+`https://gitops-reverser-folder-apply.flux-system.svc:9443/appliers/team-a/web`. Every call carries the
 operator's ServiceAccount token ([who may call](#who-may-call-and-who-answers)).
 
 | Call | Who sends it | Answer |
@@ -228,9 +228,8 @@ trust) would remove cert-manager from this, once they are stable.
 
 **Where this stops.** A `TokenReview` can only check a token from the applier's own cluster. So the
 operator and the applier run in the same cluster; the cluster the applier writes to can still be
-another one, through `FolderApplier.spec.kubeConfig`. An applier in another cluster uses the signed
-request the `FolderApplyClaim` sends today: `X-Signature: sha256=<hex HMAC-SHA256>` over the body,
-keyed by a Secret's `token`, which is also what a Flux `generic-hmac` `Receiver` checks.
+another one, through `FolderApplier.spec.kubeConfig`. An applier in another cluster is not supported:
+it would need a shared key, and with it a `Secret` somebody creates and rotates.
 
 ## A normal apply
 
@@ -351,9 +350,7 @@ metadata:
   name: web
   namespace: team-a
 spec:
-  url: https://gitops-reverser-folder-apply.flux-system.svc/appliers/team-a/web
-  auth:
-    serviceAccountToken: {}     # or hmac: {secretRef: {name: ...}}
+  url: https://gitops-reverser-folder-apply.flux-system.svc:9443/appliers/team-a/web
 ---
 apiVersion: configbutler.ai/v1alpha3
 kind: GitTarget
@@ -392,10 +389,9 @@ request for anything else. Nothing is shared between them, not even a Secret: th
 ## What this is not
 
 - **Not a message bus through custom resources.** The operator could have read the
-  `FolderApplier`'s status instead of calling describe. It does not, for three reasons: the operator
-  then needs no RBAC on the applier's kinds; an applier can live in another cluster, and the
-  protocol is the same; and there is exactly one way the two learn about each other.
+  `FolderApplier`'s status instead of calling describe. It does not, for two reasons: the operator
+  then needs no RBAC to read the applier's kinds, and there is exactly one way the two learn about
+  each other.
 - **Not a long-running watch.** One request per attempt, one stream per request, and describe when
   the operator needs to know where things stand.
-- **Not Flux's notification protocol.** The signature follows Flux's `generic-hmac` `Receiver`;
-  the request and the report are ours.
+- **Not Flux's notification protocol.** The request and the report are ours.

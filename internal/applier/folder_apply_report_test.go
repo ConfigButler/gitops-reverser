@@ -83,8 +83,8 @@ func settingsAt(version string) *unstructured.Unstructured {
 // The FolderApplier answers an apply with its report. The request returns once the answer came, and
 // the report is read on into the worker's judge: the version the write made is the applier's, though
 // the watch delivered it before the report line.
-func TestDirect_AReportedRequestReadsTheReportIntoTheJudge(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+func TestFolderApply_AReportedRequestReadsTheReportIntoTheJudge(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	sink := newReportSink()
 	stub.set(func(s *stubApplier) {
 		s.report = []protocol.Event{
@@ -107,8 +107,8 @@ func TestDirect_AReportedRequestReadsTheReportIntoTheJudge(t *testing.T) {
 
 // A refused request started no run: the judge's attempt ends with it, and a version the watch
 // delivers next is judged at once.
-func TestDirect_ARefusedReportedRequestEndsTheJudgesAttempt(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+func TestFolderApply_ARefusedReportedRequestEndsTheJudgesAttempt(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	sink := newReportSink()
 	stub.set(func(s *stubApplier) { s.applyStatus = http.StatusForbidden })
 	_, err := w.Request(context.Background(), claimRef, Ask{
@@ -123,8 +123,8 @@ func TestDirect_ARefusedReportedRequestEndsTheJudgesAttempt(t *testing.T) {
 
 // The answer to a reported request is lost. The judge asks describe, signed as every call is, which
 // names no run of the request: nothing of it was written, and the attempt ends.
-func TestDirect_AReportedRequestWithNoAnswerIsFollowedByDescribe(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+func TestFolderApply_AReportedRequestWithNoAnswerIsFollowedByDescribe(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	sink := newReportSink()
 	stub.set(func(s *stubApplier) { s.dropApply = true })
 	started, err := w.Request(context.Background(), claimRef, Ask{
@@ -144,8 +144,8 @@ func TestDirect_AReportedRequestWithNoAnswerIsFollowedByDescribe(t *testing.T) {
 // The operator restarted while a run it asked for went on. The worker resumed its judge before the
 // watch delivered anything; Resume asks describe, which names the run ended, and reads the run's
 // record into the judge: the write it holds is the applier's.
-func TestDirect_ResumeFollowsARunAnEarlierProcessAskedForByItsRecord(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+func TestFolderApply_ResumeFollowsARunAnEarlierProcessAskedForByItsRecord(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	sink := newReportSink()
 	stub.set(func(s *stubApplier) {
 		s.describe.Operation = &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseSucceeded}
@@ -171,7 +171,7 @@ func TestDirect_ResumeFollowsARunAnEarlierProcessAskedForByItsRecord(t *testing.
 }
 
 // An object no event named the resource of is read by the kind the applied cluster serves.
-func TestDirect_AnObjectNoEventNamedIsReadByItsKind(t *testing.T) {
+func TestFolderApply_AnObjectNoEventNamedIsReadByItsKind(t *testing.T) {
 	live := settingsAt("17")
 	cluster := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), live)
 	mapper := meta.NewDefaultRESTMapper(nil)

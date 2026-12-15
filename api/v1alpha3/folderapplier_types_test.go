@@ -54,10 +54,3 @@ func TestFolderApplier_DeepCopySharesNothingWithTheOriginal(t *testing.T) {
 	var nilApplier *FolderApplier
 	require.Nil(t, nilApplier.DeepCopy())
 }
-
-func TestFolderApplyClaimAuth_DeepCopyKeepsTheTokenChoice(t *testing.T) {
-	auth := FolderApplyClaimAuth{ServiceAccountToken: &FolderApplyClaimServiceAccountToken{}}
-	copied := auth.DeepCopy()
-	require.NotNil(t, copied.ServiceAccountToken)
-	require.Nil(t, copied.HMAC)
-}

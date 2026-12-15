@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configbutleraiv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -55,9 +56,6 @@ var _ = Describe("Applier claim schema", func() {
 			Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
 				KubeProviderRef: meta.NamespacedObjectReference{Name: "hub"},
 				URL:             "http://applier.example:8080",
-				Auth: configbutleraiv1alpha3.FolderApplyClaimAuth{HMAC: &configbutleraiv1alpha3.FolderApplyClaimHMAC{
-					SecretRef: meta.LocalObjectReference{Name: "applier-hmac"},
-				}},
 			},
 		}
 	}
@@ -135,29 +133,11 @@ var _ = Describe("Applier claim schema", func() {
 		Expect(create(claim)).To(Succeed())
 		Expect(update(claim, func() { claim.Spec.URL = "http://other.example:8080" })).
 			To(MatchError(ContainSubstring("spec.url is immutable")))
-		Expect(update(claim, func() { claim.Spec.Auth.HMAC.SecretRef.Name = "other" })).
-			To(MatchError(ContainSubstring("spec.auth is immutable")))
 		Expect(update(claim, func() { claim.Spec.KubeProviderRef.Name = "other" })).
 			To(MatchError(ContainSubstring("spec.kubeProviderRef is immutable")))
 		Expect(update(claim, func() {
 			claim.Spec.CatchUpAfter = &metav1.Duration{Duration: time.Minute}
 		})).To(Succeed())
-	})
-
-	It("takes exactly one way to authenticate to a FolderApplier", func() {
-		token := applyClaim("folder-apply-token")
-		token.Spec.Auth = configbutleraiv1alpha3.FolderApplyClaimAuth{
-			ServiceAccountToken: &configbutleraiv1alpha3.FolderApplyClaimServiceAccountToken{},
-		}
-		Expect(create(token)).To(Succeed())
-
-		neither := applyClaim("folder-apply-no-auth")
-		neither.Spec.Auth = configbutleraiv1alpha3.FolderApplyClaimAuth{}
-		Expect(create(neither)).To(MatchError(ContainSubstring("exactly one of hmac and serviceAccountToken")))
-
-		both := applyClaim("folder-apply-both-auth")
-		both.Spec.Auth.ServiceAccountToken = &configbutleraiv1alpha3.FolderApplyClaimServiceAccountToken{}
-		Expect(create(both)).To(MatchError(ContainSubstring("exactly one of hmac and serviceAccountToken")))
 	})
 
 	It("keeps a FolderApplier on the folder it applied, and bounds its timeout", func() {
@@ -187,6 +167,32 @@ var _ = Describe("Applier claim schema", func() {
 			applier.Spec.Prune = true
 			applier.Spec.ServiceAccountName = "deployer"
 		})).To(Succeed())
+	})
+
+	// A rule on an optional field is not asked when the field is added or removed, so the folder could
+	// move in two updates, and a prune would delete by the inventory of the folder before.
+	It("keeps a FolderApplier on its folder when spec.path is removed or added", func() {
+		newApplier := func(name, path string) *configbutleraiv1alpha3.FolderApplier {
+			return &configbutleraiv1alpha3.FolderApplier{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+				Spec: configbutleraiv1alpha3.FolderApplierSpec{
+					Repository: "https://git.example/team.git", Branch: "main", Path: path,
+				},
+			}
+		}
+		immutable := MatchError(ContainSubstring("spec.path is immutable"))
+
+		folder := newApplier("folder-apply-path-removed", "apps/a")
+		Expect(create(folder)).To(Succeed())
+		Expect(k8sClient.Patch(ctx, folder, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"path":null}}`)))).To(immutable)
+
+		root := newApplier("folder-apply-path-added", "")
+		Expect(create(root)).To(Succeed())
+		Expect(k8sClient.Patch(ctx, root, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"path":"apps/b"}}`)))).To(immutable)
+		Expect(k8sClient.Patch(ctx, root, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"path":"","prune":true}}`)))).To(Succeed(), "omitted and empty are both the root")
 	})
 
 	It("lets a GitTarget name an applier claim of a kind it serves, and requires one for Reapply", func() {

@@ -17,7 +17,14 @@ import (
 // is omitted.
 const FolderApplierDefaultTimeout = "5m"
 
+// Why spec.path's rule is here and not on the field: a transition rule on an optional field is not
+// asked when the field is added or removed, so the folder could move in two updates. Omitted and
+// empty are both the root. The rule compares sizes: gofmt rewrites an empty
+// pair of single quotes in a comment, which breaks it.
+
 // FolderApplierSpec says what a FolderApplier applies, and as whom.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.path) || size(self.path) == 0 ? !has(oldSelf.path) || size(oldSelf.path) == 0 : has(oldSelf.path) && self.path == oldSelf.path",message="spec.path is immutable; delete and recreate the FolderApplier to apply another folder"
 type FolderApplierSpec struct {
 	// Why immutable: the inventory and the operation in status belong to the
 	// folder they were applied from. Another folder would prune by an inventory it
@@ -48,7 +55,6 @@ type FolderApplierSpec struct {
 	// Immutable: delete and recreate the FolderApplier to change it.
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.path is immutable; delete and recreate the FolderApplier to apply another folder"
 	Path string `json:"path,omitempty"`
 
 	// ServiceAccountName names a ServiceAccount in this namespace the applier

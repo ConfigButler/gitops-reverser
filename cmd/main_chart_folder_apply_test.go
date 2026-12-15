@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
 // folderApplyChartInputs are read in-process so `go test` treats them as cache inputs; helm reads
@@ -32,6 +35,9 @@ type renderedObject struct {
 	Spec struct {
 		Selector map[string]any `json:"selector"`
 		Template struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
 			Spec struct {
 				Containers []struct {
 					Name string   `json:"name"`
@@ -152,4 +158,74 @@ func TestChartFolderApply_RendersTheApplierBesideTheOperator(t *testing.T) {
 			require.False(t, slices.Contains(rule.Verbs, verb), "the default rules grant %q", verb)
 		}
 	}
+}
+
+// A long name keeps the applier apart from the operator: its suffix survives the 63 characters a Service
+// name and a label value may have, so no object of one is rendered over the other's.
+func TestChartFolderApply_LongNamesKeepItApartFromTheOperator(t *testing.T) {
+	for _, length := range []int{49, 50, 51, 62, 63} {
+		long := strings.Repeat("a", length)
+		objects := renderChart(t, "folderApply.enabled=true", "folderApply.clusterRole.create=true",
+			"fullnameOverride="+long, "nameOverride="+long)
+
+		seen := map[string]bool{}
+		for _, obj := range objects {
+			key := obj.Kind + "/" + obj.Metadata.Name
+			require.False(t, seen[key], "%d characters: %s renders twice", length, key)
+			seen[key] = true
+			for label, value := range obj.Spec.Template.Metadata.Labels {
+				require.LessOrEqual(t, len(value), 63, "%d characters: label %s of %s", length, label, key)
+			}
+			if obj.Kind == "Service" {
+				require.LessOrEqual(t, len(obj.Metadata.Name), 63, "%d characters: %s", length, key)
+			}
+		}
+		require.True(t, seen["Deployment/"+long], "the operator keeps its name")
+		applier := strings.Repeat("a", min(length, 50)) + "-folder-apply"
+		for _, kind := range []string{"Deployment", "Service", "ServiceAccount"} {
+			require.True(t, seen[kind+"/"+applier], "%d characters: no %s %s", length, kind, applier)
+		}
+	}
+}
+
+// The FolderApplyClaim sample, and the one in the configuration guide, reach the applier the chart
+// installs: its Service and port, the FolderApplier of the sample beside it. The
+// FolderApplier applies the folder the quickstart GitTarget writes.
+func TestFolderApplyClaimExamples_ReachTheAppliersTheChartInstalls(t *testing.T) {
+	var values struct {
+		FolderApply struct {
+			Port int `json:"port"`
+		} `json:"folderApply"`
+	}
+	readYAML(t, "../charts/gitops-reverser/values.yaml", &values)
+	var applier v1alpha3.FolderApplier
+	readYAML(t, "../config/samples/folderapplier.yaml", &applier)
+	var claim v1alpha3.FolderApplyClaim
+	readYAML(t, "../config/samples/folderapplyclaim.yaml", &claim)
+	service := fmt.Sprintf("https://gitops-reverser-folder-apply.gitops-reverser.svc:%d", values.FolderApply.Port)
+	require.Equal(t, fmt.Sprintf("%s/appliers/%s/%s", service, applier.Namespace, applier.Name), claim.Spec.URL)
+
+	var target v1alpha3.GitTarget
+	readYAML(t, "../config/samples/quickstart-gittarget.yaml", &target)
+	var branch v1alpha3.GitBranch
+	readYAML(t, "../config/samples/quickstart-gitbranch.yaml", &branch)
+	var provider v1alpha3.GitProvider
+	readYAML(t, "../config/samples/quickstart-gitprovider.yaml", &provider)
+	require.Equal(t, provider.Spec.URL, applier.Spec.Repository)
+	require.Equal(t, branch.Spec.Branch, applier.Spec.Branch)
+	require.Equal(t, target.Spec.Path, applier.Spec.Path)
+
+	guide, err := os.ReadFile("../docs/configuration.md")
+	require.NoError(t, err)
+	_, example, ok := strings.Cut(string(guide), "kind: FolderApplyClaim\n")
+	require.True(t, ok)
+	example, _, _ = strings.Cut(example, "```")
+	require.Contains(t, example, "url: "+service+"/appliers/team-a/checkout")
+}
+
+func readYAML(t *testing.T, path string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(raw, into), path)
 }

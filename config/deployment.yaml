@@ -139,7 +139,7 @@ spec:
           readOnly: true
         - mountPath: /var/gocoverage
           name: gocoverage
-        # The token a FolderApplyClaim with spec.auth.serviceAccountToken presents to its FolderApplier,
+        # The ServiceAccount token a FolderApplyClaim's calls present to its FolderApplier,
         # for the applier's audience only.
         - mountPath: /var/run/secrets/gitops-reverser/folder-apply
           name: folder-apply-token

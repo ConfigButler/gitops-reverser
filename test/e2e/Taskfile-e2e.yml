@@ -31,9 +31,7 @@ vars:
   CONTAINER_TOOL: '{{.CONTAINER_TOOL | default "docker"}}'
   TASK_BIN: '{{.TASK_BIN | default "task"}}'
   E2E_LOCAL_IMAGE: '{{.E2E_LOCAL_IMAGE | default "gitops-reverser:e2e-local"}}'
-  # The stub folder-apply the FolderApplyClaim spec asks: always built here and loaded, never pulled.
-  FOLDER_APPLY_STUB_IMAGE: 'folder-apply-stub:e2e'
-  # The real folder-apply (cmd/folder-apply) the folder-apply spec runs: built here and loaded.
+  # folder-apply (cmd/folder-apply), which the folder-apply spec runs: built here and loaded.
   FOLDER_APPLY_IMAGE: 'folder-apply:e2e'
   PROJECT_IMAGE:
     sh: |
@@ -1175,29 +1173,6 @@ tasks:
         {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.E2E_LOCAL_IMAGE}}" > "{{.IS}}/controller.id"
         printf '%s' "${E2E_COVERAGE:-}" > "{{.IS}}/controller.cover"
 
-  _folder-apply-stub-image:
-    # The stub folder-apply (test/e2e/folderapplystub), built on the host and copied into a
-    # distroless image: the e2e cluster runs it for the FolderApplyClaim spec.
-    method: timestamp
-    sources:
-      - test/e2e/folderapplystub/*.go
-      - test/e2e/folderapplystub/Dockerfile
-      - internal/folderapply/protocol/*.go
-      - exclude: internal/folderapply/protocol/*_test.go
-    generates:
-      - '{{.IS}}/folder-apply-stub.id'
-    cmds:
-      - |
-        set -euo pipefail
-        out="{{.IS}}/folder-apply-stub"
-        mkdir -p "${out}"
-        CGO_ENABLED=0 GOOS=linux GOARCH="$(go env GOARCH)" \
-          go build -o "${out}/folder-apply-stub" ./test/e2e/folderapplystub
-        cp test/e2e/folderapplystub/Dockerfile "${out}/Dockerfile"
-        {{.CONTAINER_TOOL}} build -t "{{.FOLDER_APPLY_STUB_IMAGE}}" "${out}"
-        {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.FOLDER_APPLY_STUB_IMAGE}}" \
-          > "{{.IS}}/folder-apply-stub.id"
-
   _folder-apply-image:
     # folder-apply (cmd/folder-apply), built from its own Dockerfile, as the release publishes it.
     method: timestamp
@@ -1241,29 +1216,6 @@ tasks:
           PROJECT_IMAGE_PROVIDED="" IMAGE_DELIVERY_MODE=load \
           CONTROLLER_ID_TASK="_folder-apply-image" TASK_BIN="{{.TASK_BIN}}" \
           CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/folder-apply.loaded" \
-          bash hack/e2e/load-image.sh
-
-  _folder-apply-stub-loaded:
-    # Loaded and pinned like the controller's image (hack/e2e/load-image.sh), and always loaded:
-    # no registry holds it.
-    method: timestamp
-    deps:
-      - _cluster-ready
-      - _folder-apply-stub-image
-    sources:
-      - '{{.CS}}/ready'
-      - '{{.IS}}/folder-apply-stub.id'
-    generates:
-      - '{{.CS}}/folder-apply-stub.loaded'
-    status:
-      - test -f "{{.CS}}/folder-apply-stub.loaded"
-    cmds:
-      - mkdir -p "{{.CS}}"
-      - |
-        CTX="{{.CTX}}" CLUSTER_NAME="{{.CLUSTER_NAME}}" PROJECT_IMAGE="{{.FOLDER_APPLY_STUB_IMAGE}}" \
-          PROJECT_IMAGE_PROVIDED="" IMAGE_DELIVERY_MODE=load \
-          CONTROLLER_ID_TASK="_folder-apply-stub-image" TASK_BIN="{{.TASK_BIN}}" \
-          CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/folder-apply-stub.loaded" \
           bash hack/e2e/load-image.sh
 
   _project-image-ready-local:
@@ -1596,7 +1548,6 @@ tasks:
       - _webhook-tls-ready
       - _sops-secret-applied
       - _aggregated-api-ready
-      - _folder-apply-stub-loaded
       - _folder-apply-loaded
     sources:
       - '{{.CS}}/{{.NAMESPACE}}/{{.INSTALL_MODE}}/install.yaml'
@@ -1605,7 +1556,6 @@ tasks:
       - '{{.CS}}/{{.NAMESPACE}}/webhook-tls.ready'
       - '{{.CS}}/{{.NAMESPACE}}/sops-secret.applied'
       - '{{.CS}}/aggregated-api.ready'
-      - '{{.CS}}/folder-apply-stub.loaded'
       - '{{.CS}}/folder-apply.loaded'
     generates:
       - '{{.CS}}/{{.NAMESPACE}}/prepare-e2e.ready'

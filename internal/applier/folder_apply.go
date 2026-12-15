@@ -5,9 +5,6 @@ package applier
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,8 +32,8 @@ import (
 
 // The FolderApplier (docs/future/folder-apply-plan.md), asked over HTTP with the protocol of
 // internal/folderapply/protocol. GitOps Reverser asks it what it applies (GET {url}, describe), and
-// asks it for an apply (POST {url}/apply). Both are signed the way a Flux generic-hmac Receiver checks
-// a request. An apply is followed by the operation its describe names.
+// asks it for an apply (POST {url}/apply). Both present this process's ServiceAccount token. An apply is
+// followed by the operation its describe names.
 //
 // The answer to an apply is its report: the (uid, resourceVersion) of each write it makes. When the
 // branch worker asks with somewhere to send it (Ask.Reports), the report is read on a goroutine of its
@@ -46,20 +42,15 @@ import (
 // from the cluster the FolderApplier applies to, through Cluster.
 //
 // The FolderApplier has no object GitOps Reverser reads: the FolderApplyClaim stands for it, so the client
-// reads the FolderApplyClaim and its signing Secret from the control cluster.
+// reads the FolderApplyClaim from the control cluster.
 
 // OutcomeAsked is a request the FolderApplier accepted.
 const OutcomeAsked Outcome = "Asked"
 
-// SignatureHeader carries a request's signature: "sha256=" and the hex HMAC-SHA256 of its body.
-const SignatureHeader = "X-Signature"
-
 // Configured reasons of a FolderApplyClaim.
 const (
-	// ReasonSigningKeyNotFound is a signing Secret that does not exist or holds no "token" key.
-	ReasonSigningKeyNotFound = "SigningKeyNotFound"
-	// ReasonTokenNotFound is a FolderApplyClaim with spec.auth.serviceAccountToken in a process that has no
-	// token for the applier's audience mounted.
+	// ReasonTokenNotFound is a FolderApplyClaim in a process that has no token for the applier's audience
+	// mounted.
 	ReasonTokenNotFound = "TokenNotFound"
 	// ReasonDescribeRefused is a FolderApplier that does not answer what it applies: it refused the
 	// describe call, or answered something else than the protocol's describe.
@@ -80,14 +71,14 @@ const (
 	defaultResumePoll  = 5 * time.Second
 )
 
-// FolderApply asks the FolderAppliers of FolderApplyClaims. It reads each FolderApplyClaim and its Secret
-// through reader, the control cluster, and calls the FolderApplier with HTTP.
+// FolderApply asks the FolderAppliers of FolderApplyClaims. It reads each FolderApplyClaim through
+// reader, the control cluster, and calls the FolderApplier with HTTP.
 type FolderApply struct {
 	reader client.Reader
 	// HTTP sends the calls; its timeout bounds each one. Defaults to a client with a 30 second timeout.
 	HTTP *http.Client
-	// TokenFile holds the ServiceAccount token a FolderApplyClaim with spec.auth.serviceAccountToken
-	// presents, read for every call: the kubelet renews it. Defaults to DefaultFolderApplyTokenFile.
+	// TokenFile holds the ServiceAccount token every call presents, read anew for each: the kubelet
+	// renews it. Defaults to DefaultFolderApplyTokenFile.
 	TokenFile string
 	// Now is the clock request ids are taken from.
 	Now func() time.Time
@@ -133,51 +124,31 @@ func NewFolderApplyWith(reader client.Reader, access FolderApplyAccess) *FolderA
 // v1alpha3.FolderApplyTokenAudience.
 const DefaultFolderApplyTokenFile = "/var/run/secrets/gitops-reverser/folder-apply/token" //nolint:gosec // a path, no credential
 
-// endpoint is one FolderApplyClaim as a call needs it: where to send, and how to prove the call: the key
-// to sign with, or the file of the token to present.
+// endpoint is one FolderApplyClaim as a call needs it: where to send, and the file of the token to
+// present.
 type endpoint struct {
 	claim     *v1alpha3.FolderApplyClaim
-	key       []byte
 	tokenFile string
 }
 
-// signingKeyError is a signing Secret, or a token, that cannot be used.
-type signingKeyError struct{ msg, reason string }
+// tokenError is a ServiceAccount token that cannot be read.
+type tokenError struct{ msg string }
 
-func (e signingKeyError) Error() string { return e.msg }
+func (e tokenError) Error() string { return e.msg }
 
-// read reads the FolderApplyClaim ref names and its signing key, or checks that its token can be read.
+// read reads the FolderApplyClaim ref names, and checks that the token to present can be read.
 func (w *FolderApply) read(ctx context.Context, ref types.NamespacedName) (endpoint, error) {
 	claim := &v1alpha3.FolderApplyClaim{}
 	if err := w.reader.Get(ctx, ref, claim); err != nil {
 		return endpoint{}, err
 	}
-	if claim.Spec.Auth.HMAC == nil {
-		t := endpoint{claim: claim, tokenFile: w.tokenFile()}
-		if _, err := t.token(); err != nil {
-			return endpoint{}, signingKeyError{reason: ReasonTokenNotFound, msg: fmt.Sprintf(
-				"spec.auth.serviceAccountToken: the token for audience %q is not mounted at %s: %v",
-				v1alpha3.FolderApplyTokenAudience, t.tokenFile, err)}
-		}
-		return t, nil
+	t := endpoint{claim: claim, tokenFile: w.tokenFile()}
+	if _, err := t.token(); err != nil {
+		return endpoint{}, tokenError{msg: fmt.Sprintf(
+			"the ServiceAccount token for audience %q is not mounted at %s: %v",
+			v1alpha3.FolderApplyTokenAudience, t.tokenFile, err)}
 	}
-	secret := &corev1.Secret{}
-	name := types.NamespacedName{Namespace: ref.Namespace, Name: claim.Spec.Auth.HMAC.SecretRef.Name}
-	if err := w.reader.Get(ctx, name, secret); err != nil {
-		if apierrors.IsNotFound(err) {
-			return endpoint{}, signingKeyError{
-				msg: fmt.Sprintf("Secret %s named by spec.auth.hmac.secretRef was not found", name),
-			}
-		}
-		return endpoint{}, err
-	}
-	key := secret.Data[v1alpha3.FolderApplyClaimHMACKey]
-	if len(key) == 0 {
-		return endpoint{}, signingKeyError{
-			msg: fmt.Sprintf("Secret %s holds no %q key", name, v1alpha3.FolderApplyClaimHMACKey),
-		}
-	}
-	return endpoint{claim: claim, key: key}, nil
+	return t, nil
 }
 
 func (w *FolderApply) tokenFile() string {
@@ -198,13 +169,6 @@ func (t endpoint) token() (string, error) {
 		return "", errors.New("the file is empty")
 	}
 	return token, nil
-}
-
-// Sign is the X-Signature value of body under key.
-func Sign(key, body []byte) string {
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write(body)
-	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 // describeError is a describe call the FolderApplier refused, or answered with something else than a describe.
@@ -247,7 +211,7 @@ func (w *FolderApply) describe(ctx context.Context, t endpoint) (protocol.Descri
 	return d, nil
 }
 
-// Validate answers a FolderApplyClaim's Configured condition: its signing key can be read, and the
+// Validate answers a FolderApplyClaim's Configured condition: its token can be read, and the
 // FolderApplier answers what it applies.
 func (w *FolderApply) Validate(ctx context.Context, ref types.NamespacedName) Verdict {
 	t, err := w.read(ctx, ref)
@@ -270,18 +234,14 @@ func (w *FolderApply) Validate(ctx context.Context, ref types.NamespacedName) Ve
 	}
 }
 
-// readVerdict is the verdict of a failed read of the FolderApplyClaim or its key, and whether it failed.
+// readVerdict is the verdict of a failed read of the FolderApplyClaim or the token, and whether it failed.
 func readVerdict(ref types.NamespacedName, err error) (Verdict, bool) {
-	var key signingKeyError
+	var token tokenError
 	switch {
 	case err == nil:
 		return Verdict{}, false
-	case errors.As(err, &key):
-		reason := key.reason
-		if reason == "" {
-			reason = ReasonSigningKeyNotFound
-		}
-		return Verdict{Reason: reason, Message: key.msg}, true
+	case errors.As(err, &token):
+		return Verdict{Reason: ReasonTokenNotFound, Message: token.msg}, true
 	case apierrors.IsNotFound(err):
 		return Verdict{Reason: ReasonApplierNotFound,
 			Message: fmt.Sprintf("%s %s not found", kindFolderApplyClaim, ref)}, true
@@ -405,9 +365,9 @@ func (w *FolderApply) requestUnreported(
 func (w *FolderApply) bound(ctx context.Context, ref types.NamespacedName, want Binding) (endpoint, protocol.Describe,
 	error) {
 	t, err := w.read(ctx, ref)
-	var key signingKeyError
+	var token tokenError
 	switch {
-	case errors.As(err, &key):
+	case errors.As(err, &token):
 		return endpoint{}, protocol.Describe{}, permanentError{err}
 	case err != nil:
 		return endpoint{}, protocol.Describe{}, err
@@ -583,15 +543,11 @@ func followReport(ctx context.Context, done context.CancelFunc, abandoned <-chan
 	_, _ = d.Follow(ctx, req, resp, sendErr)
 }
 
-// authorized is a client that proves every call it sends as the endpoint says, signed or with its
-// token, on top of base's transport and timeout. A report is read with a base with no timeout: for as
-// long as the run lasts, bounded by the request's context.
+// authorized is a client that presents the endpoint's token on every call, on top of base's transport
+// and timeout. A report is read with a base with no timeout: for as long as the run lasts, bounded by
+// the request's context.
 func (w *FolderApply) authorized(t endpoint, base *http.Client) *http.Client {
-	var rt http.RoundTripper = signingTransport{key: t.key, next: base.Transport}
-	if t.key == nil {
-		rt = bearerTransport{endpoint: t, next: base.Transport}
-	}
-	return &http.Client{Transport: rt, Timeout: base.Timeout}
+	return &http.Client{Transport: bearerTransport{endpoint: t, next: base.Transport}, Timeout: base.Timeout}
 }
 
 // bearerTransport presents the endpoint's ServiceAccount token on each request, read anew each time.
@@ -615,33 +571,6 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		next = http.DefaultTransport
 	}
 	return next.RoundTrip(authorized)
-}
-
-// signingTransport signs each request it sends over its body.
-type signingTransport struct {
-	key  []byte
-	next http.RoundTripper
-}
-
-func (s signingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	var body []byte
-	if r.Body != nil {
-		read, err := io.ReadAll(r.Body)
-		_ = r.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		body = read
-	}
-	signed := r.Clone(r.Context())
-	signed.Body = io.NopCloser(bytes.NewReader(body))
-	signed.ContentLength = int64(len(body))
-	signed.Header.Set(SignatureHeader, Sign(s.key, body))
-	next := s.next
-	if next == nil {
-		next = http.DefaultTransport
-	}
-	return next.RoundTrip(signed)
 }
 
 // clusterLive reads objects of the cluster the FolderApplier applies to, naming each object's resource

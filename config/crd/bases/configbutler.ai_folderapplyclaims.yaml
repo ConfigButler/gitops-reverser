@@ -83,51 +83,6 @@ spec:
           spec:
             description: spec defines the desired state of FolderApplyClaim.
             properties:
-              auth:
-                description: |-
-                  Auth says how GitOps Reverser proves its requests to the FolderApplier:
-                  exactly one of hmac and serviceAccountToken. To rotate an hmac key,
-                  change the Secret's "token" value. Immutable: delete and recreate the
-                  FolderApplyClaim to change it.
-                properties:
-                  hmac:
-                    description: |-
-                      HMAC signs every request with a key the FolderApplier shares: the
-                      header X-Signature carries "sha256=" and the hex HMAC-SHA256 of the
-                      body, keyed by the Secret's "token" value, as a Flux generic-hmac
-                      Receiver checks it. A describe request is signed over its empty body.
-                      For a FolderApplier in another cluster.
-                    properties:
-                      secretRef:
-                        description: |-
-                          SecretRef names a Secret in this namespace whose "token" key holds the
-                          signing key.
-                        properties:
-                          name:
-                            description: Name of the referent.
-                            type: string
-                        required:
-                        - name
-                        type: object
-                    required:
-                    - secretRef
-                    type: object
-                  serviceAccountToken:
-                    description: |-
-                      ServiceAccountToken sends GitOps Reverser's own ServiceAccount token,
-                      issued for the audience "folder-apply", as a bearer token on
-                      every request. The FolderApplier checks it with the API server, and
-                      answers only an identity a Role grants the verb "describe", "apply" or
-                      "plan" on its folderappliers object. The FolderApplier must run in the
-                      cluster GitOps Reverser runs in. Set it to {}.
-                    type: object
-                type: object
-                x-kubernetes-validations:
-                - message: spec.auth is immutable; change the Secret's token to rotate
-                    the key
-                  rule: self == oldSelf
-                - message: spec.auth needs exactly one of hmac and serviceAccountToken
-                  rule: has(self.hmac) != has(self.serviceAccountToken)
               catchUpAfter:
                 default: 0s
                 description: |-
@@ -171,9 +126,13 @@ spec:
                 description: |-
                   URL is the FolderApplier's endpoint. GitOps Reverser asks it what it
                   applies with GET on the URL, and asks for an apply with POST on the URL
-                  followed by "/apply". Use "https" outside the cluster: the signature
-                  keeps a request from being forged, not from being read. Immutable:
-                  delete and recreate the FolderApplyClaim to change it.
+                  followed by "/apply". Every request carries GitOps Reverser's own
+                  ServiceAccount token, issued for the audience "folder-apply", and a Role
+                  must grant that ServiceAccount the verbs "describe" and "apply" on the
+                  folderappliers object. Use "https", which keeps the token from being
+                  read on the way. The applier runs in the same cluster as GitOps
+                  Reverser. Immutable: delete and recreate the FolderApplyClaim to change
+                  it.
                 maxLength: 2048
                 pattern: ^https?://[^\s]+$
                 type: string
@@ -182,7 +141,6 @@ spec:
                     to ask another FolderApplier
                   rule: self == oldSelf
             required:
-            - auth
             - kubeProviderRef
             - url
             type: object

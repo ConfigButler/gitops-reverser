@@ -184,8 +184,7 @@ The `FolderApplier` applies only when asked, and answers what it applies. See [f
 | Field | Default | What it does |
 |---|---|---|
 | `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
-| `url` | **required** | The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Use `https` outside the cluster |
-| `auth` | **required** | Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the audience `folder-apply`, checked by the `FolderApplier` with the API server, and `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
+| `url` | **required** | The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Every call carries GitOps Reverser's own ServiceAccount token, so use `https` |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
 
 ### `FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply
@@ -2115,15 +2114,18 @@ per folder. It never fetches from Git: GitOps Reverser sends it the files. A `Fo
 - **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
   `FolderApplier` applies, the `path` of its folder, and its last `operation`. The claim is
   `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
-  `UnsupportedSource` or `SigningKeyNotFound` otherwise, and each `GitTarget` naming it must write
+  `UnsupportedSource` or `TokenNotFound` otherwise, and each `GitTarget` naming it must write
   that repository and branch, inside that folder.
 - **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `commit`, `reason`
   and `mode: apply`. The apply is done once the operation describe names is the request's `id` and
   has ended (`Succeeded`, `Failed` or `Interrupted`). A `4xx` answer other than `408`, `409` and
   `429` is a refusal no retry changes; anything else is tried again by the branch worker.
-- **Signed.** Both carry `X-Signature: sha256=<hex HMAC-SHA256 of the body>`, keyed by the `token`
-  key of the `Secret` `spec.auth.hmac.secretRef` names, as a Flux `generic-hmac` `Receiver` checks
-  it. A describe is signed over its empty body.
+- **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
+  token, issued for the audience `folder-apply` and renewed by the kubelet. The applier asks the API
+  server whose token it is, and whether RBAC lets that ServiceAccount `describe`, `apply` or `plan` this
+  `FolderApplier`. The chart mounts the token and grants the verbs (`folderApply.allowOperator`), so
+  there is no key or `Secret` to create or rotate. The applier runs in the same cluster as GitOps
+  Reverser.
 
 The `FolderApplier` answers an apply with a report of every write it makes, and the branch worker
 tells its writes from edits by that report, not by audit. Its `KubeProvider` needs no audit route:
@@ -2141,11 +2143,8 @@ spec:
   kubeProviderRef:             # the cluster the FolderApplier applies to
     name: local
     namespace: gitops-reverser
-  url: https://gitops-reverser-folder-apply.gitops-reverser.svc/appliers/team-a/checkout
-  auth:
-    hmac:
-      secretRef:
-        name: applier-signing-key   # its `token` key signs each request
+  # <release>-folder-apply.<namespace>.svc:<folderApply.port>, then the FolderApplier's namespace/name
+  url: https://gitops-reverser-folder-apply.gitops-reverser.svc:9443/appliers/team-a/checkout
 ```
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes

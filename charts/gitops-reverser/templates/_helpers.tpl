@@ -143,17 +143,20 @@ true
 {{- end }}
 
 {{/*
-folder-apply's name: its Deployment, ServiceAccount and Service.
+folder-apply's name: its Deployment, ServiceAccount and Service. The name before the suffix is cut, never
+the suffix: without it, they would be rendered over the operator's own. 50 leaves room for
+"-folder-apply" in the 63 characters a Service name may have.
 */}}
 {{- define "gitops-reverser.folderApplyName" -}}
-{{- printf "%s-folder-apply" (include "gitops-reverser.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- printf "%s-folder-apply" (include "gitops-reverser.fullname" . | trunc 50 | trimSuffix "-") }}
 {{- end }}
 
 {{/*
-folder-apply's pod labels: its own, so no selector of the operator's matches its pods.
+folder-apply's pod labels: its own, so no selector of the operator's matches its pods. The name is cut
+as folderApplyName's is, since a label value is 63 characters too.
 */}}
 {{- define "gitops-reverser.folderApplySelectorLabels" -}}
-app.kubernetes.io/name: {{ include "gitops-reverser.name" . }}-folder-apply
+app.kubernetes.io/name: {{ include "gitops-reverser.name" . | trunc 50 | trimSuffix "-" }}-folder-apply
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: folder-apply
 {{- end }}

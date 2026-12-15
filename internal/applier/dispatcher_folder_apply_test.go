@@ -7,10 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -20,7 +18,7 @@ import (
 )
 
 // folderApplyTarget is the GitTarget name naming the FolderApplyClaim "web" in targetNS, the FolderApplyClaim
-// itself for the stub FolderApplier at url, and its signing Secret.
+// itself for the stub FolderApplier at url.
 func folderApplyTarget(name, url string) []client.Object {
 	target := gitTarget(name, nil, "")
 	target.Spec.ApplierClaimRef = &v1alpha3.ApplierClaimReference{
@@ -34,17 +32,10 @@ func folderApplyTarget(name, url string) []client.Object {
 			Spec: v1alpha3.FolderApplyClaimSpec{
 				KubeProviderRef: kubeProviderRef(localCluster),
 				URL:             url + "/appliers/web",
-				Auth: v1alpha3.FolderApplyClaimAuth{HMAC: &v1alpha3.FolderApplyClaimHMAC{
-					SecretRef: fluxmeta.LocalObjectReference{Name: "signing"},
-				}},
 			},
 			Status: v1alpha3.FolderApplyClaimStatus{Source: &v1alpha3.FolderApplyClaimSource{
 				Repository: testRepoURL, Branch: testBranch, Path: name,
 			}},
-		},
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: targetNS, Name: "signing"},
-			Data:       map[string][]byte{v1alpha3.FolderApplyClaimHMACKey: []byte(applierKey)},
 		},
 	}
 }

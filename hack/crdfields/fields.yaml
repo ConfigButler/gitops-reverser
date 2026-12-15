@@ -337,13 +337,7 @@ kinds:
       - path: url
         doc: >-
           The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply`
-          asks for an apply. Use `https` outside the cluster
-      - path: auth
-        doc: >-
-          Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the
-          audience `folder-apply`, checked by the `FolderApplier` with the API server, and
-          `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request:
-          `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it
+          asks for an apply. Every call carries GitOps Reverser's own ServiceAccount token, so use `https`
       - path: catchUpAfter
         doc: >-
           As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of

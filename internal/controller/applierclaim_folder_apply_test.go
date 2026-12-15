@@ -5,15 +5,14 @@ package controller
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
-	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,15 +22,15 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-const folderApplyTestKey = "shared-signing-key"
+// folderApplyTestToken is the ServiceAccount token the describing applier takes.
+const folderApplyTestToken = "operator-token"
 
-// describingApplier answers a signed describe call with d, and refuses anything else.
+// describingApplier answers a describe call that presents folderApplyTestToken with d, and refuses
+// anything else.
 func describingApplier(t *testing.T, d protocol.Describe) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if r.Method != http.MethodGet ||
-			r.Header.Get(applier.SignatureHeader) != applier.Sign([]byte(folderApplyTestKey), body) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+folderApplyTestToken {
 			http.NotFound(w, r)
 			return
 		}
@@ -41,8 +40,17 @@ func describingApplier(t *testing.T, d protocol.Describe) *httptest.Server {
 	return srv
 }
 
-// folderApplyObjects are the FolderApplyClaim team-a/checkout for the FolderApplier at url, its signing Secret,
-// and a GitTarget naming it.
+// folderApplyReconciler reconciles FolderApplyClaims with folderApplyTestToken mounted.
+func folderApplyReconciler(t *testing.T, c ctrlclient.Client) *ApplierClaimReconciler {
+	t.Helper()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte(folderApplyTestToken), 0o600))
+	return &ApplierClaimReconciler{Client: c, Kind: configbutleraiv1alpha3.ApplierClaimKindFolderApply,
+		FolderApplyAccess: applier.FolderApplyAccess{TokenFile: tokenFile}}
+}
+
+// folderApplyObjects are the FolderApplyClaim team-a/checkout for the FolderApplier at url, and a
+// GitTarget naming it.
 func folderApplyObjects(url string) []ctrlclient.Object {
 	return []ctrlclient.Object{
 		&configbutleraiv1alpha3.FolderApplyClaim{
@@ -50,14 +58,7 @@ func folderApplyObjects(url string) []ctrlclient.Object {
 			Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
 				KubeProviderRef: claimProviderRef(claimLocalProvider),
 				URL:             url,
-				Auth: configbutleraiv1alpha3.FolderApplyClaimAuth{HMAC: &configbutleraiv1alpha3.FolderApplyClaimHMAC{
-					SecretRef: meta.LocalObjectReference{Name: "signing"},
-				}},
 			},
-		},
-		&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "signing", Namespace: "team-a"},
-			Data:       map[string][]byte{configbutleraiv1alpha3.FolderApplyClaimHMACKey: []byte(folderApplyTestKey)},
 		},
 		referencingTarget("checkout-folder-apply", configbutleraiv1alpha3.ApplierClaimKindFolderApply),
 	}
@@ -71,7 +72,7 @@ func TestFolderApplyClaim_ConfiguredFromWhatTheFolderApplierAnswers(t *testing.T
 		Operation: &protocol.Operation{ID: "t-0", Commit: "c0ffee1", Phase: protocol.PhaseSucceeded},
 	})
 	c := claimTestClient(t, folderApplyObjects(srv.URL)...)
-	r := &ApplierClaimReconciler{Client: c, Kind: configbutleraiv1alpha3.ApplierClaimKindFolderApply}
+	r := folderApplyReconciler(t, c)
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: claimKey})
 	require.NoError(t, err)
 
@@ -112,7 +113,7 @@ func TestFolderApplyClaim_NotConfiguredForAnotherBranchOrNoAnswer(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := claimTestClient(t, folderApplyObjects(tc.url(t))...)
-			r := &ApplierClaimReconciler{Client: c, Kind: configbutleraiv1alpha3.ApplierClaimKindFolderApply}
+			r := folderApplyReconciler(t, c)
 			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: claimKey})
 			require.NoError(t, err)
 			claim := &configbutleraiv1alpha3.FolderApplyClaim{}

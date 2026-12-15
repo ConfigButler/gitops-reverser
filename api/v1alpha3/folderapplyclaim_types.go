@@ -17,13 +17,8 @@ import (
 // only when asked, so there is no suspend to keep and nothing to hand back,
 // and the claim carries no finalizer and no InControl condition.
 
-// FolderApplyClaimHMACKey is the key of the Secret spec.auth.hmac.secretRef
-// names that holds the signing key, as a Flux generic-hmac Receiver's Secret
-// holds it.
-const FolderApplyClaimHMACKey = "token"
-
 // FolderApplyClaimSpec says where a FolderApplyClaim reaches its
-// FolderApplier, and how it signs its requests.
+// FolderApplier.
 type FolderApplyClaimSpec struct {
 	// Why a KubeProvider for an applier reached over HTTP: the FolderApplier
 	// writes the cluster it applies to, and that cluster's KubeProvider decides
@@ -49,23 +44,18 @@ type FolderApplyClaimSpec struct {
 
 	// URL is the FolderApplier's endpoint. GitOps Reverser asks it what it
 	// applies with GET on the URL, and asks for an apply with POST on the URL
-	// followed by "/apply". Use "https" outside the cluster: the signature
-	// keeps a request from being forged, not from being read. Immutable:
-	// delete and recreate the FolderApplyClaim to change it.
+	// followed by "/apply". Every request carries GitOps Reverser's own
+	// ServiceAccount token, issued for the audience "folder-apply", and a Role
+	// must grant that ServiceAccount the verbs "describe" and "apply" on the
+	// folderappliers object. Use "https", which keeps the token from being
+	// read on the way. The applier runs in the same cluster as GitOps
+	// Reverser. Immutable: delete and recreate the FolderApplyClaim to change
+	// it.
 	// +required
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.url is immutable; delete and recreate the FolderApplyClaim to ask another FolderApplier"
 	URL string `json:"url"`
-
-	// Auth says how GitOps Reverser proves its requests to the FolderApplier:
-	// exactly one of hmac and serviceAccountToken. To rotate an hmac key,
-	// change the Secret's "token" value. Immutable: delete and recreate the
-	// FolderApplyClaim to change it.
-	// +required
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.auth is immutable; change the Secret's token to rotate the key"
-	// +kubebuilder:validation:XValidation:rule="has(self.hmac) != has(self.serviceAccountToken)",message="spec.auth needs exactly one of hmac and serviceAccountToken"
-	Auth FolderApplyClaimAuth `json:"auth"`
 
 	// CatchUpAfter is how long the FolderApplier stays behind the branch after
 	// a push of GitOps Reverser's own before an apply of the tip is asked for,
@@ -79,47 +69,15 @@ type FolderApplyClaimSpec struct {
 	CatchUpAfter *metav1.Duration `json:"catchUpAfter,omitempty"`
 }
 
-// FolderApplyClaimAuth says how requests to the FolderApplier are
-// authenticated.
-type FolderApplyClaimAuth struct {
-	// HMAC signs every request with a key the FolderApplier shares: the
-	// header X-Signature carries "sha256=" and the hex HMAC-SHA256 of the
-	// body, keyed by the Secret's "token" value, as a Flux generic-hmac
-	// Receiver checks it. A describe request is signed over its empty body.
-	// For a FolderApplier in another cluster.
-	// +optional
-	HMAC *FolderApplyClaimHMAC `json:"hmac,omitempty"`
-
-	// Why a token: nothing is shared or rotated by hand. The kubelet renews it,
-	// and RBAC on the FolderApplier decides who may ask; the applier checks both
-	// with the API server.
-
-	// ServiceAccountToken sends GitOps Reverser's own ServiceAccount token,
-	// issued for the audience "folder-apply", as a bearer token on
-	// every request. The FolderApplier checks it with the API server, and
-	// answers only an identity a Role grants the verb "describe", "apply" or
-	// "plan" on its folderappliers object. The FolderApplier must run in the
-	// cluster GitOps Reverser runs in. Set it to {}.
-	// +optional
-	ServiceAccountToken *FolderApplyClaimServiceAccountToken `json:"serviceAccountToken,omitempty"`
-}
-
-// FolderApplyClaimServiceAccountToken has no settings: the token is the one
-// the chart mounts for the audience "folder-apply".
-type FolderApplyClaimServiceAccountToken struct{}
+// Why no setting for how a request is proven: Kubernetes supplies all of it. The
+// kubelet issues and renews GitOps Reverser's ServiceAccount token, the applier
+// checks it with a TokenReview, and RBAC on the FolderApplier decides who may
+// ask. There is no key to create, share or rotate.
 
 // FolderApplyTokenAudience is the audience of the ServiceAccount token GitOps
 // Reverser presents to a FolderApplier: the applier refuses a token issued for
 // any other.
 const FolderApplyTokenAudience = "folder-apply"
-
-// FolderApplyClaimHMAC names the Secret that holds the signing key.
-type FolderApplyClaimHMAC struct {
-	// SecretRef names a Secret in this namespace whose "token" key holds the
-	// signing key.
-	// +required
-	SecretRef meta.LocalObjectReference `json:"secretRef"`
-}
 
 // FolderApplyClaimStatus is what the FolderApplyClaim knows of its
 // FolderApplier, and the apply it asked for.

@@ -375,9 +375,8 @@ their own. Any one of these is a reason; none is in sight before the spike.
 
 ## The `FolderApplyClaim`, with a report
 
-The operator POSTs the request (the commit, the reason, the files the build reads), signed
-`X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks it, and the applier
-answers with a report.
+The operator POSTs the request (the commit, the reason, the files the build reads), with its
+ServiceAccount token, and the applier answers with a report.
 
 - **Describe.** A `GET` answers what the applier applies (repository, branch, path), whether it
   reports, the public recipients of its keys, and its last operation. The operator's binding check
@@ -411,8 +410,9 @@ controller-runtime's `filters.WithAuthenticationAndAuthorization` already does f
 metrics endpoint. No secret is shared. The applier answers over TLS with a certificate the chart's
 cert-manager Issuer mints, as it does for metrics and the audit receiver, so a forged report, which
 would make an edit look like the applier's write, means breaking TLS. A `TokenReview` checks tokens
-from its own cluster only, so the operator and the applier run in the same cluster; an applier
-elsewhere uses the HMAC signature, which is what the `FolderApplyClaim` sends today. Details and diagrams:
+from its own cluster only, so the operator and the applier run in the same cluster. There is no second
+way to authenticate (decided 2026-12-15): the first version also signed requests with a shared key, and
+that key was one more `Secret` to create and rotate. Details and diagrams:
 [who may call](folder-apply-protocol.md#who-may-call-and-who-answers).
 
 ## What it will do, and what it did
@@ -435,8 +435,8 @@ what an apply would change takes `flux diff` against a checkout.
   apply, prune by inventory, SOPS) and nothing around it: no source fetching, no interval of its
   own, no drift correction, no Helm, no `dependsOn`, no health checks, no notifications. A team that
   needs those keeps Flux, behind a `FluxClaim`.
-- **Usable without the operator, as a side effect.** Anything that can sign a request, a CI job for
-  example, can ask it for a plan or an apply. The first version does not aim at that.
+- **Usable without the operator, as a side effect.** Anything with a ServiceAccount that RBAC lets
+  ask, a CI job for example, can request a plan or an apply. The first version does not aim at that.
 
 ## What gets faster
 
@@ -619,7 +619,6 @@ with `kind: FolderApplyClaim`.
 | Field | Meaning |
 | --- | --- |
 | `spec.url` | Where requests go: for our applier, its Service and the `FolderApplier`'s name |
-| `spec.auth` | `hmac` with a `secretRef`, or `serviceAccountToken`: the operator's projected token, checked by the applier through the API server |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 
 The spec is immutable but for `spec.catchUpAfter`: an apply in flight is followed at the url it
@@ -1011,8 +1010,8 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
    field by field: a build is refused as soon as kustomize reads a kustomization that names a URL
    in any field it loads.
 1. **Done: the `FolderApplyClaim`**, the operator's side of the protocol without the report: the kind,
-   the HMAC-signed request, and the describe call, which is required and says when an apply is
-   done. Its auth is `hmac` only; `serviceAccountToken` comes with the applier (step 4).
+   the request, and the describe call, which is required and says when an apply is done. The
+   ServiceAccount token came with the applier (step 4).
 2. **Done: the spike**, in [`internal/folderapply`](../../internal/folderapply/applier.go). It met
    its gate: every injected case is classified exactly or fails toward not mirroring, and every
    recovery ends in a defined state. Results, and what it did not settle, are in
@@ -1051,10 +1050,10 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
    `/appliers/<namespace>/<name>`; the `FolderApplier`'s status is the store (operation, inventory,
    plan, read uncached). The request carries the files of the commit it names, read on the worker:
    every file of the folder the `FolderApplyClaim` publishes, and the files outside it the folder's
-   kustomize build reads, as the worker's graph recorded it. `spec.auth.serviceAccountToken` sends
+   kustomize build reads, as the worker's graph recorded it. Every call carries
    the operator's projected token (audience `folder-apply`), checked with a
    `TokenReview` and a `SubjectAccessReview` on `folderappliers`; every refusal is a `404`. The
-   chart's `folderApplier` (off by default) adds the Deployment, ServiceAccount, Service, the
+   chart's `folderApply` (off by default) adds the Deployment, ServiceAccount, Service, the
    cert-manager certificate (the operator reloads its CA when it rotates), the caller grant, and the
    opt-in `ClusterRole`, whose rules come from values and default to writing every resource without
    `escalate`, `bind` or `impersonate` (decided 2026-12-15). A stop waits for a running apply. Where
@@ -1063,8 +1062,8 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
      step 5 finishes it.
    - **Only `spec.serviceAccountName`** chooses who it applies as; `spec.kubeConfig` waits for a
      measured need.
-   - **The applier checks tokens only.** The `FolderApplyClaim`'s `hmac` stays for an applier of
-     another implementation, and the stub e2e spec keeps proving it.
+   - **A token is the only way in.** The signed requests of step 1 are gone, with their `Secret` and
+     the stub applier that checked them.
    - **One applier per cluster**: it serves every `FolderApplier` it can read.
    - **A plain folder's build leaves out a document that is not a Kubernetes object** (a
      `.sops.yaml`), as Flux and the graph do, instead of failing.

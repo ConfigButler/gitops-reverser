@@ -9,13 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
 	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,13 +32,14 @@ import (
 const (
 	applierRepo   = "https://git.example.com/team-a/platform.git"
 	applierBranch = "main"
-	applierKey    = "shared-signing-key"
+	// applierToken is the ServiceAccount token the stub takes.
+	applierToken = "operator-token"
 )
 
 var claimRef = types.NamespacedName{Namespace: "team-a", Name: "web"}
 
-// stubApplier is a FolderApplier behind a FolderApplyClaim, as a test scripts it. It refuses every call whose
-// signature does not check, as a Flux generic-hmac Receiver does.
+// stubApplier is a FolderApplier behind a FolderApplyClaim, as a test scripts it. It refuses every call
+// that does not present applierToken, as the applier refuses a token the API server does not know.
 type stubApplier struct {
 	t        *testing.T
 	mu       sync.Mutex
@@ -55,16 +57,14 @@ type stubApplier struct {
 	report []protocol.Event
 	// run, when set, answers GET runs/{its id}.
 	run *protocol.Run
-	// token, when set, is the bearer token every call must present, in place of a signature.
-	token string
 }
 
 func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
-	if !s.authentic(r, body) {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
+	if r.Header.Get("Authorization") != "Bearer "+applierToken {
+		http.NotFound(w, r)
 		return
 	}
+	body, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -105,14 +105,6 @@ func (s *stubApplier) serveRun(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s.run)
 }
 
-// authentic reports whether a call carries the stub's token, or else a signature with the shared key.
-func (s *stubApplier) authentic(r *http.Request, body []byte) bool {
-	if s.token != "" {
-		return r.Header.Get("Authorization") == "Bearer "+s.token && r.Header.Get(SignatureHeader) == ""
-	}
-	return r.Header.Get(SignatureHeader) == Sign([]byte(applierKey), body)
-}
-
 // answerApply answers an apply: with its report when one is set, otherwise with applyStatus alone.
 func (s *stubApplier) answerApply(w http.ResponseWriter) {
 	if s.report != nil && s.applyStatus == 0 {
@@ -137,8 +129,14 @@ func (s *stubApplier) set(change func(s *stubApplier)) {
 }
 
 // newApplierFixture serves a stub FolderApplier that applies applierRepo at applierBranch, and a FolderApply
-// client that reads a FolderApplyClaim for it, and its signing Secret, from a fake control cluster.
-func newApplierFixture(t *testing.T, secretData map[string][]byte) (*FolderApply, *stubApplier) {
+// client that reads a FolderApplyClaim for it from a fake control cluster and presents applierToken.
+func newApplierFixture(t *testing.T) (*FolderApply, *stubApplier) {
+	t.Helper()
+	return newApplierFixtureWithToken(t, applierToken)
+}
+
+// newApplierFixtureWithToken is newApplierFixture with token mounted instead; none when it is empty.
+func newApplierFixtureWithToken(t *testing.T, token string) (*FolderApply, *stubApplier) {
 	t.Helper()
 	stub := &stubApplier{t: t, describe: protocol.Describe{
 		Protocol: protocol.Version, Repository: applierRepo, Branch: applierBranch, Path: "apps/web",
@@ -154,22 +152,21 @@ func newApplierFixture(t *testing.T, secretData map[string][]byte) (*FolderApply
 		Spec: v1alpha3.FolderApplyClaimSpec{
 			KubeProviderRef: meta.NamespacedObjectReference{Name: "local"},
 			URL:             srv.URL + "/appliers/web",
-			Auth: v1alpha3.FolderApplyClaimAuth{HMAC: &v1alpha3.FolderApplyClaimHMAC{
-				SecretRef: meta.LocalObjectReference{Name: "signing"},
-			}},
 		},
 	}
-	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim)
-	if secretData != nil {
-		builder = builder.WithObjects(&corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: claimRef.Namespace, Name: "signing"}, Data: secretData,
-		})
-	}
-	return NewFolderApply(builder.Build()), stub
+	return NewFolderApplyWith(fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim).Build(),
+		FolderApplyAccess{TokenFile: mountToken(t, token)}), stub
 }
 
-func signingKey() map[string][]byte {
-	return map[string][]byte{v1alpha3.FolderApplyClaimHMACKey: []byte(applierKey)}
+// mountToken writes token as the kubelet mounts it and returns the file's path; an empty token leaves
+// the file missing.
+func mountToken(t *testing.T, token string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "token")
+	if token != "" {
+		require.NoError(t, os.WriteFile(file, []byte(token+"\n"), 0o600))
+	}
+	return file
 }
 
 func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applierBranch} }
@@ -177,8 +174,8 @@ func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applier
 // The describe answer is what the claim publishes: the binding, the folder, and a Kustomization the
 // dependency graph can draw for the folder. It names nobody the applier writes as: its report tells
 // its writes from edits.
-func TestDirect_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
-	w, _ := newApplierFixture(t, signingKey())
+func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
+	w, _ := newApplierFixture(t)
 	verdict := w.Validate(context.Background(), claimRef)
 	require.True(t, verdict.OK, verdict.Message)
 	require.NotNil(t, verdict.Source)
@@ -195,28 +192,24 @@ func TestDirect_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
 	assert.Equal(t, "apps/web", path)
 }
 
-func TestDirect_ValidateRefusesWhatItCannotUse(t *testing.T) {
+func TestFolderApply_ValidateRefusesWhatItCannotUse(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		secret map[string][]byte
+		token  string
 		stub   func(s *stubApplier)
 		reason string
 	}{
-		{name: "no signing Secret", reason: ReasonSigningKeyNotFound},
-		{name: "a Secret without the token key", secret: map[string][]byte{"other": []byte("x")},
-			reason: ReasonSigningKeyNotFound},
-		{name: "a signing key the applier does not share", secret: map[string][]byte{
-			v1alpha3.FolderApplyClaimHMACKey: []byte("another key"),
-		}, reason: ReasonDescribeRefused},
-		{name: "an applier that does not describe", secret: signingKey(), reason: ReasonDescribeRefused,
+		{name: "no token mounted", reason: ReasonTokenNotFound},
+		{name: "a token the applier refuses", token: "another token", reason: ReasonDescribeRefused},
+		{name: "an applier that does not describe", token: applierToken, reason: ReasonDescribeRefused,
 			stub: func(s *stubApplier) { s.describeStatus = http.StatusNotFound }},
-		{name: "another protocol", secret: signingKey(), reason: ReasonProtocolNotSupported,
+		{name: "another protocol", token: applierToken, reason: ReasonProtocolNotSupported,
 			stub: func(s *stubApplier) { s.describe.Protocol = 2 }},
-		{name: "no branch named", secret: signingKey(), reason: ReasonUnsupportedSource,
+		{name: "no branch named", token: applierToken, reason: ReasonUnsupportedSource,
 			stub: func(s *stubApplier) { s.describe.Branch = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, stub := newApplierFixture(t, tc.secret)
+			w, stub := newApplierFixtureWithToken(t, tc.token)
 			if tc.stub != nil {
 				stub.set(tc.stub)
 			}
@@ -229,9 +222,9 @@ func TestDirect_ValidateRefusesWhatItCannotUse(t *testing.T) {
 }
 
 // The operation is recorded before the request leaves, and the request names the commit, the reason
-// and the token, signed.
-func TestDirect_RequestRecordsThenSendsASignedRequest(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+// and the token.
+func TestFolderApply_RequestRecordsThenSendsASignedRequest(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	var recorded bool
 	stub.set(func(s *stubApplier) {
 		s.onApply = func() { assert.True(t, recorded, "recorded before the request reached the applier") }
@@ -253,8 +246,8 @@ func TestDirect_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 	assert.Len(t, req.ExpectKey, protocol.KeyBytes)
 }
 
-func TestDirect_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+func TestFolderApply_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	stub.set(func(s *stubApplier) { s.describe.Branch = "release" })
 	_, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "t"})
 	require.Error(t, err)
@@ -262,8 +255,8 @@ func TestDirect_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.T) {
 	assert.Empty(t, stub.applied)
 }
 
-func TestDirect_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
-	w, stub := newApplierFixture(t, signingKey())
+func TestFolderApply_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
+	w, stub := newApplierFixture(t)
 	_, err := w.Request(context.Background(), claimRef, Ask{
 		Want: want(), Commit: "c1", Token: "t", Current: func() bool { return false },
 	})
@@ -273,7 +266,7 @@ func TestDirect_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
 
 // A refusal no retry changes is permanent; a busy applier, a rate limit and a failure of its own are
 // tried again; an answer that never comes leaves the request unconfirmed, to be followed.
-func TestDirect_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *testing.T) {
+func TestFolderApply_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		stub        func(s *stubApplier)
@@ -287,7 +280,7 @@ func TestDirect_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *testing.T
 		{name: "no answer", stub: func(s *stubApplier) { s.dropApply = true }, unconfirmed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, stub := newApplierFixture(t, signingKey())
+			w, stub := newApplierFixture(t)
 			stub.set(tc.stub)
 			started, err := w.Request(context.Background(), claimRef, Ask{Want: want(), Commit: "c1", Token: "t"})
 			if tc.unconfirmed {
@@ -304,7 +297,7 @@ func TestDirect_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *testing.T
 }
 
 // Progress follows the operation the applier names in its describe answer, until the request's has ended.
-func TestDirect_ProgressFollowsTheOperationTheApplierNames(t *testing.T) {
+func TestFolderApply_ProgressFollowsTheOperationTheApplierNames(t *testing.T) {
 	asked := Started{Outcome: OutcomeAsked, Token: "tok-1", Commit: "c1"}
 	unconfirmed := asked
 	unconfirmed.Unconfirmed = errors.New("connection reset")
@@ -337,7 +330,7 @@ func TestDirect_ProgressFollowsTheOperationTheApplierNames(t *testing.T) {
 			want: git.ApplyRequested, op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseRunning}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, stub := newApplierFixture(t, signingKey())
+			w, stub := newApplierFixture(t)
 			stub.set(func(s *stubApplier) { s.describe.Operation = tc.op })
 			progress, err := w.Progress(context.Background(), claimRef, &tc.started)
 			require.NoError(t, err)

@@ -91,10 +91,6 @@ spec:
                   Immutable: delete and recreate the FolderApplier to change it.
                 maxLength: 1024
                 type: string
-                x-kubernetes-validations:
-                - message: spec.path is immutable; delete and recreate the FolderApplier
-                    to apply another folder
-                  rule: self == oldSelf
               prune:
                 description: |-
                   Prune deletes the objects an earlier apply applied that the folder no
@@ -136,6 +132,11 @@ spec:
             - branch
             - repository
             type: object
+            x-kubernetes-validations:
+            - message: spec.path is immutable; delete and recreate the FolderApplier
+                to apply another folder
+              rule: '!has(self.path) || size(self.path) == 0 ? !has(oldSelf.path)
+                || size(oldSelf.path) == 0 : has(oldSelf.path) && self.path == oldSelf.path'
           status:
             description: status defines the observed state of FolderApplier.
             properties:
