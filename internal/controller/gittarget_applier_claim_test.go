@@ -399,13 +399,13 @@ func TestObserveApplierClaim_AnApplierNotReadYetIsNotReady(t *testing.T) {
 	assert.False(t, verdict.stalled)
 }
 
-// TestObserveApplierClaim_ADirectClaimNeedsNoAudit: a DirectApplier reports each write it makes, and
+// TestObserveApplierClaim_AFolderApplyClaimNeedsNoAudit: a FolderApplier reports each write it makes, and
 // that report tells its writes from edits, so its folder is applied back on a cluster that sends no
 // audit facts, with nobody named it writes as, and before its claim read its applier.
-func TestObserveApplierClaim_ADirectClaimNeedsNoAudit(t *testing.T) {
-	claim := &configbutleraiv1alpha3.DirectClaim{
+func TestObserveApplierClaim_AFolderApplyClaimNeedsNoAudit(t *testing.T) {
+	claim := &configbutleraiv1alpha3.FolderApplyClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a", Generation: 1},
-		Spec: configbutleraiv1alpha3.DirectClaimSpec{
+		Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
 			KubeProviderRef: claimProviderRef(claimLocalProvider), URL: "http://applier.example",
 		},
 	}
@@ -415,13 +415,13 @@ func TestObserveApplierClaim_ADirectClaimNeedsNoAudit(t *testing.T) {
 		{Type: ConditionTypeStalled, Status: metav1.ConditionFalse, Reason: ReasonSucceeded, ObservedGeneration: 1,
 			LastTransitionTime: metav1.Now()},
 	}
-	claim.Status.Source = &configbutleraiv1alpha3.DirectClaimSource{
+	claim.Status.Source = &configbutleraiv1alpha3.FolderApplyClaimSource{
 		Repository: "https://github.com/acme/platform", Branch: "main", Path: "apps",
 	}
 	// Not read yet, as after a restart: nothing to wait for.
 	r := &GitTargetReconciler{Client: claimTestClient(t, claim), Observed: &git.ObservedAppliers{}}
 	target := claimTarget(true)
-	target.Spec.ApplierClaimRef.Kind = configbutleraiv1alpha3.ApplierClaimKindDirect
+	target.Spec.ApplierClaimRef.Kind = configbutleraiv1alpha3.ApplierClaimKindFolderApply
 	off := auditedProvider()
 	off.Status.Conditions = nil
 

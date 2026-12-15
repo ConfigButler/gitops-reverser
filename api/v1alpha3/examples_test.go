@@ -130,19 +130,19 @@ func newExampleObject(kind string) any {
 
 // exampleObjects builds an empty object of each kind an example may hold.
 var exampleObjects = map[string]func() any{
-	"GitProvider":          func() any { return &GitProvider{} },
-	"GitBranch":            func() any { return &GitBranch{} },
-	"GitTarget":            func() any { return &GitTarget{} },
-	"GitReceiver":          func() any { return &GitReceiver{} },
-	"KubeProvider":         func() any { return &KubeProvider{} },
-	"WatchRule":            func() any { return &WatchRule{} },
-	"ClusterWatchRule":     func() any { return &ClusterWatchRule{} },
-	"CommitRequest":        func() any { return &CommitRequest{} },
-	"CommitWindow":         func() any { return &CommitWindow{} },
-	ApplierClaimKindFlux:   func() any { return &FluxClaim{} },
-	ApplierClaimKindArgoCD: func() any { return &ArgoCDClaim{} },
-	ApplierClaimKindDirect: func() any { return &DirectClaim{} },
-	ApplierKindDirect:      func() any { return &DirectApplier{} },
+	"GitProvider":               func() any { return &GitProvider{} },
+	"GitBranch":                 func() any { return &GitBranch{} },
+	"GitTarget":                 func() any { return &GitTarget{} },
+	"GitReceiver":               func() any { return &GitReceiver{} },
+	"KubeProvider":              func() any { return &KubeProvider{} },
+	"WatchRule":                 func() any { return &WatchRule{} },
+	"ClusterWatchRule":          func() any { return &ClusterWatchRule{} },
+	"CommitRequest":             func() any { return &CommitRequest{} },
+	"CommitWindow":              func() any { return &CommitWindow{} },
+	ApplierClaimKindFlux:        func() any { return &FluxClaim{} },
+	ApplierClaimKindArgoCD:      func() any { return &ArgoCDClaim{} },
+	ApplierClaimKindFolderApply: func() any { return &FolderApplyClaim{} },
+	ApplierKindFolderApplier:    func() any { return &FolderApplier{} },
 }
 
 // TestExampleKindsCoverTheScheme pins newExampleObject to the scheme, so a kind added to this API

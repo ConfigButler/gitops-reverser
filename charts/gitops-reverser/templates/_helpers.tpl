@@ -134,28 +134,28 @@ true
 {{- end }}
 
 {{/*
-"true" when cert-manager mints the DirectApplier's serving certificate.
+"true" when cert-manager mints folder-apply's serving certificate.
 */}}
-{{- define "gitops-reverser.directApplierCertificate" -}}
-{{- if and .Values.directApplier.enabled .Values.directApplier.tls.enabled .Values.certManager.enabled -}}
+{{- define "gitops-reverser.folderApplyCertificate" -}}
+{{- if and .Values.folderApply.enabled .Values.folderApply.tls.enabled .Values.certManager.enabled -}}
 true
 {{- end -}}
 {{- end }}
 
 {{/*
-The DirectApplier's name: its Deployment, ServiceAccount and Service.
+folder-apply's name: its Deployment, ServiceAccount and Service.
 */}}
-{{- define "gitops-reverser.directApplierName" -}}
-{{- printf "%s-applier" (include "gitops-reverser.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- define "gitops-reverser.folderApplyName" -}}
+{{- printf "%s-folder-apply" (include "gitops-reverser.fullname" .) | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/*
-The DirectApplier's pod labels: its own, so no selector of the operator's matches its pods.
+folder-apply's pod labels: its own, so no selector of the operator's matches its pods.
 */}}
-{{- define "gitops-reverser.directApplierSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "gitops-reverser.name" . }}-applier
+{{- define "gitops-reverser.folderApplySelectorLabels" -}}
+app.kubernetes.io/name: {{ include "gitops-reverser.name" . }}-folder-apply
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/component: direct-applier
+app.kubernetes.io/component: folder-apply
 {{- end }}
 
 {{/*

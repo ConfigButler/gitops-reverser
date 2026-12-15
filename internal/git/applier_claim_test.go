@@ -785,17 +785,17 @@ func TestServiceAppliers_AnApplierWhoseUserIsNotKnownIsNotAsked(t *testing.T) {
 	}
 }
 
-// TestServiceAppliers_ADirectClaimIsAskedWithoutAudit: a DirectApplier reports its writes, so its
+// TestServiceAppliers_AFolderApplyClaimIsAskedWithoutAudit: a FolderApplier reports its writes, so its
 // folder is applied back on a cluster whose KubeProvider sends no audit facts, with nobody named it
 // writes as, and before its claim read its applier: a start follows its recorded run at once.
-func TestServiceAppliers_ADirectClaimIsAskedWithoutAudit(t *testing.T) {
+func TestServiceAppliers_AFolderApplyClaimIsAskedWithoutAudit(t *testing.T) {
 	unattributed := &configv1alpha3.KubeProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "unattributed", Namespace: "team-a"},
 	}
 	loop, requester := applierClaimLoop(t, unattributed,
 		applierTestTarget("alpha", true, func(g *configv1alpha3.GitTarget) {
 			g.Spec.KubeProviderRef = meta.NamespacedObjectReference{Name: "unattributed"}
-			g.Spec.ApplierClaimRef.Kind = configv1alpha3.ApplierClaimKindDirect
+			g.Spec.ApplierClaimRef.Kind = configv1alpha3.ApplierClaimKindFolderApply
 		}))
 	loop.w.auditForApplying = AuditForApplyingTo
 	loop.w.observed = &ObservedAppliers{} // its claim read nothing yet, as after a restart

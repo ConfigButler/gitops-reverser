@@ -156,10 +156,10 @@
       }
     },
 
-    "directApplier": {
+    "folderApply": {
       "type": "object",
       "additionalProperties": false,
-      "description": "GitOps Reverser's own applier, the DirectApplier, in a Deployment and ServiceAccount of its own. Off unless asked for.",
+      "description": "folder-apply, GitOps Reverser's own applier, in a Deployment and ServiceAccount of its own. Off unless asked for.",
       "properties": {
         "enabled": { "type": "boolean" },
         "image": {
@@ -185,7 +185,7 @@
         "resources": { "type": "object" },
         "allowOperator": {
           "type": "boolean",
-          "description": "Grant GitOps Reverser's ServiceAccount the verbs describe, apply and plan on every DirectApplier."
+          "description": "Grant GitOps Reverser's ServiceAccount the verbs describe, apply and plan on every FolderApplier."
         },
         "clusterRole": {
           "type": "object",

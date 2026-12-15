@@ -231,8 +231,9 @@ func ApplierClaimAdmitted(
 		return decision, err
 	}
 	applier := claim.Applier()
-	// A DirectApplier is no object of that cluster: there is no applier namespace to allow.
-	if claim.ApplierKind() != configv1alpha3.ApplierKindDirect && !scope.AllowsApplierNamespace(applier.Namespace) {
+	// A FolderApplier is no object of that cluster: there is no applier namespace to allow.
+	if claim.ApplierKind() != configv1alpha3.ApplierKindFolderApplier &&
+		!scope.AllowsApplierNamespace(applier.Namespace) {
 		return Decision{
 			Reason: ReasonApplierNamespaceNotAllowed,
 			Message: fmt.Sprintf(

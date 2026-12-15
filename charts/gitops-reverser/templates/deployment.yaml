@@ -190,15 +190,15 @@ spec:
               mountPath: {{ .Values.servers.audit.tls.clientCAPath }}
               readOnly: true
             {{- end }}
-            {{- if .Values.directApplier.enabled }}
-            # The token a DirectClaim with spec.auth.serviceAccountToken presents, for the
+            {{- if .Values.folderApply.enabled }}
+            # The token a FolderApplyClaim with spec.auth.serviceAccountToken presents, for the
             # applier's audience only, and the CA of the applier's serving certificate.
-            - name: applier-token
-              mountPath: /var/run/secrets/gitops-reverser/applier
+            - name: folder-apply-token
+              mountPath: /var/run/secrets/gitops-reverser/folder-apply
               readOnly: true
-            {{- if include "gitops-reverser.directApplierCertificate" . }}
-            - name: applier-ca
-              mountPath: /var/run/secrets/gitops-reverser/applier-ca
+            {{- if include "gitops-reverser.folderApplyCertificate" . }}
+            - name: folder-apply-ca
+              mountPath: /var/run/secrets/gitops-reverser/folder-apply-ca
               readOnly: true
             {{- end }}
             {{- end }}
@@ -224,18 +224,18 @@ spec:
             secretName: {{ include "gitops-reverser.auditRootCASecretName" . }}
             defaultMode: 420
         {{- end }}
-        {{- if .Values.directApplier.enabled }}
-        - name: applier-token
+        {{- if .Values.folderApply.enabled }}
+        - name: folder-apply-token
           projected:
             sources:
               - serviceAccountToken:
-                  audience: gitops-reverser-applier
+                  audience: folder-apply
                   expirationSeconds: 3600
                   path: token
-        {{- if include "gitops-reverser.directApplierCertificate" . }}
-        - name: applier-ca
+        {{- if include "gitops-reverser.folderApplyCertificate" . }}
+        - name: folder-apply-ca
           secret:
-            secretName: {{ include "gitops-reverser.directApplierName" . }}-cert
+            secretName: {{ include "gitops-reverser.folderApplyName" . }}-cert
             defaultMode: 420
             items:
               - key: ca.crt

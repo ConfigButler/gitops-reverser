@@ -13,8 +13,8 @@ import (
 
 // What every applier claim kind shares: the reference a GitTarget names one by, why an apply is
 // asked for, and the operation an applier claim's status records. The kinds themselves are in
-// fluxclaim_types.go, argocdclaim_types.go and directclaim_types.go. docs/definitions.md fixes the
-// words: the APPLIER is the Flux Kustomization, Argo CD Application or DirectApplier, and the APPLIER
+// fluxclaim_types.go, argocdclaim_types.go and folderapplyclaim_types.go. docs/definitions.md fixes the
+// words: the APPLIER is the Flux Kustomization, Argo CD Application or FolderApplier, and the APPLIER
 // CLAIM is this operator's resource that holds it.
 
 // The applier claim kinds GitTarget.spec.applierClaimRef can name.
@@ -23,9 +23,9 @@ const (
 	ApplierClaimKindFlux = "FluxClaim"
 	// ApplierClaimKindArgoCD is an ArgoCDClaim, which holds an Argo CD Application.
 	ApplierClaimKindArgoCD = "ArgoCDClaim"
-	// ApplierClaimKindDirect is a DirectClaim, which asks GitOps Reverser's own applier, the
-	// DirectApplier, over HTTP.
-	ApplierClaimKindDirect = "DirectClaim"
+	// ApplierClaimKindFolderApply is a FolderApplyClaim, which asks folder-apply, GitOps Reverser's
+	// own applier, over HTTP.
+	ApplierClaimKindFolderApply = "FolderApplyClaim"
 )
 
 // The kinds of applier an applier claim holds.
@@ -34,9 +34,9 @@ const (
 	ApplierKindKustomization = "Kustomization"
 	// ApplierKindApplication is an Argo CD Application (ArgoCDClaim.spec.applicationRef).
 	ApplierKindApplication = "Application"
-	// ApplierKindDirect is the DirectApplier, reached at a DirectClaim's spec.url. GitOps Reverser
-	// reads no object of it: the DirectClaim stands for it.
-	ApplierKindDirect = "DirectApplier"
+	// ApplierKindFolderApplier is the FolderApplier, reached at a FolderApplyClaim's spec.url. GitOps Reverser
+	// reads no object of it: the FolderApplyClaim stands for it.
+	ApplierKindFolderApplier = "FolderApplier"
 )
 
 // Why a kind and a name, and no namespace: the kind keeps each applier claim its own schema, the way
@@ -48,9 +48,9 @@ const (
 // namespace.
 type ApplierClaimReference struct {
 	// Kind is the applier claim's kind: "FluxClaim", "ArgoCDClaim" or
-	// "DirectClaim".
+	// "FolderApplyClaim".
 	// +required
-	// +kubebuilder:validation:Enum=FluxClaim;ArgoCDClaim;DirectClaim
+	// +kubebuilder:validation:Enum=FluxClaim;ArgoCDClaim;FolderApplyClaim
 	Kind string `json:"kind"`
 
 	// Name is the applier claim's name.
@@ -222,8 +222,8 @@ func NewApplierClaim(kind string) ApplierClaim {
 		return &FluxClaim{}
 	case ApplierClaimKindArgoCD:
 		return &ArgoCDClaim{}
-	case ApplierClaimKindDirect:
-		return &DirectClaim{}
+	case ApplierClaimKindFolderApply:
+		return &FolderApplyClaim{}
 	default:
 		return nil
 	}

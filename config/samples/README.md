@@ -14,9 +14,9 @@ These samples are quick starting points for common GitOps Reverser setups.
 - `clusterwatchrule.yaml`: Minimal `ClusterWatchRule` for cluster-scoped resources.
 - `fluxclaim.yaml`, `argocdclaim.yaml`: An applier claim holding the Flux `Kustomization` or
   the Argo CD `Application` that applies `example-target`'s folder, for its `spec.applierClaimRef`.
-- `directclaim.yaml`: A `DirectClaim` that asks GitOps Reverser's own `DirectApplier` over HTTP to
+- `folderapplyclaim.yaml`: A `FolderApplyClaim` that asks GitOps Reverser's own `FolderApplier` over HTTP to
   apply that folder instead, with the signing `Secret` it names left to you.
-- `directapplier.yaml`: The `DirectApplier` that applier serves: the repository, branch and folder
+- `folderapplier.yaml`: The `FolderApplier` that applier serves: the repository, branch and folder
   it applies. The applier process reconciles it, not the operator.
 - `commitrequest.yaml`: Minimal `CommitRequest` — an on-demand "save" signal that finalizes a
   `GitTarget`'s open commit window. It uses `metadata.generateName`, so apply it with

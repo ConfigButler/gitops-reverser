@@ -17,8 +17,8 @@ import (
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// An applier that builds from the request (docs/future/direct-applier-plan.md, decision 3): the
-// DirectApplier holds no Git credential, so a request to it carries the files its build reads, read
+// An applier that builds from the request (docs/future/folder-apply-plan.md, decision 3): the
+// FolderApplier holds no Git credential, so a request to it carries the files its build reads, read
 // from the commit the request names, on the worker's goroutine. They are every file of the applier's
 // folder, and every file outside it a kustomize build of the folder reads (a base, a component, a
 // generator input), as the worker's dependency graph recorded the build. The content is always the
@@ -39,19 +39,19 @@ type RequestFiles struct {
 // than 64 MiB, and base64 adds a third.
 const maxRequestFileBytes = 40 << 20
 
-// errFolderNotPublished is a DirectClaim whose reconciler has not published the folder its
-// DirectApplier applies yet.
-var errFolderNotPublished = errors.New("the DirectClaim has not published the folder its DirectApplier " +
+// errFolderNotPublished is a FolderApplyClaim whose reconciler has not published the folder its
+// FolderApplier applies yet.
+var errFolderNotPublished = errors.New("the FolderApplyClaim has not published the folder its FolderApplier " +
 	"applies yet (status.source.path)")
 
 // applierFolder is the folder a claim's applier applies, as the claim last published it, and whether
 // it published one. Only an applier that builds from the request needs it.
 func applierFolder(claim v1alpha3.ApplierClaim) (string, bool) {
-	direct, ok := claim.(*v1alpha3.DirectClaim)
-	if !ok || direct.Status.Source == nil || direct.Status.Source.Repository == "" {
+	folderApply, ok := claim.(*v1alpha3.FolderApplyClaim)
+	if !ok || folderApply.Status.Source == nil || folderApply.Status.Source.Repository == "" {
 		return "", false
 	}
-	return cleanFolder(direct.Status.Source.Path), true
+	return cleanFolder(folderApply.Status.Source.Path), true
 }
 
 // cleanFolder is a folder as a slash path from the repository root, "" for the root.

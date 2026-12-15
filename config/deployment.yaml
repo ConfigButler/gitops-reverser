@@ -139,10 +139,10 @@ spec:
           readOnly: true
         - mountPath: /var/gocoverage
           name: gocoverage
-        # The token a DirectClaim with spec.auth.serviceAccountToken presents to its DirectApplier,
+        # The token a FolderApplyClaim with spec.auth.serviceAccountToken presents to its FolderApplier,
         # for the applier's audience only.
-        - mountPath: /var/run/secrets/gitops-reverser/applier
-          name: applier-token
+        - mountPath: /var/run/secrets/gitops-reverser/folder-apply
+          name: folder-apply-token
           readOnly: true
       securityContext:
         runAsNonRoot: true
@@ -153,11 +153,11 @@ spec:
       volumes:
       - emptyDir: {}
         name: tmp-dir
-      - name: applier-token
+      - name: folder-apply-token
         projected:
           sources:
           - serviceAccountToken:
-              audience: gitops-reverser-applier
+              audience: folder-apply
               expirationSeconds: 3600
               path: token
       - name: audit-webhook-certs

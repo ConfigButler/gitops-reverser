@@ -769,16 +769,16 @@ own sharding and HA.
 
 ## GitOps Reverser's own applier
 
-**The `DirectClaim`**, the third applier claim kind, asks GitOps Reverser's own applier, the
-`DirectApplier`, over HTTP ([configuration](../configuration.md#gitops-reversers-own-applier-directclaim),
-[plan](../future/direct-applier-plan.md)). It POSTs
+**The `FolderApplyClaim`**, the third applier claim kind, asks a `FolderApplier` of
+folder-apply, GitOps Reverser's own applier, over HTTP ([configuration](../configuration.md#folder-apply-folderapplyclaim),
+[plan](../future/folder-apply-plan.md)). It POSTs
 `{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, signed
 `X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac` `Receiver` checks, and gets every
-reason, `CatchUp` included, as Flux and Argo CD do. It speaks the protocol of the
-[direct applier plan](../future/direct-applier-protocol.md):
+reason, `CatchUp` included, as Flux and Argo CD do. It speaks the
+[folder-apply protocol](../future/folder-apply-protocol.md):
 
 - **Describe is required.** `GET {url}` answers the repository, branch and folder the
-  `DirectApplier` applies, and its last operation; the claim is `Configured` only while it answers,
+  `FolderApplier` applies, and its last operation; the claim is `Configured` only while it answers,
   and the binding is checked against it, before every request too. The folder is drawn in the
   dependency graph as a Flux `Kustomization` of that path.
 - **Completion.** An apply is followed until the operation describe names is the request's `id`
@@ -786,7 +786,7 @@ reason, `CatchUp` included, as Flux and Argo CD do. It speaks the protocol of th
   unless the applier's record says it ran.
 - **Its writes** are told from edits by its report: the version each write made. No audit route
   is needed; audit, where there is one, names an edit's author.
-- **It holds nothing.** No finalizer, no `InControl`: the `DirectApplier` applies only when asked.
+- **It holds nothing.** No finalizer, no `InControl`: the `FolderApplier` applies only when asked.
 
 The kind is for GitOps Reverser's own applier only. A kind for other tools can come back if a
 second implementation of the protocol ever exists. No in-process plugin: it would run with every
@@ -837,7 +837,7 @@ What gitops-api, the first adopter, needs before it can drop its own gate is bui
 receiver, the hold while an apply runs, the Argo CD applier with automated sync off, and the Flux applier held
 suspended. Next, in order, each one pull request:
 
-1. **Done: the `DirectClaim`**, the third applier claim kind, for GitOps Reverser's own applier.
+1. **Done: the `FolderApplyClaim`**, the third applier claim kind, for GitOps Reverser's own applier.
 2. **More than one replica.** Leader election is not switched on, and the chart runs one replica.
    Standbys need ownership coordination first
    ([the HA plan](../future/ha-gittarget-distribution-plan.md)), and deliveries then need routing to

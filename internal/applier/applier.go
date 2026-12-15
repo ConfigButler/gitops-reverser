@@ -80,7 +80,7 @@ type Ask struct {
 	// is asked just before Record. Nil always is; the Argo CD client never asks it.
 	InControl func(ctx context.Context) error
 	// Reports, for an applier that reports its writes, is where its report goes (git.ApplyReports);
-	// nil for any other. The DirectApplier's client reads the report under Follow, which outlives the
+	// nil for any other. The FolderApplier's client reads the report under Follow, which outlives the
 	// attempt, until the run ends or Abandoned closes.
 	Reports   *git.ApplyReports
 	Follow    context.Context
@@ -131,7 +131,7 @@ var (
 
 // NewClient returns the Client for an applier of kind (v1alpha3.ApplierKindApplication or
 // v1alpha3.ApplierKindKustomization) over the dynamic client of the cluster it lives in. A
-// DirectApplier is not reached through a cluster: NewDirect makes its client.
+// FolderApplier is not reached through a cluster: NewFolderApply makes its client.
 func NewClient(kind string, client dynamic.Interface) Client {
 	if kind == v1alpha3.ApplierKindApplication {
 		return NewArgoCD(client)

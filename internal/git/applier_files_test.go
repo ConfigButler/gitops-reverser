@@ -13,7 +13,7 @@ import (
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// A request to the DirectApplier carries every file of the folder its claim publishes, read from the
+// A request to the FolderApplier carries every file of the folder its claim publishes, read from the
 // commit it names: files outside the folder, and files the commit does not hold, are not sent.
 func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 	f, _ := reportFixture(t, "files-of-the-commit")
@@ -35,7 +35,7 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 		"the commit's content, whatever came after it")
 }
 
-// Until the DirectClaim publishes the folder its DirectApplier applies, no files can be read for it,
+// Until the FolderApplyClaim publishes the folder its FolderApplier applies, no files can be read for it,
 // and the request is not sent.
 func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {
 	f, _ := reportFixture(t, "files-folder-unknown")
@@ -45,13 +45,17 @@ func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {
 	require.ErrorIs(t, files.Err, errFolderNotPublished)
 }
 
-// The folder is the one a DirectClaim publishes in status.source.path; a FluxClaim's is not read.
-func TestApplierFolder_IsTheDirectClaimsPublishedPath(t *testing.T) {
-	direct := &configv1alpha3.DirectClaim{}
-	_, known := applierFolder(direct)
+// The folder is the one a FolderApplyClaim publishes in status.source.path; a FluxClaim's is not read.
+func TestApplierFolder_IsTheFolderApplyClaimsPublishedPath(t *testing.T) {
+	folderApply := &configv1alpha3.FolderApplyClaim{}
+	_, known := applierFolder(folderApply)
 	assert.False(t, known)
-	direct.Status.Source = &configv1alpha3.DirectClaimSource{Repository: "r", Branch: "main", Path: "./apps/web/"}
-	folder, known := applierFolder(direct)
+	folderApply.Status.Source = &configv1alpha3.FolderApplyClaimSource{
+		Repository: "r",
+		Branch:     "main",
+		Path:       "./apps/web/",
+	}
+	folder, known := applierFolder(folderApply)
 	assert.True(t, known)
 	assert.Equal(t, "apps/web", folder)
 	_, known = applierFolder(&configv1alpha3.FluxClaim{})

@@ -31,10 +31,10 @@ vars:
   CONTAINER_TOOL: '{{.CONTAINER_TOOL | default "docker"}}'
   TASK_BIN: '{{.TASK_BIN | default "task"}}'
   E2E_LOCAL_IMAGE: '{{.E2E_LOCAL_IMAGE | default "gitops-reverser:e2e-local"}}'
-  # The stub DirectApplier the DirectClaim spec asks: always built here and loaded, never pulled.
-  DIRECT_APPLIER_STUB_IMAGE: 'gitops-reverser-direct-applier-stub:e2e'
-  # The real DirectApplier (cmd/applier) the direct-applier spec runs: built here and loaded.
-  DIRECT_APPLIER_IMAGE: 'gitops-reverser-applier:e2e'
+  # The stub folder-apply the FolderApplyClaim spec asks: always built here and loaded, never pulled.
+  FOLDER_APPLY_STUB_IMAGE: 'folder-apply-stub:e2e'
+  # The real folder-apply (cmd/folder-apply) the folder-apply spec runs: built here and loaded.
+  FOLDER_APPLY_IMAGE: 'folder-apply:e2e'
   PROJECT_IMAGE:
     sh: |
       if [ -n "${PROJECT_IMAGE:-}" ]; then
@@ -1175,95 +1175,95 @@ tasks:
         {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.E2E_LOCAL_IMAGE}}" > "{{.IS}}/controller.id"
         printf '%s' "${E2E_COVERAGE:-}" > "{{.IS}}/controller.cover"
 
-  _direct-applier-stub-image:
-    # The stub DirectApplier (test/e2e/directapplierstub), built on the host and copied into a
-    # distroless image: the e2e cluster runs it for the DirectClaim spec.
+  _folder-apply-stub-image:
+    # The stub folder-apply (test/e2e/folderapplystub), built on the host and copied into a
+    # distroless image: the e2e cluster runs it for the FolderApplyClaim spec.
     method: timestamp
     sources:
-      - test/e2e/directapplierstub/*.go
-      - test/e2e/directapplierstub/Dockerfile
-      - internal/directapply/protocol/*.go
-      - exclude: internal/directapply/protocol/*_test.go
+      - test/e2e/folderapplystub/*.go
+      - test/e2e/folderapplystub/Dockerfile
+      - internal/folderapply/protocol/*.go
+      - exclude: internal/folderapply/protocol/*_test.go
     generates:
-      - '{{.IS}}/direct-applier-stub.id'
+      - '{{.IS}}/folder-apply-stub.id'
     cmds:
       - |
         set -euo pipefail
-        out="{{.IS}}/direct-applier-stub"
+        out="{{.IS}}/folder-apply-stub"
         mkdir -p "${out}"
         CGO_ENABLED=0 GOOS=linux GOARCH="$(go env GOARCH)" \
-          go build -o "${out}/direct-applier-stub" ./test/e2e/directapplierstub
-        cp test/e2e/directapplierstub/Dockerfile "${out}/Dockerfile"
-        {{.CONTAINER_TOOL}} build -t "{{.DIRECT_APPLIER_STUB_IMAGE}}" "${out}"
-        {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.DIRECT_APPLIER_STUB_IMAGE}}" \
-          > "{{.IS}}/direct-applier-stub.id"
+          go build -o "${out}/folder-apply-stub" ./test/e2e/folderapplystub
+        cp test/e2e/folderapplystub/Dockerfile "${out}/Dockerfile"
+        {{.CONTAINER_TOOL}} build -t "{{.FOLDER_APPLY_STUB_IMAGE}}" "${out}"
+        {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.FOLDER_APPLY_STUB_IMAGE}}" \
+          > "{{.IS}}/folder-apply-stub.id"
 
-  _direct-applier-image:
-    # The DirectApplier (cmd/applier), built from its own Dockerfile, as the release publishes it.
+  _folder-apply-image:
+    # folder-apply (cmd/folder-apply), built from its own Dockerfile, as the release publishes it.
     method: timestamp
     sources:
-      - cmd/applier/**/*.go
-      - cmd/applier/Dockerfile
+      - cmd/folder-apply/**/*.go
+      - cmd/folder-apply/Dockerfile
       - api/**/*.go
-      - internal/directapply/**/*.go
+      - internal/folderapply/**/*.go
       - internal/manifestanalyzer/**/*.go
       - internal/git/manifestedit/**/*.go
       - go.mod
       - go.sum
       - exclude: '**/*_test.go'
     generates:
-      - '{{.IS}}/direct-applier.id'
+      - '{{.IS}}/folder-apply.id'
     cmds:
       - |
         set -euo pipefail
         mkdir -p "{{.IS}}"
-        {{.CONTAINER_TOOL}} build -f cmd/applier/Dockerfile -t "{{.DIRECT_APPLIER_IMAGE}}" .
-        {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.DIRECT_APPLIER_IMAGE}}" \
-          > "{{.IS}}/direct-applier.id"
+        {{.CONTAINER_TOOL}} build -f cmd/folder-apply/Dockerfile -t "{{.FOLDER_APPLY_IMAGE}}" .
+        {{.CONTAINER_TOOL}} inspect --format='{{"{{"}}.Id{{"}}"}}' "{{.FOLDER_APPLY_IMAGE}}" \
+          > "{{.IS}}/folder-apply.id"
 
-  _direct-applier-loaded:
+  _folder-apply-loaded:
     # Loaded and pinned like the controller's image, and always loaded: no registry holds it.
     method: timestamp
     deps:
       - _cluster-ready
-      - _direct-applier-image
+      - _folder-apply-image
     sources:
       - '{{.CS}}/ready'
-      - '{{.IS}}/direct-applier.id'
+      - '{{.IS}}/folder-apply.id'
     generates:
-      - '{{.CS}}/direct-applier.loaded'
+      - '{{.CS}}/folder-apply.loaded'
     status:
-      - test -f "{{.CS}}/direct-applier.loaded"
+      - test -f "{{.CS}}/folder-apply.loaded"
     cmds:
       - mkdir -p "{{.CS}}"
       - |
-        CTX="{{.CTX}}" CLUSTER_NAME="{{.CLUSTER_NAME}}" PROJECT_IMAGE="{{.DIRECT_APPLIER_IMAGE}}" \
+        CTX="{{.CTX}}" CLUSTER_NAME="{{.CLUSTER_NAME}}" PROJECT_IMAGE="{{.FOLDER_APPLY_IMAGE}}" \
           PROJECT_IMAGE_PROVIDED="" IMAGE_DELIVERY_MODE=load \
-          CONTROLLER_ID_TASK="_direct-applier-image" TASK_BIN="{{.TASK_BIN}}" \
-          CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/direct-applier.loaded" \
+          CONTROLLER_ID_TASK="_folder-apply-image" TASK_BIN="{{.TASK_BIN}}" \
+          CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/folder-apply.loaded" \
           bash hack/e2e/load-image.sh
 
-  _direct-applier-stub-loaded:
+  _folder-apply-stub-loaded:
     # Loaded and pinned like the controller's image (hack/e2e/load-image.sh), and always loaded:
     # no registry holds it.
     method: timestamp
     deps:
       - _cluster-ready
-      - _direct-applier-stub-image
+      - _folder-apply-stub-image
     sources:
       - '{{.CS}}/ready'
-      - '{{.IS}}/direct-applier-stub.id'
+      - '{{.IS}}/folder-apply-stub.id'
     generates:
-      - '{{.CS}}/direct-applier-stub.loaded'
+      - '{{.CS}}/folder-apply-stub.loaded'
     status:
-      - test -f "{{.CS}}/direct-applier-stub.loaded"
+      - test -f "{{.CS}}/folder-apply-stub.loaded"
     cmds:
       - mkdir -p "{{.CS}}"
       - |
-        CTX="{{.CTX}}" CLUSTER_NAME="{{.CLUSTER_NAME}}" PROJECT_IMAGE="{{.DIRECT_APPLIER_STUB_IMAGE}}" \
+        CTX="{{.CTX}}" CLUSTER_NAME="{{.CLUSTER_NAME}}" PROJECT_IMAGE="{{.FOLDER_APPLY_STUB_IMAGE}}" \
           PROJECT_IMAGE_PROVIDED="" IMAGE_DELIVERY_MODE=load \
-          CONTROLLER_ID_TASK="_direct-applier-stub-image" TASK_BIN="{{.TASK_BIN}}" \
-          CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/direct-applier-stub.loaded" \
+          CONTROLLER_ID_TASK="_folder-apply-stub-image" TASK_BIN="{{.TASK_BIN}}" \
+          CONTAINER_TOOL="{{.CONTAINER_TOOL}}" K3D="{{.K3D}}" STAMP_FILE="{{.CS}}/folder-apply-stub.loaded" \
           bash hack/e2e/load-image.sh
 
   _project-image-ready-local:
@@ -1430,7 +1430,7 @@ tasks:
           crd/gitbranches.configbutler.ai crd/gitreceivers.configbutler.ai \
           crd/gittargets.configbutler.ai crd/watchrules.configbutler.ai \
           crd/fluxclaims.configbutler.ai crd/argocdclaims.configbutler.ai \
-          crd/directclaims.configbutler.ai
+          crd/folderapplyclaims.configbutler.ai
       - touch "{{.CS}}/crds.installed"
 
   _install-config-dir:
@@ -1596,8 +1596,8 @@ tasks:
       - _webhook-tls-ready
       - _sops-secret-applied
       - _aggregated-api-ready
-      - _direct-applier-stub-loaded
-      - _direct-applier-loaded
+      - _folder-apply-stub-loaded
+      - _folder-apply-loaded
     sources:
       - '{{.CS}}/{{.NAMESPACE}}/{{.INSTALL_MODE}}/install.yaml'
       - '{{.CS}}/image.loaded'
@@ -1605,8 +1605,8 @@ tasks:
       - '{{.CS}}/{{.NAMESPACE}}/webhook-tls.ready'
       - '{{.CS}}/{{.NAMESPACE}}/sops-secret.applied'
       - '{{.CS}}/aggregated-api.ready'
-      - '{{.CS}}/direct-applier-stub.loaded'
-      - '{{.CS}}/direct-applier.loaded'
+      - '{{.CS}}/folder-apply-stub.loaded'
+      - '{{.CS}}/folder-apply.loaded'
     generates:
       - '{{.CS}}/{{.NAMESPACE}}/prepare-e2e.ready'
     status:

@@ -129,7 +129,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 | `placement.useKustomize` | off | Keep the folder a kustomize folder. See [keeping the folder a kustomize folder](#keeping-the-folder-a-kustomize-folder-specplacementusekustomize) |
 | `serializeNamespace` | inferred per document | Whether a committed document carries its own `metadata.namespace`. An explicit `false` admits exactly one source namespace. See [whether documents carry their namespace](#whether-documents-carry-their-namespace-specserializenamespace) |
 | `prune.mode` | `OnEvent` | Which deletions reach Git. See [deletion policy](#deletion-policy-specprunemode) |
-| `applierClaimRef` | the applier applies on its own schedule | The `FluxClaim`, `ArgoCDClaim` or `DirectClaim`, in this namespace, holding the applier of this folder, which GitOps Reverser then asks to apply. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
+| `applierClaimRef` | the applier applies on its own schedule | The `FluxClaim`, `ArgoCDClaim` or `FolderApplyClaim`, in this namespace, holding the applier of this folder, which GitOps Reverser then asks to apply. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
 | `onRefusal` | `Ignore` | What happens to an edit with no legal destination. See [reverting a refused edit](#reverting-a-refused-edit-speconrefusal) |
 | `encryption` | off | SOPS + age encryption for sensitive resources |
 | `suspend` | `false` | Stop writing without deleting the target. See [stopping a target from writing](#stopping-a-target-from-writing-specsuspend) |
@@ -177,20 +177,20 @@ The references are immutable: to hold another `Application`, delete the applier 
 | `applicationRef` | **required** | The `Application`, with automated sync off, that syncs the folders of the `GitTarget`s naming this applier claim. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `Application`'s last sync stays behind the branch after a push of GitOps Reverser's own before a sync of the tip is asked for. A sync also runs the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip. Otherwise `10s` to `24h` |
 
-### `DirectClaim` (namespaced): GitOps Reverser's own `DirectApplier`, asked over HTTP
+### `FolderApplyClaim` (namespaced): asks folder-apply, GitOps Reverser's own applier, over HTTP
 
-The `DirectApplier` applies only when asked, and answers what it applies. See [GitOps Reverser's own applier](#gitops-reversers-own-applier-directclaim).
+The `FolderApplier` applies only when asked, and answers what it applies. See [folder-apply](#folder-apply-folderapplyclaim).
 
 | Field | Default | What it does |
 |---|---|---|
-| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `DirectApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
-| `url` | **required** | The `DirectApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Use `https` outside the cluster |
-| `auth` | **required** | Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the audience `gitops-reverser-applier`, checked by the `DirectApplier` with the API server, and `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
-| `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `DirectApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
+| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
+| `url` | **required** | The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Use `https` outside the cluster |
+| `auth` | **required** | Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the audience `folder-apply`, checked by the `FolderApplier` with the API server, and `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
+| `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
 
-### `DirectApplier` (namespaced): what GitOps Reverser's own applier applies, reconciled by the applier
+### `FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply
 
-Served by the applier process at `/appliers/<namespace>/<name>`, the URL a `DirectClaim` names.
+Served by folder-apply at `/appliers/<namespace>/<name>`, the URL a `FolderApplyClaim` names.
 
 | Field | Default | What it does |
 |---|---|---|
@@ -2006,7 +2006,7 @@ Git-host configuration. Seconds-fresh is the job of the
 
 ### Who applies this folder (`spec.applierClaimRef`)
 
-Set this only when Flux, Argo CD or the `DirectApplier` applies the folder this `GitTarget` writes. A folder nothing
+Set this only when Flux, Argo CD or the `FolderApplier` applies the folder this `GitTarget` writes. A folder nothing
 applies, and every folder Flux or Argo CD applies that GitOps Reverser does not write, needs no
 applier claim: leave the field out, and GitOps Reverser never touches Flux or Argo CD.
 
@@ -2016,8 +2016,8 @@ Reverser asks; a GitReceiver picks up pushes made in Git](images/config-bi-direc
 
 When the folder is shared, an **applier claim** holds the object that applies it (its applier), and
 GitOps Reverser decides when it applies: a `FluxClaim` holds a Flux `Kustomization`, an
-`ArgoCDClaim` an Argo CD `Application`, and a `DirectClaim` asks GitOps Reverser's own
-`DirectApplier` over HTTP ([below](#gitops-reversers-own-applier-directclaim)). Naming one makes the folder
+`ArgoCDClaim` an Argo CD `Application`, and a `FolderApplyClaim` asks a `FolderApplier` of
+folder-apply, GitOps Reverser's own applier, over HTTP ([below](#folder-apply-folderapplyclaim)). Naming one makes the folder
 [coordinated](definitions.md#applying-back). The `GitTarget` names the applier claim, in its own
 namespace.
 [Bi-directional GitOps](bi-directional.md) is the model, and the complete setups, with the
@@ -2104,15 +2104,16 @@ spec:
     name: prod-eu-1-apps
 ```
 
-#### GitOps Reverser's own applier (`DirectClaim`)
+#### folder-apply (`FolderApplyClaim`)
 
-A `DirectClaim` asks GitOps Reverser's own applier, the `DirectApplier`, to apply over HTTP, with
-the protocol of the [direct applier plan](future/direct-applier-protocol.md). The `DirectApplier`
-applies only when asked, so the claim holds nothing: it has no finalizer and no `InControl`
-condition, and deleting it leaves the `DirectApplier` as it is.
+folder-apply is GitOps Reverser's own applier: a service in the cluster that serves one `FolderApplier`
+per folder. It never fetches from Git: GitOps Reverser sends it the files. A `FolderApplyClaim` asks one
+`FolderApplier` to apply, over HTTP, with [its protocol](future/folder-apply-protocol.md). The
+`FolderApplier` applies only when asked, so the claim holds nothing: it has no finalizer and no
+`InControl` condition, and deleting it leaves the `FolderApplier` as it is.
 
 - **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
-  `DirectApplier` applies, the `path` of its folder, and its last `operation`. The claim is
+  `FolderApplier` applies, the `path` of its folder, and its last `operation`. The claim is
   `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
   `UnsupportedSource` or `SigningKeyNotFound` otherwise, and each `GitTarget` naming it must write
   that repository and branch, inside that folder.
@@ -2124,23 +2125,23 @@ condition, and deleting it leaves the `DirectApplier` as it is.
   key of the `Secret` `spec.auth.hmac.secretRef` names, as a Flux `generic-hmac` `Receiver` checks
   it. A describe is signed over its empty body.
 
-The `DirectApplier` answers an apply with a report of every write it makes, and the branch worker
+The `FolderApplier` answers an apply with a report of every write it makes, and the branch worker
 tells its writes from edits by that report, not by audit. Its `KubeProvider` needs no audit route:
 without one, an edit is still mirrored, without its author. A version the report cannot decide yet
 is held, never mirrored by default, and an operator that restarts during an apply follows the
-`DirectApplier`'s record of it before it judges any event of its folder.
+`FolderApplier`'s record of it before it judges any event of its folder.
 
 ```yaml
 apiVersion: configbutler.ai/v1alpha3
-kind: DirectClaim
+kind: FolderApplyClaim
 metadata:
   name: checkout
   namespace: team-a
 spec:
-  kubeProviderRef:             # the cluster the DirectApplier applies to
+  kubeProviderRef:             # the cluster the FolderApplier applies to
     name: local
     namespace: gitops-reverser
-  url: https://gitops-reverser-applier.gitops-reverser.svc/appliers/team-a/checkout
+  url: https://gitops-reverser-folder-apply.gitops-reverser.svc/appliers/team-a/checkout
   auth:
     hmac:
       secretRef:

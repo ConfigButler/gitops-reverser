@@ -50,7 +50,7 @@ const (
 const (
 	applierKindKustomization = "kustomization"
 	applierKindApplication   = "application"
-	applierKindDirect        = "directapplier"
+	applierKindDirect        = "folderapplier"
 
 	outcomeSent    = "sent"
 	outcomeFailed  = "failed"
@@ -132,13 +132,13 @@ type Dispatcher struct {
 	// APIReader reads a FluxClaim uncached just before its Kustomization is resumed, so a suspend
 	// its reconciler is making is seen (Ask.InControl). NewDispatcher sets it to the reader it was given.
 	APIReader client.Reader
-	// ApplierDiscovery resolves the discovery client of an applier's cluster: a DirectApplier's
+	// ApplierDiscovery resolves the discovery client of an applier's cluster: a FolderApplier's
 	// report can name an object of a kind no event showed the resource of. Nil leaves such an object
 	// held until an event names it.
 	ApplierDiscovery func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error)
-	// DirectAccess is how a DirectApplier is reached: the client that trusts its certificate, and the
+	// FolderApplyAccess is how a FolderApplier is reached: the client that trusts its certificate, and the
 	// token presented to it.
-	DirectAccess DirectAccess
+	FolderApplyAccess FolderApplyAccess
 
 	runMu    sync.RWMutex
 	run      context.Context
@@ -262,11 +262,11 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 	for {
 		applier, err := d.clientOf(ctx, req.Applier)
 		if err == nil {
-			if direct, ok := applier.(*Direct); ok && req.Reports != nil {
+			if folderApply, ok := applier.(*FolderApply); ok && req.Reports != nil {
 				// The worker resumed its judge's attempt for the run: its report side is followed
-				// from the DirectApplier's record.
-				d.readsApplied(ctx, direct, req.Applier.Cluster)
-				direct.Resume(applierName(req.Applier), Ask{
+				// from the FolderApplier's record.
+				d.readsApplied(ctx, folderApply, req.Applier.Cluster)
+				folderApply.Resume(applierName(req.Applier), Ask{
 					Commit: req.Recovered.Commit, Reason: req.Recovered.Reason, Token: req.Recovered.Token,
 					Reports: req.Reports, Follow: ctx, Abandoned: req.Abandoned, Files: req.Files,
 				})
@@ -285,17 +285,17 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 	}
 }
 
-// readsApplied gives a DirectApplier's client what reads the cluster it applies to, for the objects
+// readsApplied gives a FolderApplier's client what reads the cluster it applies to, for the objects
 // its report leaves undecided: without it they stay held.
-func (d *Dispatcher) readsApplied(ctx context.Context, direct *Direct, cluster string) {
+func (d *Dispatcher) readsApplied(ctx context.Context, folderApply *FolderApply, cluster string) {
 	if c, err := d.applierClients(ctx, cluster); err == nil {
-		direct.Cluster = c
+		folderApply.Cluster = c
 	}
 	if d.ApplierDiscovery == nil {
 		return
 	}
 	if disco, err := d.ApplierDiscovery(ctx, cluster); err == nil {
-		direct.Mapper = restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))
+		folderApply.Mapper = restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))
 	}
 }
 
@@ -306,7 +306,7 @@ func recoveredStarted(req git.ApplyRequest) Started {
 	switch req.Applier.Kind {
 	case v1alpha3.ApplierKindApplication:
 		outcome = OutcomeSyncRequested
-	case v1alpha3.ApplierKindDirect:
+	case v1alpha3.ApplierKindFolderApplier:
 		outcome = OutcomeAsked
 	}
 	return Started{
@@ -409,8 +409,8 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		err = fmt.Errorf("the applier's cluster %q: %w", req.Applier.Cluster, err)
 		return d.failure(ctx, req, eligible, report(git.ApplyRequestFailed, err), log), nil
 	}
-	if direct, ok := applier.(*Direct); ok && req.Reports != nil {
-		d.readsApplied(ctx, direct, req.Applier.Cluster)
+	if folderApply, ok := applier.(*FolderApply); ok && req.Reports != nil {
+		d.readsApplied(ctx, folderApply, req.Applier.Cluster)
 	}
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,
@@ -451,13 +451,13 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 	}
 }
 
-// clientOf is the Client for an applier: a DirectApplier's, which reads its DirectClaim from
+// clientOf is the Client for an applier: a FolderApplier's, which reads its FolderApplyClaim from
 // the control cluster, or one over the client of the cluster the applier lives in.
 func (d *Dispatcher) clientOf(ctx context.Context, ref git.ApplierRef) (Client, error) {
-	if ref.Kind == v1alpha3.ApplierKindDirect {
-		direct := NewDirectWith(d.reader, d.DirectAccess)
-		direct.Now = d.Now
-		return direct, nil
+	if ref.Kind == v1alpha3.ApplierKindFolderApplier {
+		folderApply := NewFolderApplyWith(d.reader, d.FolderApplyAccess)
+		folderApply.Now = d.Now
+		return folderApply, nil
 	}
 	applierClient, err := d.applierClients(ctx, ref.Cluster)
 	if err != nil {
@@ -541,13 +541,12 @@ func (d *Dispatcher) letGo(ctx context.Context, req git.ApplyRequest, op *operat
 	op.log.V(1).Info("stopped following the requested apply", "abandoned", abandoned)
 }
 
-// suspendAbandoned sees an abandoned Flux operation through to its suspend before the attempt lets it
-// go: the worker forgot its applier (no GitTarget names it any more), but the Kustomization may
-// still be resumed, and nothing else follows the operation. It is treated as overdue, so it is
-// suspended at once, and read until that suspend's token is handled, within AttemptTimeout and
-// whether or not the dispatcher stops meanwhile. It reports nothing: nobody waits for the report.
-// An applier claim being deleted completes it without a suspend, since the applier claim hands its Kustomization
-// back itself.
+// suspendAbandoned sees an abandoned Flux operation through to its suspend before the attempt lets it go: the
+// worker forgot its applier (no GitTarget names it any more), but the Kustomization may still be resumed, and
+// nothing else follows the operation. It is treated as overdue, so it is suspended at once, and read until that
+// suspend's token is handled, within AttemptTimeout and whether or not the dispatcher stops meanwhile. It
+// reports nothing: nobody waits for the report. An applier claim being deleted completes it without a suspend,
+// since the applier claim hands its Kustomization back itself.
 func (d *Dispatcher) suspendAbandoned(ctx context.Context, req git.ApplyRequest, op *operation) {
 	if op.started.Outcome != OutcomeResumed {
 		return
@@ -955,7 +954,7 @@ func applierKindOf(req git.ApplyRequest) string {
 	switch req.Applier.Kind {
 	case v1alpha3.ApplierKindApplication:
 		return applierKindApplication
-	case v1alpha3.ApplierKindDirect:
+	case v1alpha3.ApplierKindFolderApplier:
 		return applierKindDirect
 	}
 	return applierKindKustomization

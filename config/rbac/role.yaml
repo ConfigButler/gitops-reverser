@@ -71,8 +71,8 @@ rules:
   - clusterwatchrules/status
   - commitrequests/status
   - commitwindows/status
-  - directclaims/status
   - fluxclaims/status
+  - folderapplyclaims/status
   - gitbranches/status
   - gitproviders/status
   - gitreceivers/status
@@ -123,7 +123,7 @@ rules:
 - apiGroups:
   - configbutler.ai
   resources:
-  - directclaims
+  - folderapplyclaims
   - gitreceivers
   - kubeproviders
   verbs:

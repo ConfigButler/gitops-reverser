@@ -140,15 +140,15 @@ applierAccess:
   # Cluster-wide, like the Flux grant.
   argocd: false
 
-# GitOps Reverser's own applier, the DirectApplier, in a Deployment and ServiceAccount of its own: it
-# applies a DirectApplier's folder when GitOps Reverser asks through a DirectClaim, and reports each
+# folder-apply, GitOps Reverser's own applier, in a Deployment and ServiceAccount of its own: it
+# applies a FolderApplier's folder when GitOps Reverser asks through a FolderApplyClaim, and reports each
 # write it makes. It holds the cluster write access; GitOps Reverser holds the Git credentials. Off
-# unless asked for. A DirectClaim reaches it at
-# https://<release>-applier.<namespace>.svc:<port>/appliers/<namespace>/<name>.
-directApplier:
+# unless asked for. A FolderApplyClaim reaches it at
+# https://<release>-folder-apply.<namespace>.svc:<port>/appliers/<namespace>/<name>.
+folderApply:
   enabled: false
   image:
-    repository: ghcr.io/configbutler/gitops-reverser-applier
+    repository: ghcr.io/configbutler/folder-apply
     pullPolicy: IfNotPresent
     tag: 0.63.0 # x-release-please-version
   port: 9443
@@ -157,7 +157,7 @@ directApplier:
   # network in the clear: keep it on outside a test cluster.
   tls:
     enabled: true
-  # How long a stop waits for a running apply to end, in seconds: a DirectApplier's spec.timeout and a
+  # How long a stop waits for a running apply to end, in seconds: a FolderApplier's spec.timeout and a
   # margin. The pod's termination grace period is this plus 30 seconds.
   shutdownTimeoutSeconds: 330
   resources:
@@ -166,14 +166,14 @@ directApplier:
     requests:
       cpu: 50m
       memory: 128Mi
-  # Let GitOps Reverser's ServiceAccount ask every DirectApplier in the cluster: the verbs "describe",
-  # "apply" and "plan" on directappliers. Set false to grant them per namespace with a Role of your
+  # Let GitOps Reverser's ServiceAccount ask every FolderApplier in the cluster: the verbs "describe",
+  # "apply" and "plan" on folderappliers. Set false to grant them per namespace with a Role of your
   # own instead.
   allowOperator: true
   # What the applier may write: a ClusterRole bound to its ServiceAccount. Off by default: an install
   # that turns the applier on decides what it may apply. The default rules write every group and
   # resource, as Flux's kustomize-controller can, without escalate, bind or impersonate; narrow them
-  # to what your folders hold. A DirectApplier with spec.serviceAccountName applies as that
+  # to what your folders hold. A FolderApplier with spec.serviceAccountName applies as that
   # ServiceAccount instead, which needs "impersonate" on it, granted here or by a Role.
   clusterRole:
     create: false

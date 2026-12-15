@@ -18,7 +18,7 @@ import (
 )
 
 // The API server holds the applier claim kinds to their contract: each names one applier and its
-// cluster, neither can be pointed elsewhere once created (nor, for a DirectClaim, asked or trusted
+// cluster, neither can be pointed elsewhere once created (nor, for a FolderApplyClaim, asked or trusted
 // differently), and
 // a GitTarget names an applier claim by a kind this release serves.
 var _ = Describe("Applier claim schema", func() {
@@ -49,13 +49,13 @@ var _ = Describe("Applier claim schema", func() {
 		}
 	}
 
-	direct := func(name string) *configbutleraiv1alpha3.DirectClaim {
-		return &configbutleraiv1alpha3.DirectClaim{
+	applyClaim := func(name string) *configbutleraiv1alpha3.FolderApplyClaim {
+		return &configbutleraiv1alpha3.FolderApplyClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-			Spec: configbutleraiv1alpha3.DirectClaimSpec{
+			Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
 				KubeProviderRef: meta.NamespacedObjectReference{Name: "hub"},
 				URL:             "http://applier.example:8080",
-				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: &configbutleraiv1alpha3.DirectClaimHMAC{
+				Auth: configbutleraiv1alpha3.FolderApplyClaimAuth{HMAC: &configbutleraiv1alpha3.FolderApplyClaimHMAC{
 					SecretRef: meta.LocalObjectReference{Name: "applier-hmac"},
 				}},
 			},
@@ -131,44 +131,44 @@ var _ = Describe("Applier claim schema", func() {
 
 		// An apply in flight is followed at the url it was asked at: another url has no record of
 		// it.
-		directClaim := direct("direct-immutable")
-		Expect(create(directClaim)).To(Succeed())
-		Expect(update(directClaim, func() { directClaim.Spec.URL = "http://other.example:8080" })).
+		claim := applyClaim("folder-apply-immutable")
+		Expect(create(claim)).To(Succeed())
+		Expect(update(claim, func() { claim.Spec.URL = "http://other.example:8080" })).
 			To(MatchError(ContainSubstring("spec.url is immutable")))
-		Expect(update(directClaim, func() { directClaim.Spec.Auth.HMAC.SecretRef.Name = "other" })).
+		Expect(update(claim, func() { claim.Spec.Auth.HMAC.SecretRef.Name = "other" })).
 			To(MatchError(ContainSubstring("spec.auth is immutable")))
-		Expect(update(directClaim, func() { directClaim.Spec.KubeProviderRef.Name = "other" })).
+		Expect(update(claim, func() { claim.Spec.KubeProviderRef.Name = "other" })).
 			To(MatchError(ContainSubstring("spec.kubeProviderRef is immutable")))
-		Expect(update(directClaim, func() {
-			directClaim.Spec.CatchUpAfter = &metav1.Duration{Duration: time.Minute}
+		Expect(update(claim, func() {
+			claim.Spec.CatchUpAfter = &metav1.Duration{Duration: time.Minute}
 		})).To(Succeed())
 	})
 
-	It("takes exactly one way to authenticate to a DirectApplier", func() {
-		token := direct("direct-token")
-		token.Spec.Auth = configbutleraiv1alpha3.DirectClaimAuth{
-			ServiceAccountToken: &configbutleraiv1alpha3.DirectClaimServiceAccountToken{},
+	It("takes exactly one way to authenticate to a FolderApplier", func() {
+		token := applyClaim("folder-apply-token")
+		token.Spec.Auth = configbutleraiv1alpha3.FolderApplyClaimAuth{
+			ServiceAccountToken: &configbutleraiv1alpha3.FolderApplyClaimServiceAccountToken{},
 		}
 		Expect(create(token)).To(Succeed())
 
-		neither := direct("direct-no-auth")
-		neither.Spec.Auth = configbutleraiv1alpha3.DirectClaimAuth{}
+		neither := applyClaim("folder-apply-no-auth")
+		neither.Spec.Auth = configbutleraiv1alpha3.FolderApplyClaimAuth{}
 		Expect(create(neither)).To(MatchError(ContainSubstring("exactly one of hmac and serviceAccountToken")))
 
-		both := direct("direct-both-auth")
-		both.Spec.Auth.ServiceAccountToken = &configbutleraiv1alpha3.DirectClaimServiceAccountToken{}
+		both := applyClaim("folder-apply-both-auth")
+		both.Spec.Auth.ServiceAccountToken = &configbutleraiv1alpha3.FolderApplyClaimServiceAccountToken{}
 		Expect(create(both)).To(MatchError(ContainSubstring("exactly one of hmac and serviceAccountToken")))
 	})
 
-	It("keeps a DirectApplier on the folder it applied, and bounds its timeout", func() {
+	It("keeps a FolderApplier on the folder it applied, and bounds its timeout", func() {
 		update := func(obj client.Object, mutate func()) error {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 			mutate()
 			return k8sClient.Update(ctx, obj)
 		}
-		applier := &configbutleraiv1alpha3.DirectApplier{
-			ObjectMeta: metav1.ObjectMeta{Name: "direct-applier-immutable", Namespace: "default"},
-			Spec: configbutleraiv1alpha3.DirectApplierSpec{
+		applier := &configbutleraiv1alpha3.FolderApplier{
+			ObjectMeta: metav1.ObjectMeta{Name: "folder-apply-immutable", Namespace: "default"},
+			Spec: configbutleraiv1alpha3.FolderApplierSpec{
 				Repository: "https://git.example/team.git", Branch: "main", Path: "apps",
 			},
 		}
@@ -208,7 +208,7 @@ var _ = Describe("Applier claim schema", func() {
 			Kind: configbutleraiv1alpha3.ApplierClaimKindArgoCD, Name: "apps",
 		}))).To(Succeed())
 		Expect(create(target("names-webhook", &configbutleraiv1alpha3.ApplierClaimReference{
-			Kind: configbutleraiv1alpha3.ApplierClaimKindDirect, Name: "apps",
+			Kind: configbutleraiv1alpha3.ApplierClaimKindFolderApply, Name: "apps",
 		}))).To(Succeed())
 		Expect(create(target("names-unknown", &configbutleraiv1alpha3.ApplierClaimReference{
 			Kind: "CustomClaim", Name: "apps",

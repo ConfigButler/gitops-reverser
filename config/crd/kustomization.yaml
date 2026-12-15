@@ -12,5 +12,5 @@ resources:
   - bases/configbutler.ai_commitrequests.yaml
   - bases/configbutler.ai_commitwindows.yaml
   - bases/configbutler.ai_watchrules.yaml
-  - bases/configbutler.ai_directclaims.yaml
-  - bases/configbutler.ai_directappliers.yaml
+  - bases/configbutler.ai_folderapplyclaims.yaml
+  - bases/configbutler.ai_folderappliers.yaml

@@ -10,40 +10,40 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// directUser is who the DirectApplier of the tests writes as.
-const directUser = "system:serviceaccount:deploy:applier"
+// applierUser is who the FolderApplier of the tests writes as.
+const applierUser = "system:serviceaccount:deploy:applier"
 
-// withDirectClaim names a DirectClaim on team-a, whose DirectApplier reports its writes, as
+// withFolderApplyClaim names a FolderApplyClaim on team-a, whose FolderApplier reports its writes, as
 // withClaim names a FluxClaim.
-func (f *echoFixture) withDirectClaim() *recordingRequester {
+func (f *echoFixture) withFolderApplyClaim() *recordingRequester {
 	f.t.Helper()
 	var target configv1alpha3.GitTarget
 	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &target))
 	target.Spec.ApplierClaimRef = &configv1alpha3.ApplierClaimReference{
-		Kind: configv1alpha3.ApplierClaimKindDirect, Name: echoTarget,
+		Kind: configv1alpha3.ApplierClaimKindFolderApply, Name: echoTarget,
 	}
 	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &target))
 	createTestClaim(f.t, f.worker.Client, &target)
 	return f.restartLoop()
 }
 
-// reportFixture is team-a's folder holding the ConfigMaps x and y, applied by a DirectApplier its
-// DirectClaim names.
+// reportFixture is team-a's folder holding the ConfigMaps x and y, applied by a FolderApplier its
+// FolderApplyClaim names.
 func reportFixture(t *testing.T, slug string) (*echoFixture, *recordingRequester) {
 	t.Helper()
 	f := newEchoFixture(t, slug, configv1alpha3.PruneOnEvent, map[string]string{"x": "x1", "y": "y1"})
-	return f, f.withDirectClaim()
+	return f, f.withFolderApplyClaim()
 }
 
-// startReportedApply asks team-a's DirectApplier for an apply, and begins following its report as
+// startReportedApply asks team-a's FolderApplier for an apply, and begins following its report as
 // the requester does, holding every object the watch delivers while it runs.
 func startReportedApply(t *testing.T, f *echoFixture, requester *recordingRequester) ApplyRequest {
 	t.Helper()
 	req := startApply(t, f, requester)
-	require.NotNil(t, req.Reports, "a DirectApplier's request carries where its report goes")
+	require.NotNil(t, req.Reports, "a FolderApplier's request carries where its report goes")
 	sent := protocol.Request{Protocol: protocol.Version, ID: req.Token, Commit: req.Commit,
 		ExpectKey: make([]byte, protocol.KeyBytes)}
 	req.Reports.Dispatcher.Begin(sent, nil)
@@ -69,7 +69,7 @@ func writeOf(name, uid, version string) protocol.Event {
 
 var reportEnd = protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseSucceeded}
 
-// The DirectApplier reports the version its write made: that version is its own, and is not
+// The FolderApplier reports the version its write made: that version is its own, and is not
 // mirrored, whoever audit names. An edit after the apply is mirrored.
 func TestApplierReport_AReportedWriteIsTheAppliersAndAnEditIsMirrored(t *testing.T) {
 	f, requester := reportFixture(t, "report-write-and-edit")
@@ -77,7 +77,7 @@ func TestApplierReport_AReportedWriteIsTheAppliersAndAnEditIsMirrored(t *testing
 	judge := req.Reports.Dispatcher.Judge
 
 	judge.Report(writeOf("x", "uid-x", "11"))
-	f.writeWindow(reported("x", "x2", directUser, "uid-x", "11"))
+	f.writeWindow(reported("x", "x2", applierUser, "uid-x", "11"))
 	judge.Report(reportEnd)
 	endApply(f, req)
 	f.publishAny()
@@ -120,7 +120,7 @@ func TestApplierReport_AnEditDuringTheApplyIsMirroredOnceItEnds(t *testing.T) {
 	assert.Equal(t, echoDocument("y", "y2"), f.onMain(echoFile("y")), "mirrored once the apply ended")
 }
 
-// A DirectClaim no GitTarget names any more drops its judge: the events it held are judged as any
+// A FolderApplyClaim no GitTarget names any more drops its judge: the events it held are judged as any
 // other live event, and an edit among them reaches the commit window. (The apply it abandoned still
 // holds the pushes, until the hold's limit.)
 func TestApplierReport_EventsHeldForAnApplierNoLongerNamedAreMirrored(t *testing.T) {
@@ -133,15 +133,15 @@ func TestApplierReport_EventsHeldForAnApplierNoLongerNamedAreMirrored(t *testing
 	assert.True(t, f.loop.windows.anyOpen(), "mirrored once nothing will judge it")
 }
 
-// The operator restarted while an apply it asked of its DirectApplier ran. The new worker follows
-// the operation its DirectClaim records, and its judge holds every object of the folder before any
+// The operator restarted while an apply it asked of its FolderApplier ran. The new worker follows
+// the operation its FolderApplyClaim records, and its judge holds every object of the folder before any
 // live event: a write the run made is held until the run's record says it is the applier's, never
 // mirrored as an edit meanwhile.
 func TestApplierReport_ARunAskedBeforeARestartHoldsItsWritesUntilItsRecord(t *testing.T) {
 	f, _ := reportFixture(t, "report-restart")
 	var target configv1alpha3.GitTarget
 	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &target))
-	var claim configv1alpha3.DirectClaim
+	var claim configv1alpha3.FolderApplyClaim
 	require.NoError(t, f.worker.Client.Get(f.worker.ctx,
 		client.ObjectKey{Namespace: target.Namespace, Name: target.Spec.ApplierClaimRef.Name}, &claim))
 	claim.Status.Operation = &configv1alpha3.ApplyOperation{

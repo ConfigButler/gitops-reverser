@@ -184,19 +184,19 @@ func TestApplierClaim_SharedSource(t *testing.T) {
 func TestNewApplierClaim_KnowsEveryKind(t *testing.T) {
 	assert.IsType(t, &FluxClaim{}, NewApplierClaim(ApplierClaimKindFlux))
 	assert.IsType(t, &ArgoCDClaim{}, NewApplierClaim(ApplierClaimKindArgoCD))
-	assert.IsType(t, &DirectClaim{}, NewApplierClaim(ApplierClaimKindDirect))
+	assert.IsType(t, &FolderApplyClaim{}, NewApplierClaim(ApplierClaimKindFolderApply))
 	assert.Nil(t, NewApplierClaim("CustomClaim"))
 }
 
-// A DirectClaim stands for its DirectApplier: it is its own applier, reads its binding from what
-// the DirectApplier answered, shares no source and suspends nothing.
-func TestDirectClaim_IsItsOwnApplierAndHoldsNothing(t *testing.T) {
-	w := &DirectClaim{}
+// A FolderApplyClaim stands for its FolderApplier: it is its own applier, reads its binding from what
+// the FolderApplier answered, shares no source and suspends nothing.
+func TestFolderApplyClaim_IsItsOwnApplierAndHoldsNothing(t *testing.T) {
+	w := &FolderApplyClaim{}
 	w.Namespace, w.Name = "team-a", "web"
 	assert.Equal(t, "team-a/web", w.Applier().String())
 	_, _, known := w.SourceBinding()
 	assert.False(t, known, "nothing answered yet")
-	w.Status.Source = &DirectClaimSource{Repository: "https://git.example.com/a.git", Branch: "main"}
+	w.Status.Source = &FolderApplyClaimSource{Repository: "https://git.example.com/a.git", Branch: "main"}
 	url, branch, known := w.SourceBinding()
 	assert.True(t, known)
 	assert.Equal(t, "https://git.example.com/a.git", url)

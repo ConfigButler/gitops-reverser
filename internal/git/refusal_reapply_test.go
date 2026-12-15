@@ -528,10 +528,10 @@ func testClaimsFor(objects []client.Object) []client.Object {
 
 // testClaim is the applier claim testClaimsFor creates for ref, in namespace.
 func testClaim(namespace string, ref *configv1alpha3.ApplierClaimReference) client.Object {
-	if ref.Kind == configv1alpha3.ApplierClaimKindDirect {
-		return &configv1alpha3.DirectClaim{
+	if ref.Kind == configv1alpha3.ApplierClaimKindFolderApply {
+		return &configv1alpha3.FolderApplyClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: namespace},
-			Spec: configv1alpha3.DirectClaimSpec{
+			Spec: configv1alpha3.FolderApplyClaimSpec{
 				KubeProviderRef: meta.NamespacedObjectReference{Name: testKubeProvider},
 				URL:             "http://applier.example:8080",
 			},

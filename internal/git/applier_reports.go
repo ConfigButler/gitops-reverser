@@ -13,13 +13,13 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/directapply/judge"
-	"github.com/ConfigButler/gitops-reverser/internal/directapply/protocol"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/judge"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// An applier that reports its writes (docs/future/direct-applier-plan.md, "Telling the applier's
-// writes from edits"): a DirectClaim's DirectApplier streams, for each apply, the (uid,
+// An applier that reports its writes (docs/future/folder-apply-plan.md, "Telling the applier's
+// writes from edits"): a FolderApplyClaim's FolderApplier streams, for each apply, the (uid,
 // resourceVersion) of every write it makes. Its writes are then told from edits by that report, not
 // by audit. A live event of an object it applies goes to the applier's judge instead of
 // judgeAuthor's audit check, and waits there while the judge cannot decide it yet: during an apply,
@@ -208,7 +208,7 @@ func (r *reportJudge) drain() []Event {
 // ReportsWrites reports whether an applier of kind tells its writes in a report. Its writes are told
 // from edits by that report, not by audit, so it needs no audit route and no username to write as.
 func ReportsWrites(kind string) bool {
-	return kind == v1alpha3.ApplierKindDirect
+	return kind == v1alpha3.ApplierKindFolderApplier
 }
 
 // reportJudgeFor is the judge of the applier that reports its writes and applies the GitTarget a live

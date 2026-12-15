@@ -131,8 +131,8 @@ type ApplierClaimReconciler struct {
 	// ApplierClients resolves the dynamic client of an applier claim's cluster. Nil leaves Configured
 	// Unknown (tests, and the CLI).
 	ApplierClients applier.Clients
-	// DirectAccess is how a DirectClaim's DirectApplier is reached.
-	DirectAccess applier.DirectAccess
+	// FolderApplyAccess is how a FolderApplyClaim's FolderApplier is reached.
+	FolderApplyAccess applier.FolderApplyAccess
 	// APIReader reads an applier claim uncached before its Kustomization is suspended, so an operation a
 	// branch worker recorded a moment ago is never taken for an external resume. Nil reads through
 	// Client.
@@ -151,10 +151,10 @@ type ApplierClaimReconciler struct {
 	newApplier func(kind string, client dynamic.Interface) applier.Client
 }
 
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims;directclaims,verbs=get;list;watch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims;folderapplyclaims,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims;argocdclaims,verbs=update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/finalizers;argocdclaims/finalizers,verbs=update
-// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/status;argocdclaims/status;directclaims/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=configbutler.ai,resources=fluxclaims/status;argocdclaims/status;folderapplyclaims/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=kubeproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups=configbutler.ai,resources=gittargets;gitproviders,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
@@ -182,16 +182,16 @@ func (r *ApplierClaimReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return reconcileHeldClaim(ctx, r, st, t, r.holdFlux)
 	case *configbutleraiv1alpha3.ArgoCDClaim:
 		return reconcileHeldClaim(ctx, r, st, t, r.holdArgoCD)
-	case *configbutleraiv1alpha3.DirectClaim:
-		return r.reconcileDirectClaim(ctx, st, t)
+	case *configbutleraiv1alpha3.FolderApplyClaim:
+		return r.reconcileFolderApplyClaim(ctx, st, t)
 	}
 	return ctrl.Result{}, fmt.Errorf("no applier claim kind %q", r.Kind)
 }
 
-// reconcileDirectClaim is Reconcile for a DirectClaim: Configured, its source and the trio.
+// reconcileFolderApplyClaim is Reconcile for a FolderApplyClaim: Configured, its source and the trio.
 // It holds nothing, so it has no finalizer, no InControl condition and nothing to hand back.
-func (r *ApplierClaimReconciler) reconcileDirectClaim(
-	ctx context.Context, st *reconcileStatus, claim *configbutleraiv1alpha3.DirectClaim,
+func (r *ApplierClaimReconciler) reconcileFolderApplyClaim(
+	ctx context.Context, st *reconcileStatus, claim *configbutleraiv1alpha3.FolderApplyClaim,
 ) (ctrl.Result, error) {
 	if !claim.GetDeletionTimestamp().IsZero() {
 		return ctrl.Result{}, nil
@@ -391,8 +391,8 @@ func (r *ApplierClaimReconciler) applierVerdict(
 	refs applier.References,
 ) claimCheck {
 	kind, ref, cluster := claim.ApplierKind(), claim.Applier(), claim.KubeProviderKey().String()
-	if kind == configbutleraiv1alpha3.ApplierKindDirect {
-		verdict := applier.NewDirectWith(r.Client, r.DirectAccess).Validate(ctx, ref)
+	if kind == configbutleraiv1alpha3.ApplierKindFolderApplier {
+		verdict := applier.NewFolderApplyWith(r.Client, r.FolderApplyAccess).Validate(ctx, ref)
 		return r.judgeVerdict(ctx, claim, targets, refs, verdict)
 	}
 	if r.ApplierClients == nil {
@@ -516,10 +516,10 @@ func setClaimSource(claim configbutleraiv1alpha3.ApplierClaim, source *applier.S
 				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}
 		}
-	case *configbutleraiv1alpha3.DirectClaim:
+	case *configbutleraiv1alpha3.FolderApplyClaim:
 		t.Status.Source = nil
 		if source != nil {
-			t.Status.Source = &configbutleraiv1alpha3.DirectClaimSource{
+			t.Status.Source = &configbutleraiv1alpha3.FolderApplyClaimSource{
 				Repository: source.URL, Branch: source.Revision, Path: source.Path,
 				AppliedRevision: source.AppliedRevision, AttemptedRevision: source.AttemptedRevision,
 			}

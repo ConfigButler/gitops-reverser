@@ -217,7 +217,7 @@ kinds:
       - path: applierClaimRef
         default: the applier applies on its own schedule
         doc: >-
-          The `FluxClaim`, `ArgoCDClaim` or `DirectClaim`, in this namespace, holding the
+          The `FluxClaim`, `ArgoCDClaim` or `FolderApplyClaim`, in this namespace, holding the
           applier of this folder, which GitOps Reverser then asks to apply. See
           [who applies this folder](#who-applies-this-folder-specapplierclaimref)
       - path: onRefusal
@@ -325,34 +325,34 @@ kinds:
           the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip.
           Otherwise `10s` to `24h`
 
-  - kind: DirectClaim
-    title: "`DirectClaim` (namespaced): GitOps Reverser's own `DirectApplier`, asked over HTTP"
-    intro: "The `DirectApplier` applies only when asked, and answers what it applies. See [GitOps Reverser's own applier](#gitops-reversers-own-applier-directclaim)."
+  - kind: FolderApplyClaim
+    title: "`FolderApplyClaim` (namespaced): asks folder-apply, GitOps Reverser's own applier, over HTTP"
+    intro: "The `FolderApplier` applies only when asked, and answers what it applies. See [folder-apply](#folder-apply-folderapplyclaim)."
     fields:
       - path: kubeProviderRef
         doc: >-
-          The `KubeProvider` of the cluster the `DirectApplier` applies to: the applier claim's own
+          The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own
           namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace.
           It needs no audit route
       - path: url
         doc: >-
-          The `DirectApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply`
+          The `FolderApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply`
           asks for an apply. Use `https` outside the cluster
       - path: auth
         doc: >-
           Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the
-          audience `gitops-reverser-applier`, checked by the `DirectApplier` with the API server, and
+          audience `folder-apply`, checked by the `FolderApplier` with the API server, and
           `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request:
           `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it
       - path: catchUpAfter
         doc: >-
-          As a `FluxClaim`'s: how long the `DirectApplier` stays behind the branch after a push of
+          As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of
           GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this
           reason; otherwise `10s` to `24h`
 
-  - kind: DirectApplier
-    title: "`DirectApplier` (namespaced): what GitOps Reverser's own applier applies, reconciled by the applier"
-    intro: "Served by the applier process at `/appliers/<namespace>/<name>`, the URL a `DirectClaim` names."
+  - kind: FolderApplier
+    title: "`FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply"
+    intro: "Served by folder-apply at `/appliers/<namespace>/<name>`, the URL a `FolderApplyClaim` names."
     fields:
       - path: repository
         doc: >-

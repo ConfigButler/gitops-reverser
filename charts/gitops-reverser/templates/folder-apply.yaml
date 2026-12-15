@@ -1,0 +1,251 @@
+{{- /*
+folder-apply, GitOps Reverser's own applier (cmd/folder-apply): a Deployment and ServiceAccount of its own, which holds the
+cluster write access, beside the operator, which holds the Git credentials. It reconciles FolderAppliers
+and serves each one's protocol; GitOps Reverser asks it through a FolderApplyClaim. See
+docs/future/folder-apply-plan.md.
+*/ -}}
+{{- if .Values.folderApply.enabled }}
+{{- $name := include "gitops-reverser.folderApplyName" . }}
+{{- $secret := printf "%s-cert" $name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+---
+# Its own objects: it reads every FolderApplier and writes its status, which is the applier's store.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+rules:
+  - apiGroups: [configbutler.ai]
+    resources: [folderappliers]
+    verbs: [get, list, watch]
+  - apiGroups: [configbutler.ai]
+    resources: [folderappliers/status]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Checking a caller: a TokenReview of its token and a SubjectAccessReview of its call, as every
+# endpoint that checks callers this way needs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-auth-delegator
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.folderApply.clusterRole.create }}
+---
+# What the applier may write: an install's choice (folderApply.clusterRole.rules).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-writer
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+rules:
+  {{- toYaml .Values.folderApply.clusterRole.rules | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-writer
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-writer
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.folderApply.allowOperator }}
+---
+# Who may ask: GitOps Reverser's ServiceAccount, every FolderApplier. Custom verbs only: it cannot
+# read the objects themselves.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-caller
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+rules:
+  - apiGroups: [configbutler.ai]
+    resources: [folderappliers]
+    verbs: [describe, apply, plan]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-caller
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-caller
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "gitops-reverser.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if include "gitops-reverser.folderApplyCertificate" . }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secret }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+spec:
+  dnsNames:
+    - {{ $name }}.{{ .Release.Namespace }}.svc
+    - {{ $name }}.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    kind: {{ .Values.certManager.issuer.kind }}
+    name: {{ .Values.certManager.issuer.name }}
+  secretName: {{ $secret }}
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  privateKey:
+    rotationPolicy: Always
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+spec:
+  selector:
+    {{- include "gitops-reverser.folderApplySelectorLabels" . | nindent 4 }}
+  ports:
+    - name: https
+      port: {{ .Values.folderApply.port }}
+      targetPort: protocol
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+spec:
+  # One replica: a run is recorded in the FolderApplier's status, and two processes would apply side
+  # by side. A restart in the middle of an apply is a case of recovery.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "gitops-reverser.folderApplySelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gitops-reverser.folderApplySelectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ $name }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # A stop waits for a running apply (--shutdown-timeout), and the kubelet must wait for it.
+      terminationGracePeriodSeconds: {{ add 30 (int .Values.folderApply.shutdownTimeoutSeconds) }}
+      containers:
+        - name: applier
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.folderApply.image.repository }}:{{ .Values.folderApply.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.folderApply.image.pullPolicy }}
+          args:
+            - --bind-address=:{{ .Values.folderApply.port }}
+            - --health-probe-bind-address=:8081
+            - --shutdown-timeout={{ int .Values.folderApply.shutdownTimeoutSeconds }}s
+            {{- if .Values.folderApply.tls.enabled }}
+            - --cert-dir=/var/run/secrets/gitops-reverser/folder-apply-cert
+            {{- end }}
+          ports:
+            - name: protocol
+              containerPort: {{ .Values.folderApply.port }}
+            - name: probes
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.folderApply.resources | nindent 12 }}
+          {{- if .Values.folderApply.tls.enabled }}
+          volumeMounts:
+            - name: cert
+              mountPath: /var/run/secrets/gitops-reverser/folder-apply-cert
+              readOnly: true
+          {{- end }}
+      {{- if .Values.folderApply.tls.enabled }}
+      volumes:
+        - name: cert
+          secret:
+            secretName: {{ $secret }}
+            defaultMode: 420
+      {{- end }}
+{{- end }}

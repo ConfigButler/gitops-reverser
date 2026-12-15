@@ -157,7 +157,7 @@ func appliedPath(claim v1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.Path
 		}
-	case *v1alpha3.DirectClaim:
+	case *v1alpha3.FolderApplyClaim:
 		if c.Status.Source != nil {
 			return c.Status.Source.Path
 		}
@@ -165,11 +165,11 @@ func appliedPath(claim v1alpha3.ApplierClaim) string {
 	return ""
 }
 
-// graphKindOf is the kind the dependency graph knows a claim's applier as. A DirectApplier
+// graphKindOf is the kind the dependency graph knows a claim's applier as. A FolderApplier
 // applies its folder as a Flux Kustomization would, and its claim's declaration draws one
-// (internal/applier, directDeclaration).
+// (internal/applier, folderApplyDeclaration).
 func graphKindOf(claim v1alpha3.ApplierClaim) string {
-	if claim.ApplierKind() == v1alpha3.ApplierKindDirect {
+	if claim.ApplierKind() == v1alpha3.ApplierKindFolderApplier {
 		return v1alpha3.ApplierKindKustomization
 	}
 	return claim.ApplierKind()

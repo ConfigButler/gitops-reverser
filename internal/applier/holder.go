@@ -66,7 +66,7 @@ func precedes(a, b v1alpha3.ApplierClaim) bool {
 
 // Holding reports whether claim carries its kind's finalizer: it holds its applier (a
 // Kustomization suspended, an Application's automated sync off), or hands it back or over.
-// A DirectClaim holds nothing, and never does.
+// A FolderApplyClaim holds nothing, and never does.
 func Holding(claim v1alpha3.ApplierClaim) bool {
 	switch claim.ClaimKind() {
 	case v1alpha3.ApplierClaimKindFlux:
@@ -195,8 +195,8 @@ func ListApplierClaims(
 		for i := range list.Items {
 			claims = append(claims, &list.Items[i])
 		}
-	case v1alpha3.ApplierClaimKindDirect:
-		var list v1alpha3.DirectClaimList
+	case v1alpha3.ApplierClaimKindFolderApply:
+		var list v1alpha3.FolderApplyClaimList
 		if err := reader.List(ctx, &list, opts...); err != nil {
 			return nil, fmt.Errorf("list %ss: %w", kind, err)
 		}

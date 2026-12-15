@@ -70,7 +70,7 @@ updates:
       - "/"
       - "/.devcontainer"
       - "/test/mutationlab"
-      - "/cmd/applier"
+      - "/cmd/folder-apply"
     patterns:
       - "*"
     multi-ecosystem-group: "all-dependencies"
