@@ -128,7 +128,9 @@ from that commit:
 
 `takeOver: true`, absent here, lets the run change objects that name another `FolderApplier` as theirs
 ([one applier per object](folder-apply-plan.md#one-applier-per-object)). Without it such an object fails
-the run.
+the run. GitOps Reverser does not send it yet. It is planned as the one retry after a run that failed for
+that reason, which needs a code beside the `end` event's text
+([a failed apply says why](folder-apply-plan.md#a-failed-apply-says-why)).
 
 `mode` is `apply`, `plan` (dry run only, nothing written) or `recover` (apply without force, after
 both processes died; see [below](#when-a-process-restarts)). A `plan` request may add `planOf:
