@@ -1,6 +1,6 @@
 # Plan: a direct applier, in a process of its own
 
-Status: **plan, spike and step 1 done.** The nine decisions were taken as recommended on 2026-12-14. The spike
+Status: **plan; steps 0 to 4 built.** The nine decisions were taken as recommended on 2026-12-14. The spike
 (step 2) is built in [`internal/directapply`](../../internal/directapply/applier.go) and passed its
 gate; [what the spike measured](#what-the-spike-measured) holds its results, and the design below
 is updated to them. Nothing is wired into the operator. Written against `main` after #554
@@ -617,7 +617,7 @@ with `kind: DirectClaim`.
 | Field | Meaning |
 | --- | --- |
 | `spec.url` | Where requests go: for our applier, its Service and the `DirectApplier`'s name |
-| `spec.auth` | `hmac` with a `secretRef`, built; `serviceAccountToken`, planned: the operator's projected token, checked by the applier through the API server |
+| `spec.auth` | `hmac` with a `secretRef`, or `serviceAccountToken`: the operator's projected token, checked by the applier through the API server |
 | `status.operation` | The `ApplyOperation` the claims record, so the worker's recovery reads one shape |
 
 The spec is immutable but for `spec.catchUpAfter`: an apply in flight is followed at the url it
@@ -1043,12 +1043,29 @@ Each step is one pull request. Steps 0 and 1 go ahead whatever the spike shows.
      tells its writes from edits. Without audit an edit is mirrored without its author. A
      `DirectClaim` is also listed before its reconciler read its applier, so a start follows its
      recorded run at once.
-4. **The applier**, without prune or decryption: `cmd/applier`, its image published beside the
-   operator's, and the import rules; its Deployment,
-   ServiceAccount, Service, TLS and opt-in `ClusterRole` in the chart; the token check against the
-   API server, and the operator's projected token; `DirectApplier` and its
-   reconciler; the build from the request's files; the lean apply with the recording client, and
-   plan mode.
+4. **Built: the applier**, without decryption: `cmd/applier` and its image (`publish-applier`, one
+   cross-compiling build of both architectures, signed and attested), with `depguard` keeping it
+   and the operator apart. It reconciles every `DirectApplier` in its cluster and serves each one at
+   `/appliers/<namespace>/<name>`; the `DirectApplier`'s status is the store (operation, inventory,
+   plan, read uncached). The request carries the files of the commit it names, read on the worker:
+   every file of the folder the `DirectClaim` publishes, and the files outside it the folder's
+   kustomize build reads, as the worker's graph recorded it. `spec.auth.serviceAccountToken` sends
+   the operator's projected token (audience `gitops-reverser-applier`), checked with a
+   `TokenReview` and a `SubjectAccessReview` on `directappliers`; every refusal is a `404`. The
+   chart's `directApplier` (off by default) adds the Deployment, ServiceAccount, Service, the
+   cert-manager certificate (the operator reloads its CA when it rotates), the caller grant, and the
+   opt-in `ClusterRole`, whose rules come from values and default to writing every resource without
+   `escalate`, `bind` or `impersonate` (decided 2026-12-15). A stop waits for a running apply. Where
+   it differs from the design above:
+   - **`spec.prune` defaults to `false`**, not `true`: the spike's prune comes along behind it, and
+     step 5 finishes it.
+   - **Only `spec.serviceAccountName`** chooses who it applies as; `spec.kubeConfig` waits for a
+     measured need.
+   - **The applier checks tokens only.** The `DirectClaim`'s `hmac` stays for an applier of
+     another implementation, and the stub e2e spec keeps proving it.
+   - **One applier per cluster**: it serves every `DirectApplier` it can read.
+   - **A plain folder's build leaves out a document that is not a Kubernetes object** (a
+     `.sops.yaml`), as Flux and the graph do, instead of failing.
 5. **Inventory and prune.**
 6. **Recovery**: following the applier's record at start, and the recovery without force when
    both died.

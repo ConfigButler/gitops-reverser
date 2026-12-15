@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -56,6 +58,9 @@ const SignatureHeader = "X-Signature"
 const (
 	// ReasonSigningKeyNotFound is a signing Secret that does not exist or holds no "token" key.
 	ReasonSigningKeyNotFound = "SigningKeyNotFound"
+	// ReasonTokenNotFound is a DirectClaim with spec.auth.serviceAccountToken in a process that has no
+	// token for the applier's audience mounted.
+	ReasonTokenNotFound = "TokenNotFound"
 	// ReasonDescribeRefused is a DirectApplier that does not answer what it applies: it refused the
 	// describe call, or answered something else than the protocol's describe.
 	ReasonDescribeRefused = "DescribeRefused"
@@ -81,6 +86,9 @@ type Direct struct {
 	reader client.Reader
 	// HTTP sends the calls; its timeout bounds each one. Defaults to a client with a 30 second timeout.
 	HTTP *http.Client
+	// TokenFile holds the ServiceAccount token a DirectClaim with spec.auth.serviceAccountToken
+	// presents, read for every call: the kubelet renews it. Defaults to DefaultApplierTokenFile.
+	TokenFile string
 	// Now is the clock request ids are taken from.
 	Now func() time.Time
 	// Cluster reads the cluster the DirectApplier applies to, for the objects its report leaves
@@ -101,38 +109,95 @@ func NewDirect(reader client.Reader) *Direct {
 	return &Direct{reader: reader, HTTP: &http.Client{Timeout: defaultCallTimeout}, Now: time.Now}
 }
 
-// endpoint is one DirectClaim as a call needs it: where to send, and the key to sign with.
-type endpoint struct {
-	claim *v1alpha3.DirectClaim
-	key   []byte
+// DirectAccess is how this process reaches DirectAppliers: the client that sends the calls, which
+// trusts the certificate the chart mints for the applier, and the token it presents.
+type DirectAccess struct {
+	// HTTP sends the calls; nil is a client with a 30 second timeout and the system's roots.
+	HTTP *http.Client
+	// TokenFile is Direct.TokenFile.
+	TokenFile string
 }
 
-// signingKeyError is a signing Secret that cannot be used.
-type signingKeyError struct{ msg string }
+// NewDirectWith returns a Direct that reads DirectClaims through reader and reaches their
+// DirectAppliers as access says.
+func NewDirectWith(reader client.Reader, access DirectAccess) *Direct {
+	w := NewDirect(reader)
+	if access.HTTP != nil {
+		w.HTTP = access.HTTP
+	}
+	w.TokenFile = access.TokenFile
+	return w
+}
+
+// DefaultApplierTokenFile is where the chart mounts the ServiceAccount token issued for the audience
+// v1alpha3.ApplierTokenAudience.
+const DefaultApplierTokenFile = "/var/run/secrets/gitops-reverser/applier/token" //nolint:gosec // a path, no credential
+
+// endpoint is one DirectClaim as a call needs it: where to send, and how to prove the call: the key
+// to sign with, or the file of the token to present.
+type endpoint struct {
+	claim     *v1alpha3.DirectClaim
+	key       []byte
+	tokenFile string
+}
+
+// signingKeyError is a signing Secret, or a token, that cannot be used.
+type signingKeyError struct{ msg, reason string }
 
 func (e signingKeyError) Error() string { return e.msg }
 
-// read reads the DirectClaim ref names and its signing key.
+// read reads the DirectClaim ref names and its signing key, or checks that its token can be read.
 func (w *Direct) read(ctx context.Context, ref types.NamespacedName) (endpoint, error) {
 	claim := &v1alpha3.DirectClaim{}
 	if err := w.reader.Get(ctx, ref, claim); err != nil {
 		return endpoint{}, err
+	}
+	if claim.Spec.Auth.HMAC == nil {
+		t := endpoint{claim: claim, tokenFile: w.tokenFile()}
+		if _, err := t.token(); err != nil {
+			return endpoint{}, signingKeyError{reason: ReasonTokenNotFound, msg: fmt.Sprintf(
+				"spec.auth.serviceAccountToken: the token for audience %q is not mounted at %s: %v",
+				v1alpha3.ApplierTokenAudience, t.tokenFile, err)}
+		}
+		return t, nil
 	}
 	secret := &corev1.Secret{}
 	name := types.NamespacedName{Namespace: ref.Namespace, Name: claim.Spec.Auth.HMAC.SecretRef.Name}
 	if err := w.reader.Get(ctx, name, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return endpoint{}, signingKeyError{
-				fmt.Sprintf("Secret %s named by spec.auth.hmac.secretRef was not found", name),
+				msg: fmt.Sprintf("Secret %s named by spec.auth.hmac.secretRef was not found", name),
 			}
 		}
 		return endpoint{}, err
 	}
 	key := secret.Data[v1alpha3.DirectClaimHMACKey]
 	if len(key) == 0 {
-		return endpoint{}, signingKeyError{fmt.Sprintf("Secret %s holds no %q key", name, v1alpha3.DirectClaimHMACKey)}
+		return endpoint{}, signingKeyError{
+			msg: fmt.Sprintf("Secret %s holds no %q key", name, v1alpha3.DirectClaimHMACKey),
+		}
 	}
 	return endpoint{claim: claim, key: key}, nil
+}
+
+func (w *Direct) tokenFile() string {
+	if w.TokenFile != "" {
+		return w.TokenFile
+	}
+	return DefaultApplierTokenFile
+}
+
+// token reads the ServiceAccount token the endpoint presents.
+func (t endpoint) token() (string, error) {
+	raw, err := os.ReadFile(t.tokenFile)
+	if err != nil {
+		return "", err
+	}
+	token := strings.TrimSpace(string(raw))
+	if token == "" {
+		return "", errors.New("the file is empty")
+	}
+	return token, nil
 }
 
 // Sign is the X-Signature value of body under key.
@@ -156,9 +221,8 @@ func (w *Direct) describe(ctx context.Context, t endpoint) (protocol.Describe, e
 	if err != nil {
 		return protocol.Describe{}, err
 	}
-	req.Header.Set(SignatureHeader, Sign(t.key, nil))
 	req.Header.Set("Accept", "application/json")
-	resp, err := w.http().Do(req)
+	resp, err := w.authorized(t, w.http()).Do(req)
 	if err != nil {
 		return protocol.Describe{}, err
 	}
@@ -213,7 +277,11 @@ func readVerdict(ref types.NamespacedName, err error) (Verdict, bool) {
 	case err == nil:
 		return Verdict{}, false
 	case errors.As(err, &key):
-		return Verdict{Reason: ReasonSigningKeyNotFound, Message: key.msg}, true
+		reason := key.reason
+		if reason == "" {
+			reason = ReasonSigningKeyNotFound
+		}
+		return Verdict{Reason: reason, Message: key.msg}, true
 	case apierrors.IsNotFound(err):
 		return Verdict{Reason: ReasonApplierNotFound,
 			Message: fmt.Sprintf("%s %s not found", kindDirectClaim, ref)}, true
@@ -282,6 +350,9 @@ func (w *Direct) Request(ctx context.Context, ref types.NamespacedName, ask Ask)
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
 		Commit: ask.Commit, Reason: string(ask.Reason), Mode: protocol.ModeApply, ExpectKey: key,
+	}
+	if req.Files, err = requestFiles(ask.Files, d); err != nil {
+		return Started{}, err
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -359,7 +430,7 @@ func (w *Direct) readyReports(ctx context.Context, t endpoint, reports *git.Appl
 	if reports == nil {
 		return nil
 	}
-	reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.signing(t.key, w.http()))
+	reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.authorized(t, w.http()))
 	reports.Dispatcher.SetLive(w.live(reports))
 	return reports.Dispatcher.Ready(ctx)
 }
@@ -395,11 +466,14 @@ func (w *Direct) resume(ctx context.Context, ref types.NamespacedName, ask Ask) 
 	for {
 		t, d, err := w.described(ctx, ref)
 		if err == nil {
-			ask.Reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.signing(t.key, w.http()))
+			ask.Reports.Dispatcher.SetEndpoint(strings.TrimRight(t.claim.Spec.URL, "/"), w.authorized(t, w.http()))
 			ask.Reports.Dispatcher.SetLive(w.live(ask.Reports))
+			// Without the files a plan of the run's commit cannot be made: an object it would decide
+			// stays held, never mirrored.
+			files, _ := requestFiles(ask.Files, d)
 			_, _ = ask.Reports.Dispatcher.FollowResumed(ctx, protocol.Request{
 				Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
-				Commit: ask.Commit, Reason: string(ask.Reason), Mode: protocol.ModeApply,
+				Commit: ask.Commit, Reason: string(ask.Reason), Mode: protocol.ModeApply, Files: files,
 			})
 			return
 		}
@@ -409,6 +483,22 @@ func (w *Direct) resume(ctx context.Context, ref types.NamespacedName, ask Ask) 
 		case <-time.After(w.resumePoll()):
 		}
 	}
+}
+
+// requestFiles are the files a request carries: those the worker read for the folder the DirectApplier
+// answers it applies, none when it read none. Files read for another folder, or not read, send no
+// request: the worker tries again, once the claim publishes the folder or the commit can be read.
+func requestFiles(files *git.RequestFiles, d protocol.Describe) (map[string][]byte, error) {
+	switch {
+	case files == nil:
+		return map[string][]byte{}, nil
+	case files.Err != nil:
+		return nil, fmt.Errorf("read the files of the build: %w", files.Err)
+	case strings.Trim(path.Clean("/"+d.Path), "/") != files.Path:
+		return nil, fmt.Errorf("the DirectApplier applies %s, and the files were read for %s",
+			displayPath(d.Path), displayPath(files.Path))
+	}
+	return files.Files, nil
 }
 
 // described reads the DirectClaim ref names and asks its DirectApplier what it applies.
@@ -450,7 +540,7 @@ func (w *Direct) requestReported(ctx context.Context, t endpoint, ask Ask, req p
 	hreq.Header.Set("Accept", protocol.ContentType)
 	stop := context.AfterFunc(ctx, cancelSend)
 	d.Begin(req, nil)
-	resp, err := w.streaming(t.key).Do(hreq)
+	resp, err := w.authorized(t, &http.Client{Transport: w.http().Transport}).Do(hreq)
 	stop()
 	if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBytes))
@@ -488,16 +578,38 @@ func followReport(ctx context.Context, done context.CancelFunc, abandoned <-chan
 	_, _ = d.Follow(ctx, req, resp, sendErr)
 }
 
-// signing is a client that signs every call it sends with key, on top of base's transport and
-// timeout.
-func (w *Direct) signing(key []byte, base *http.Client) *http.Client {
-	return &http.Client{Transport: signingTransport{key: key, next: base.Transport}, Timeout: base.Timeout}
+// authorized is a client that proves every call it sends as the endpoint says, signed or with its
+// token, on top of base's transport and timeout. A report is read with a base with no timeout: for as
+// long as the run lasts, bounded by the request's context.
+func (w *Direct) authorized(t endpoint, base *http.Client) *http.Client {
+	var rt http.RoundTripper = signingTransport{key: t.key, next: base.Transport}
+	if t.key == nil {
+		rt = bearerTransport{endpoint: t, next: base.Transport}
+	}
+	return &http.Client{Transport: rt, Timeout: base.Timeout}
 }
 
-// streaming is a signing client with no timeout of its own: it reads a report for as long as the run
-// lasts, bounded by the request's context.
-func (w *Direct) streaming(key []byte) *http.Client {
-	return &http.Client{Transport: signingTransport{key: key, next: w.http().Transport}}
+// bearerTransport presents the endpoint's ServiceAccount token on each request, read anew each time.
+type bearerTransport struct {
+	endpoint endpoint
+	next     http.RoundTripper
+}
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	token, err := b.endpoint.token()
+	if err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, fmt.Errorf("read the token at %s: %w", b.endpoint.tokenFile, err)
+	}
+	authorized := r.Clone(r.Context())
+	authorized.Header.Set("Authorization", "Bearer "+token)
+	next := b.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return next.RoundTrip(authorized)
 }
 
 // signingTransport signs each request it sends over its body.
@@ -601,8 +713,7 @@ func (w *Direct) post(ctx context.Context, t endpoint, body []byte) error {
 		return answeredError{url: url, status: http.StatusBadRequest, text: err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(SignatureHeader, Sign(t.key, body))
-	resp, err := w.http().Do(req)
+	resp, err := w.authorized(t, w.http()).Do(req)
 	if err != nil {
 		return err
 	}

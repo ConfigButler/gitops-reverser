@@ -134,6 +134,31 @@ true
 {{- end }}
 
 {{/*
+"true" when cert-manager mints the DirectApplier's serving certificate.
+*/}}
+{{- define "gitops-reverser.directApplierCertificate" -}}
+{{- if and .Values.directApplier.enabled .Values.directApplier.tls.enabled .Values.certManager.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+The DirectApplier's name: its Deployment, ServiceAccount and Service.
+*/}}
+{{- define "gitops-reverser.directApplierName" -}}
+{{- printf "%s-applier" (include "gitops-reverser.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+The DirectApplier's pod labels: its own, so no selector of the operator's matches its pods.
+*/}}
+{{- define "gitops-reverser.directApplierSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "gitops-reverser.name" . }}-applier
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: direct-applier
+{{- end }}
+
+{{/*
 "true" when cert-manager mints the metrics serving certificate.
 */}}
 {{- define "gitops-reverser.metricsCertificate" -}}

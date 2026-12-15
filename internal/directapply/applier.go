@@ -60,10 +60,13 @@ var (
 
 // Applier applies its folder when asked. One run at a time.
 type Applier struct {
-	cfg    Config
-	client client.Client
-	poller *polling.StatusPoller
-	store  StateStore
+	// settingsMu guards cfg, client and poller, which Update replaces: a run reads them once, when
+	// it starts, and keeps them to its end.
+	settingsMu sync.RWMutex
+	cfg        Config
+	client     client.Client
+	poller     *polling.StatusPoller
+	store      StateStore
 
 	// fault, when set, is called at each stage of a run. Returning errKilled ends the run there as
 	// if the process died. The spike injects crashes with it.
@@ -88,6 +91,14 @@ const (
 
 // New makes an applier that applies as c.
 func New(cfg Config, c client.Client, mapper meta.RESTMapper, store StateStore) *Applier {
+	a := &Applier{store: store}
+	a.Update(cfg, c, mapper)
+	return a
+}
+
+// Update replaces what the applier applies, and as whom, for every run that starts from now on. A
+// run in progress keeps what it started with.
+func (a *Applier) Update(cfg Config, c client.Client, mapper meta.RESTMapper) {
 	if cfg.FieldManager == "" {
 		cfg.FieldManager = DefaultFieldManager
 	}
@@ -100,10 +111,23 @@ func New(cfg Config, c client.Client, mapper meta.RESTMapper, store StateStore) 
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = defaultConcurrency
 	}
-	return &Applier{
-		cfg: cfg, client: c, store: store,
-		poller: polling.NewStatusPoller(c, mapper, polling.Options{}),
-	}
+	poller := polling.NewStatusPoller(c, mapper, polling.Options{})
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
+	a.cfg, a.client, a.poller = cfg, c, poller
+}
+
+// settings is what a run starts with.
+func (a *Applier) settings() (Config, client.Client, *polling.StatusPoller) {
+	a.settingsMu.RLock()
+	defer a.settingsMu.RUnlock()
+	return a.cfg, a.client, a.poller
+}
+
+// Timeout is how long one run may take.
+func (a *Applier) Timeout() time.Duration {
+	cfg, _, _ := a.settings()
+	return cfg.Timeout
 }
 
 // Start marks a run the stored state still calls Running as Interrupted: the process that ran it
@@ -127,8 +151,9 @@ func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
 	if err != nil {
 		return protocol.Describe{}, err
 	}
+	cfg, _, _ := a.settings()
 	return protocol.Describe{
-		Protocol: protocol.Version, Repository: a.cfg.Repository, Branch: a.cfg.Branch, Path: a.cfg.Path,
+		Protocol: protocol.Version, Repository: cfg.Repository, Branch: cfg.Branch, Path: cfg.Path,
 		Reports: true, Operation: st.Operation,
 	}, nil
 }
@@ -137,17 +162,18 @@ func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
 // It returns ErrRefused or ErrBusy before sending anything. A run killed by a fault returns
 // errKilled with no end event sent.
 func (a *Applier) Run(ctx context.Context, req protocol.Request, emit func(protocol.Event)) (protocol.Event, error) {
-	if err := a.check(req); err != nil {
+	cfg, c, poller := a.settings()
+	if err := check(cfg, req); err != nil {
 		return protocol.Event{}, err
 	}
 	if !a.running.TryLock() {
 		return protocol.Event{}, ErrBusy
 	}
 	defer a.running.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, a.cfg.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
-	r := &run{Applier: a, req: req, mode: req.Mode}
+	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, mode: req.Mode}
 	if r.mode == "" {
 		r.mode = protocol.ModeApply
 	}
@@ -207,12 +233,12 @@ func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, er
 	return protocol.Run{Operation: *st.Operation, Events: st.Plan}, true, nil
 }
 
-func (a *Applier) check(req protocol.Request) error {
+func check(cfg Config, req protocol.Request) error {
 	switch {
 	case req.Protocol != protocol.Version:
 		return fmt.Errorf("%w: protocol %d, this applier speaks %d", ErrRefused, req.Protocol, protocol.Version)
-	case req.Repository != a.cfg.Repository || req.Branch != a.cfg.Branch:
-		return fmt.Errorf("%w: this applier applies %s at %s", ErrRefused, a.cfg.Repository, a.cfg.Branch)
+	case req.Repository != cfg.Repository || req.Branch != cfg.Branch:
+		return fmt.Errorf("%w: this applier applies %s at %s", ErrRefused, cfg.Repository, cfg.Branch)
 	case req.ID == "" || req.Commit == "":
 		return fmt.Errorf("%w: a request needs an id and a commit", ErrRefused)
 	case len(req.ExpectKey) < protocol.KeyBytes:
@@ -236,6 +262,12 @@ func (a *Applier) check(req protocol.Request) error {
 // run is one request in progress.
 type run struct {
 	*Applier
+
+	// cfg, client and poller are the applier's settings when the run started: they shadow the
+	// applier's, which Update may replace meanwhile.
+	cfg    Config
+	client client.Client
+	poller *polling.StatusPoller
 
 	req  protocol.Request
 	mode protocol.Mode

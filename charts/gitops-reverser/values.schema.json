@@ -156,6 +156,49 @@
       }
     },
 
+    "directApplier": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GitOps Reverser's own applier, the DirectApplier, in a Deployment and ServiceAccount of its own. Off unless asked for.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "type": "string", "minLength": 1 },
+            "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] },
+            "tag": { "type": "string" }
+          }
+        },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "enabled": { "type": "boolean" } }
+        },
+        "shutdownTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "description": "How long a stop waits for a running apply to end, in seconds."
+        },
+        "resources": { "type": "object" },
+        "allowOperator": {
+          "type": "boolean",
+          "description": "Grant GitOps Reverser's ServiceAccount the verbs describe, apply and plan on every DirectApplier."
+        },
+        "clusterRole": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "What the applier may write: a ClusterRole bound to its ServiceAccount, off by default.",
+          "properties": {
+            "create": { "type": "boolean" },
+            "rules": { "type": "array", "items": { "type": "object" } }
+          }
+        }
+      }
+    },
+
     "certManager": {
       "type": "object",
       "additionalProperties": false,

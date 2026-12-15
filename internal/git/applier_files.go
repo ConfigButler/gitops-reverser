@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
+
+	gogit "github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
+	"github.com/go-git/go-git/v6/plumbing/object"
+
+	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+)
+
+// An applier that builds from the request (docs/future/direct-applier-plan.md, decision 3): the
+// DirectApplier holds no Git credential, so a request to it carries the files its build reads, read
+// from the commit the request names, on the worker's goroutine. They are every file of the applier's
+// folder, and every file outside it a kustomize build of the folder reads (a base, a component, a
+// generator input), as the worker's dependency graph recorded the build. The content is always the
+// commit's, read from the object store by its hash.
+
+// RequestFiles is what a request to an applier that builds from the request carries.
+type RequestFiles struct {
+	// Path is the folder the files were read for: the applier's, as its claim last published it.
+	Path string
+	// Files holds each file's content, by slash path from the repository root.
+	Files map[string][]byte
+	// Err says why the files could not be read: the request is not sent, and the attempt is tried
+	// again.
+	Err error
+}
+
+// maxRequestFileBytes bounds the files one request carries: the applier refuses a request of more
+// than 64 MiB, and base64 adds a third.
+const maxRequestFileBytes = 40 << 20
+
+// errFolderNotPublished is a DirectClaim whose reconciler has not published the folder its
+// DirectApplier applies yet.
+var errFolderNotPublished = errors.New("the DirectClaim has not published the folder its DirectApplier " +
+	"applies yet (status.source.path)")
+
+// applierFolder is the folder a claim's applier applies, as the claim last published it, and whether
+// it published one. Only an applier that builds from the request needs it.
+func applierFolder(claim v1alpha3.ApplierClaim) (string, bool) {
+	direct, ok := claim.(*v1alpha3.DirectClaim)
+	if !ok || direct.Status.Source == nil || direct.Status.Source.Repository == "" {
+		return "", false
+	}
+	return cleanFolder(direct.Status.Source.Path), true
+}
+
+// cleanFolder is a folder as a slash path from the repository root, "" for the root.
+func cleanFolder(dir string) string {
+	return strings.Trim(path.Clean("/"+dir), "/")
+}
+
+// requestFiles reads the files a request to the applier carries, from commit: nil for an applier
+// that does not build from the request.
+func (l *branchWorkerEventLoop) requestFiles(state *applierState, commit string) *RequestFiles {
+	if state.reports == nil {
+		return nil
+	}
+	if !state.folderKnown {
+		return &RequestFiles{Err: errFolderNotPublished}
+	}
+	files, err := l.w.commitFiles(commit, state.folder, l.outsideReads(state.folder))
+	return &RequestFiles{Path: state.folder, Files: files, Err: err}
+}
+
+// outsideReads lists the files outside dir that the kustomize build of dir reads, as the worker's
+// view of the tree drew it; nil for a folder with no kustomization, or before the worker drew a view.
+func (l *branchWorkerEventLoop) outsideReads(dir string) []string {
+	view := l.w.view
+	if view == nil || !view.graph.HoldsRender(dir) {
+		return nil
+	}
+	var out []string
+	for _, f := range view.graph.Render(dir).Reads.Files {
+		if !folderHolds(dir, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// folderHolds reports whether the slash path p is at or below the folder dir ("" is the root).
+func folderHolds(dir, p string) bool {
+	return dir == "" || p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// commitFiles reads, from commit, every regular file at or below dir and every file of extra that
+// the commit holds, by slash path from the repository root. It fails once they hold more than
+// maxRequestFileBytes.
+func (w *BranchWorker) commitFiles(commit, dir string, extra []string) (map[string][]byte, error) {
+	repo, err := gogit.PlainOpen(w.repoPath())
+	if err != nil {
+		return nil, fmt.Errorf("open the checkout: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
+	c, err := repo.CommitObject(plumbing.NewHash(commit))
+	if err != nil {
+		return nil, fmt.Errorf("read commit %s: %w", short(commit), err)
+	}
+	root, err := c.Tree()
+	if err != nil {
+		return nil, fmt.Errorf("read the tree of %s: %w", short(commit), err)
+	}
+	reader := &budgetedReader{limit: maxRequestFileBytes, out: map[string][]byte{}}
+	if err := reader.folder(root, dir); err != nil {
+		return nil, err
+	}
+	for _, p := range extra {
+		f, err := root.File(p)
+		if errors.Is(err, object.ErrFileNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read %s at %s: %w", p, short(commit), err)
+		}
+		if err := reader.add(p, f); err != nil {
+			return nil, err
+		}
+	}
+	return reader.out, nil
+}
+
+// budgetedReader collects file contents up to a total size.
+type budgetedReader struct {
+	limit int64
+	used  int64
+	out   map[string][]byte
+}
+
+// folder adds every regular file at or below dir of root.
+func (b *budgetedReader) folder(root *object.Tree, dir string) error {
+	tree := root
+	if dir != "" {
+		sub, err := root.Tree(dir)
+		if errors.Is(err, object.ErrDirectoryNotFound) || errors.Is(err, object.ErrEntryNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the folder %s: %w", dir, err)
+		}
+		tree = sub
+	}
+	return tree.Files().ForEach(func(f *object.File) error {
+		return b.add(path.Join(dir, f.Name), f)
+	})
+}
+
+// add adds one file, unless it is not a regular file (a symlink or a submodule, which a build never
+// follows) or the budget is spent.
+func (b *budgetedReader) add(p string, f *object.File) error {
+	if f.Mode != filemode.Regular && f.Mode != filemode.Executable {
+		return nil
+	}
+	if _, done := b.out[p]; done {
+		return nil
+	}
+	b.used += f.Size
+	if b.used > b.limit {
+		return fmt.Errorf("the files of the build hold more than %d bytes", b.limit)
+	}
+	r, err := f.Reader()
+	if err != nil {
+		return fmt.Errorf("read %s: %w", p, err)
+	}
+	defer func() { _ = r.Close() }()
+	content, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", p, err)
+	}
+	b.out[p] = content
+	return nil
+}

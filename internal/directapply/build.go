@@ -55,7 +55,8 @@ func displayDir(dir string) string {
 	return dir
 }
 
-// plainFolder decodes every object of the YAML and JSON files at or below dir.
+// plainFolder decodes every object of the YAML and JSON files at or below dir. A document that is not
+// a Kubernetes object is left out.
 func plainFolder(tree []manifestedit.FileContent, dir string) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
 	for _, f := range tree {
@@ -95,7 +96,9 @@ func decodeObjects(f manifestedit.FileContent) ([]*unstructured.Unstructured, er
 		}
 		u := &unstructured.Unstructured{Object: obj}
 		if u.GetAPIVersion() == "" || u.GetKind() == "" {
-			return nil, fmt.Errorf("%s: a document without apiVersion and kind", f.Path)
+			// Not a Kubernetes object (a .sops.yaml, a values file): not part of the folder's
+			// objects, as Flux and the dependency graph read a plain folder.
+			continue
 		}
 		out = append(out, u)
 	}

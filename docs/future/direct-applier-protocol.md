@@ -1,8 +1,9 @@
 # How the operator and its applier talk
 
-Status: **explainer for a plan**. The operator's side of the protocol is built, without reading the report yet, as the
-`DirectClaim` ([configuration](../configuration.md#gitops-reversers-own-applier-directclaim)), with
-HMAC signing; the `DirectApplier` is the spike in `internal/directapply`. It walks through the protocol that
+Status: **explainer for a plan, built through step 4**. The operator's side is the `DirectClaim`
+([configuration](../configuration.md#gitops-reversers-own-applier-directclaim)), with a
+ServiceAccount token or HMAC signing; the applier is `cmd/applier`, which serves every
+`DirectApplier` of its cluster. It walks through the protocol that
 [the direct applier plan](direct-applier-plan.md) proposes, with diagrams. The plan holds the
 reasons and the decisions; this page shows how the pieces fit.
 
@@ -352,7 +353,7 @@ metadata:
 spec:
   url: https://gitops-reverser-applier.flux-system.svc/appliers/team-a/web
   auth:
-    serviceAccountToken: {}     # planned; built today: hmac: {secretRef: {name: ...}}
+    serviceAccountToken: {}     # or hmac: {secretRef: {name: ...}}
 ---
 apiVersion: configbutler.ai/v1alpha3
 kind: GitTarget

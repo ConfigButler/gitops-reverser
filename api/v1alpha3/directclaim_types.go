@@ -54,11 +54,13 @@ type DirectClaimSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.url is immutable; delete and recreate the DirectClaim to ask another DirectApplier"
 	URL string `json:"url"`
 
-	// Auth says how GitOps Reverser proves its requests to the DirectApplier.
-	// To rotate the key, change the Secret's "token" value. Immutable: delete
-	// and recreate the DirectClaim to change it.
+	// Auth says how GitOps Reverser proves its requests to the DirectApplier:
+	// exactly one of hmac and serviceAccountToken. To rotate an hmac key,
+	// change the Secret's "token" value. Immutable: delete and recreate the
+	// DirectClaim to change it.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.auth is immutable; change the Secret's token to rotate the key"
+	// +kubebuilder:validation:XValidation:rule="has(self.hmac) != has(self.serviceAccountToken)",message="spec.auth needs exactly one of hmac and serviceAccountToken"
 	Auth DirectClaimAuth `json:"auth"`
 
 	// CatchUpAfter is how long the DirectApplier stays behind the branch after
@@ -79,9 +81,30 @@ type DirectClaimAuth struct {
 	// header X-Signature carries "sha256=" and the hex HMAC-SHA256 of the
 	// body, keyed by the Secret's "token" value, as a Flux generic-hmac
 	// Receiver checks it. A describe request is signed over its empty body.
-	// +required
-	HMAC DirectClaimHMAC `json:"hmac"`
+	// For a DirectApplier in another cluster.
+	// +optional
+	HMAC *DirectClaimHMAC `json:"hmac,omitempty"`
+
+	// Why a token: nothing is shared or rotated by hand. The kubelet renews it, and RBAC on the
+	// DirectApplier decides who may ask; the applier checks both with the API server.
+
+	// ServiceAccountToken sends GitOps Reverser's own ServiceAccount token,
+	// issued for the audience "gitops-reverser-applier", as a bearer token on
+	// every request. The DirectApplier checks it with the API server, and
+	// answers only an identity a Role grants the verb "describe", "apply" or
+	// "plan" on its directappliers object. The DirectApplier must run in the
+	// cluster GitOps Reverser runs in. Set it to {}.
+	// +optional
+	ServiceAccountToken *DirectClaimServiceAccountToken `json:"serviceAccountToken,omitempty"`
 }
+
+// DirectClaimServiceAccountToken has no settings: the token is the one the
+// chart mounts for the audience "gitops-reverser-applier".
+type DirectClaimServiceAccountToken struct{}
+
+// ApplierTokenAudience is the audience of the ServiceAccount token GitOps Reverser presents to a
+// DirectApplier: the applier refuses a token issued for any other.
+const ApplierTokenAudience = "gitops-reverser-applier" //nolint:gosec // an audience, no credential
 
 // DirectClaimHMAC names the Secret that holds the signing key.
 type DirectClaimHMAC struct {

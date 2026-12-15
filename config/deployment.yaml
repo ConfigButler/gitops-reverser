@@ -139,6 +139,11 @@ spec:
           readOnly: true
         - mountPath: /var/gocoverage
           name: gocoverage
+        # The token a DirectClaim with spec.auth.serviceAccountToken presents to its DirectApplier,
+        # for the applier's audience only.
+        - mountPath: /var/run/secrets/gitops-reverser/applier
+          name: applier-token
+          readOnly: true
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -148,6 +153,13 @@ spec:
       volumes:
       - emptyDir: {}
         name: tmp-dir
+      - name: applier-token
+        projected:
+          sources:
+          - serviceAccountToken:
+              audience: gitops-reverser-applier
+              expirationSeconds: 3600
+              path: token
       - name: audit-webhook-certs
         secret:
           secretName: audit-server-cert

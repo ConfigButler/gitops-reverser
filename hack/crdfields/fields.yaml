@@ -340,13 +340,43 @@ kinds:
           asks for an apply. Use `https` outside the cluster
       - path: auth
         doc: >-
-          `hmac.secretRef`: a `Secret` in this namespace whose `token` key signs every request:
+          Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the
+          audience `gitops-reverser-applier`, checked by the `DirectApplier` with the API server, and
+          `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request:
           `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it
       - path: catchUpAfter
         doc: >-
           As a `FluxClaim`'s: how long the `DirectApplier` stays behind the branch after a push of
           GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this
           reason; otherwise `10s` to `24h`
+
+  - kind: DirectApplier
+    title: "`DirectApplier` (namespaced): what GitOps Reverser's own applier applies, reconciled by the applier"
+    intro: "Served by the applier process at `/appliers/<namespace>/<name>`, the URL a `DirectClaim` names."
+    fields:
+      - path: repository
+        doc: >-
+          The Git repository whose folder it applies. A request for another is refused. Immutable
+      - path: branch
+        doc: >-
+          The branch whose commits it applies. A request for another is refused. Immutable
+      - path: path
+        default: the repository's root
+        doc: >-
+          The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable
+      - path: serviceAccountName
+        default: the applier's own ServiceAccount
+        doc: >-
+          A ServiceAccount in this namespace the applier impersonates for every read and write of an
+          apply
+      - path: timeout
+        doc: >-
+          How long one apply may take before it fails: `10s` to `1h`
+      - path: prune
+        default: "`false`"
+        doc: >-
+          Delete the objects an earlier apply applied that the folder no longer holds, once every
+          write succeeded; never a `Namespace` or a CRD
 
   - kind: CommitRequest
     title: "`CommitRequest` (namespaced, here or on a source cluster): save now"

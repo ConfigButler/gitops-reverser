@@ -144,6 +144,9 @@ type ApplyRequest struct {
 	// Reports, for an applier that reports its writes, is where the requester sends the report of the
 	// apply it asks for (applier_reports.go). Nil for any other applier.
 	Reports *ApplyReports
+	// Files, for an applier that builds from the request, are the files of Commit its build reads
+	// (applier_files.go). Nil for any other applier.
+	Files *RequestFiles
 }
 
 // ApplyTarget is one GitTarget an ApplyRequest is for.

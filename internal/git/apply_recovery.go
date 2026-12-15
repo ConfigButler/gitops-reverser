@@ -117,6 +117,7 @@ func (l *branchWorkerEventLoop) followRecorded(state *applierState, recorded *v1
 		Report:    w.reportApplyResult,
 		Abandoned: abandoned.Done(),
 		Reports:   state.applyReports(),
+		Files:     l.requestFiles(state, recorded.Commit),
 	})
 }
 

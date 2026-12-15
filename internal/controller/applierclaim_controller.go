@@ -131,6 +131,8 @@ type ApplierClaimReconciler struct {
 	// ApplierClients resolves the dynamic client of an applier claim's cluster. Nil leaves Configured
 	// Unknown (tests, and the CLI).
 	ApplierClients applier.Clients
+	// DirectAccess is how a DirectClaim's DirectApplier is reached.
+	DirectAccess applier.DirectAccess
 	// APIReader reads an applier claim uncached before its Kustomization is suspended, so an operation a
 	// branch worker recorded a moment ago is never taken for an external resume. Nil reads through
 	// Client.
@@ -390,7 +392,8 @@ func (r *ApplierClaimReconciler) applierVerdict(
 ) claimCheck {
 	kind, ref, cluster := claim.ApplierKind(), claim.Applier(), claim.KubeProviderKey().String()
 	if kind == configbutleraiv1alpha3.ApplierKindDirect {
-		return r.judgeVerdict(ctx, claim, targets, refs, applier.NewDirect(r.Client).Validate(ctx, ref))
+		verdict := applier.NewDirectWith(r.Client, r.DirectAccess).Validate(ctx, ref)
+		return r.judgeVerdict(ctx, claim, targets, refs, verdict)
 	}
 	if r.ApplierClients == nil {
 		return claimCheck{configured: conditionValue{

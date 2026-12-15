@@ -16,6 +16,8 @@ These samples are quick starting points for common GitOps Reverser setups.
   the Argo CD `Application` that applies `example-target`'s folder, for its `spec.applierClaimRef`.
 - `directclaim.yaml`: A `DirectClaim` that asks GitOps Reverser's own `DirectApplier` over HTTP to
   apply that folder instead, with the signing `Secret` it names left to you.
+- `directapplier.yaml`: The `DirectApplier` that applier serves: the repository, branch and folder
+  it applies. The applier process reconciles it, not the operator.
 - `commitrequest.yaml`: Minimal `CommitRequest` — an on-demand "save" signal that finalizes a
   `GitTarget`'s open commit window. It uses `metadata.generateName`, so apply it with
   `kubectl create -f`: `kubectl apply` refuses a generated name.

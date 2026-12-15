@@ -31,7 +31,7 @@ func directTarget(name, url string) []client.Object {
 			Spec: v1alpha3.DirectClaimSpec{
 				KubeProviderRef: kubeProviderRef(localCluster),
 				URL:             url + "/appliers/web",
-				Auth: v1alpha3.DirectClaimAuth{HMAC: v1alpha3.DirectClaimHMAC{
+				Auth: v1alpha3.DirectClaimAuth{HMAC: &v1alpha3.DirectClaimHMAC{
 					SecretRef: fluxmeta.LocalObjectReference{Name: "signing"},
 				}},
 			},

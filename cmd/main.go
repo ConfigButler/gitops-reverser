@@ -197,6 +197,9 @@ func main() {
 		mgr.GetClient(), watchMgr.ApplierDynamicClient, mgr.GetEventRecorderFor("gittarget"),
 		ctrl.Log.WithName("applier"))
 	applyDispatcher.APIReader = mgr.GetAPIReader()
+	directAccess, err := directApplierAccess(cfg.applierTokenFile, cfg.applierCAFile)
+	fatalIfErr(err, "unable to read the CA DirectAppliers' certificates are signed by")
+	applyDispatcher.DirectAccess = directAccess
 	applyDispatcher.ApplierDiscovery = func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error) {
 		disco, _, err := watchMgr.SourceDiscovery(ctx, clusterID)
 		return disco, err
@@ -456,6 +459,7 @@ func main() {
 			APIReader:      mgr.GetAPIReader(),
 			Follower:       applyDispatcher,
 			Observed:       observedAppliers,
+			DirectAccess:   directAccess,
 		}).SetupWithManager(mgr), "unable to create controller", "controller", kind)
 	}
 	// A CommitRequest's author comes from its audit fact on the route of its GitTarget's
@@ -501,6 +505,8 @@ type appConfig struct {
 	metricsCertPath             string
 	metricsCertName             string
 	metricsCertKey              string
+	applierTokenFile            string
+	applierCAFile               string
 	probeAddr                   string
 	metricsInsecure             bool
 	enableHTTP2                 bool
@@ -578,6 +584,12 @@ func parseFlagsWithArgs(fs *flag.FlagSet, args []string) (appConfig, error) {
 		&cfg.metricsCertName,
 		&cfg.metricsCertKey,
 	)
+	fs.StringVar(&cfg.applierTokenFile, "applier-token-file", applier.DefaultApplierTokenFile,
+		"File holding the ServiceAccount token, for the audience gitops-reverser-applier, that a DirectClaim "+
+			"with spec.auth.serviceAccountToken presents to its DirectApplier.")
+	fs.StringVar(&cfg.applierCAFile, "applier-ca-file", defaultApplierCAFile,
+		"PEM file of the CA that signs DirectAppliers' serving certificates; trusted besides the system "+
+			"roots. A file that does not exist adds nothing.")
 	fs.BoolVar(&cfg.enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics server and audit ingress server")
 	fs.StringVar(&cfg.auditBindAddress, "audit-bind-address", defaultAuditBindAddr,

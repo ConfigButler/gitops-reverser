@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -34,7 +35,11 @@ type apiServer struct {
 var shared *apiServer
 
 func TestMain(m *testing.M) {
-	env := &envtest.Environment{}
+	// The DirectApplier CRD, for the applier process's own objects; every other test applies core kinds.
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		ErrorIfCRDPathMissing: true,
+	}
 	cfg, err := env.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start envtest control plane: %v\n", err)

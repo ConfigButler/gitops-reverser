@@ -50,7 +50,7 @@ func directObjects(url string) []ctrlclient.Object {
 			Spec: configbutleraiv1alpha3.DirectClaimSpec{
 				KubeProviderRef: claimProviderRef(claimLocalProvider),
 				URL:             url,
-				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: configbutleraiv1alpha3.DirectClaimHMAC{
+				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: &configbutleraiv1alpha3.DirectClaimHMAC{
 					SecretRef: meta.LocalObjectReference{Name: "signing"},
 				}},
 			},

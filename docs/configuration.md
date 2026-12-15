@@ -185,8 +185,21 @@ The `DirectApplier` applies only when asked, and answers what it applies. See [G
 |---|---|---|
 | `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `DirectApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
 | `url` | **required** | The `DirectApplier`'s endpoint: `GET` on it asks what it applies, `POST` on it plus `/apply` asks for an apply. Use `https` outside the cluster |
-| `auth` | **required** | `hmac.secretRef`: a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
+| `auth` | **required** | Exactly one of `serviceAccountToken: {}`, GitOps Reverser's own ServiceAccount token for the audience `gitops-reverser-applier`, checked by the `DirectApplier` with the API server, and `hmac.secretRef`, a `Secret` in this namespace whose `token` key signs every request: `X-Signature: sha256=<hex>`, as a Flux `generic-hmac` `Receiver` checks it |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `DirectApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
+
+### `DirectApplier` (namespaced): what GitOps Reverser's own applier applies, reconciled by the applier
+
+Served by the applier process at `/appliers/<namespace>/<name>`, the URL a `DirectClaim` names.
+
+| Field | Default | What it does |
+|---|---|---|
+| `repository` | **required** | The Git repository whose folder it applies. A request for another is refused. Immutable |
+| `branch` | **required** | The branch whose commits it applies. A request for another is refused. Immutable |
+| `path` | the repository's root | The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable |
+| `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply |
+| `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
+| `prune` | `false` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded; never a `Namespace` or a CRD |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 

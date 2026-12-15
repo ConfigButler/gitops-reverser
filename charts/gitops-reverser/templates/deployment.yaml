@@ -190,6 +190,18 @@ spec:
               mountPath: {{ .Values.servers.audit.tls.clientCAPath }}
               readOnly: true
             {{- end }}
+            {{- if .Values.directApplier.enabled }}
+            # The token a DirectClaim with spec.auth.serviceAccountToken presents, for the
+            # applier's audience only, and the CA of the applier's serving certificate.
+            - name: applier-token
+              mountPath: /var/run/secrets/gitops-reverser/applier
+              readOnly: true
+            {{- if include "gitops-reverser.directApplierCertificate" . }}
+            - name: applier-ca
+              mountPath: /var/run/secrets/gitops-reverser/applier-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -211,6 +223,24 @@ spec:
           secret:
             secretName: {{ include "gitops-reverser.auditRootCASecretName" . }}
             defaultMode: 420
+        {{- end }}
+        {{- if .Values.directApplier.enabled }}
+        - name: applier-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: gitops-reverser-applier
+                  expirationSeconds: 3600
+                  path: token
+        {{- if include "gitops-reverser.directApplierCertificate" . }}
+        - name: applier-ca
+          secret:
+            secretName: {{ include "gitops-reverser.directApplierName" . }}-cert
+            defaultMode: 420
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- end }}
         {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}

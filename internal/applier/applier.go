@@ -85,6 +85,8 @@ type Ask struct {
 	Reports   *git.ApplyReports
 	Follow    context.Context
 	Abandoned <-chan struct{}
+	// Files, for an applier that builds from the request, are the files of Commit its build reads.
+	Files *git.RequestFiles
 }
 
 // recordOnce is Record, called the first time only: a request that writes more than once (an Argo

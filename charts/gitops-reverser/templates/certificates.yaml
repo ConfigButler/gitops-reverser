@@ -3,7 +3,7 @@ The self-signed Issuer renders only when some certificate needs it, so an instal
 default with attribution off, needs no cert-manager CRDs at all.
 */ -}}
 {{- if .Values.certManager.enabled }}
-{{- if and .Values.certManager.issuer.create (or (include "gitops-reverser.auditCertificates" .) (include "gitops-reverser.metricsCertificate" .)) }}
+{{- if and .Values.certManager.issuer.create (or (include "gitops-reverser.auditCertificates" .) (include "gitops-reverser.metricsCertificate" .) (include "gitops-reverser.directApplierCertificate" .)) }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Issuer

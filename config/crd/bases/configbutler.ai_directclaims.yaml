@@ -85,9 +85,10 @@ spec:
             properties:
               auth:
                 description: |-
-                  Auth says how GitOps Reverser proves its requests to the DirectApplier.
-                  To rotate the key, change the Secret's "token" value. Immutable: delete
-                  and recreate the DirectClaim to change it.
+                  Auth says how GitOps Reverser proves its requests to the DirectApplier:
+                  exactly one of hmac and serviceAccountToken. To rotate an hmac key,
+                  change the Secret's "token" value. Immutable: delete and recreate the
+                  DirectClaim to change it.
                 properties:
                   hmac:
                     description: |-
@@ -95,6 +96,7 @@ spec:
                       header X-Signature carries "sha256=" and the hex HMAC-SHA256 of the
                       body, keyed by the Secret's "token" value, as a Flux generic-hmac
                       Receiver checks it. A describe request is signed over its empty body.
+                      For a DirectApplier in another cluster.
                     properties:
                       secretRef:
                         description: |-
@@ -110,13 +112,22 @@ spec:
                     required:
                     - secretRef
                     type: object
-                required:
-                - hmac
+                  serviceAccountToken:
+                    description: |-
+                      ServiceAccountToken sends GitOps Reverser's own ServiceAccount token,
+                      issued for the audience "gitops-reverser-applier", as a bearer token on
+                      every request. The DirectApplier checks it with the API server, and
+                      answers only an identity a Role grants the verb "describe", "apply" or
+                      "plan" on its directappliers object. The DirectApplier must run in the
+                      cluster GitOps Reverser runs in. Set it to {}.
+                    type: object
                 type: object
                 x-kubernetes-validations:
                 - message: spec.auth is immutable; change the Secret's token to rotate
                     the key
                   rule: self == oldSelf
+                - message: spec.auth needs exactly one of hmac and serviceAccountToken
+                  rule: has(self.hmac) != has(self.serviceAccountToken)
               catchUpAfter:
                 default: 0s
                 description: |-

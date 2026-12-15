@@ -164,6 +164,7 @@ linters:
         "direct applier keeps out of the operator":
           files:
             - "**/internal/directapply/**"
+            - "**/cmd/applier/**"
             - "!$test"
           deny:
             - pkg: github.com/ConfigButler/gitops-reverser/internal/git$
@@ -178,6 +179,7 @@ linters:
           files:
             - "$all"
             - "!**/internal/directapply/*.go"
+            - "!**/cmd/applier/*.go"
           deny:
             - pkg: github.com/ConfigButler/gitops-reverser/internal/directapply$
               desc: Only the protocol (internal/directapply/protocol) and the judge cross to the operator

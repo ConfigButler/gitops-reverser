@@ -55,7 +55,7 @@ var _ = Describe("Applier claim schema", func() {
 			Spec: configbutleraiv1alpha3.DirectClaimSpec{
 				KubeProviderRef: meta.NamespacedObjectReference{Name: "hub"},
 				URL:             "http://applier.example:8080",
-				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: configbutleraiv1alpha3.DirectClaimHMAC{
+				Auth: configbutleraiv1alpha3.DirectClaimAuth{HMAC: &configbutleraiv1alpha3.DirectClaimHMAC{
 					SecretRef: meta.LocalObjectReference{Name: "applier-hmac"},
 				}},
 			},
@@ -141,6 +141,51 @@ var _ = Describe("Applier claim schema", func() {
 			To(MatchError(ContainSubstring("spec.kubeProviderRef is immutable")))
 		Expect(update(directClaim, func() {
 			directClaim.Spec.CatchUpAfter = &metav1.Duration{Duration: time.Minute}
+		})).To(Succeed())
+	})
+
+	It("takes exactly one way to authenticate to a DirectApplier", func() {
+		token := direct("direct-token")
+		token.Spec.Auth = configbutleraiv1alpha3.DirectClaimAuth{
+			ServiceAccountToken: &configbutleraiv1alpha3.DirectClaimServiceAccountToken{},
+		}
+		Expect(create(token)).To(Succeed())
+
+		neither := direct("direct-no-auth")
+		neither.Spec.Auth = configbutleraiv1alpha3.DirectClaimAuth{}
+		Expect(create(neither)).To(MatchError(ContainSubstring("exactly one of hmac and serviceAccountToken")))
+
+		both := direct("direct-both-auth")
+		both.Spec.Auth.ServiceAccountToken = &configbutleraiv1alpha3.DirectClaimServiceAccountToken{}
+		Expect(create(both)).To(MatchError(ContainSubstring("exactly one of hmac and serviceAccountToken")))
+	})
+
+	It("keeps a DirectApplier on the folder it applied, and bounds its timeout", func() {
+		update := func(obj client.Object, mutate func()) error {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			mutate()
+			return k8sClient.Update(ctx, obj)
+		}
+		applier := &configbutleraiv1alpha3.DirectApplier{
+			ObjectMeta: metav1.ObjectMeta{Name: "direct-applier-immutable", Namespace: "default"},
+			Spec: configbutleraiv1alpha3.DirectApplierSpec{
+				Repository: "https://git.example/team.git", Branch: "main", Path: "apps",
+			},
+		}
+		Expect(create(applier)).To(Succeed())
+		Expect(applier.Spec.Timeout).To(HaveValue(Equal(metav1.Duration{Duration: 5 * time.Minute})))
+		Expect(update(applier, func() { applier.Spec.Path = "other" })).
+			To(MatchError(ContainSubstring("spec.path is immutable")))
+		Expect(update(applier, func() { applier.Spec.Branch = "other" })).
+			To(MatchError(ContainSubstring("spec.branch is immutable")))
+		Expect(update(applier, func() { applier.Spec.Repository = "https://git.example/other.git" })).
+			To(MatchError(ContainSubstring("spec.repository is immutable")))
+		Expect(update(applier, func() { applier.Spec.Timeout = &metav1.Duration{Duration: 2 * time.Hour} })).
+			To(MatchError(ContainSubstring("spec.timeout must be a Go duration from 10s to 1h")))
+		Expect(update(applier, func() {
+			applier.Spec.Timeout = &metav1.Duration{Duration: 10 * time.Minute}
+			applier.Spec.Prune = true
+			applier.Spec.ServiceAccountName = "deployer"
 		})).To(Succeed())
 	})
 

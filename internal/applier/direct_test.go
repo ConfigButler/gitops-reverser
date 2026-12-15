@@ -55,12 +55,14 @@ type stubApplier struct {
 	report []protocol.Event
 	// run, when set, answers GET runs/{its id}.
 	run *protocol.Run
+	// token, when set, is the bearer token every call must present, in place of a signature.
+	token string
 }
 
 func (s *stubApplier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	if r.Header.Get(SignatureHeader) != Sign([]byte(applierKey), body) {
-		http.Error(w, "bad signature", http.StatusUnauthorized)
+	if !s.authentic(r, body) {
+		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
 	s.mu.Lock()
@@ -101,6 +103,14 @@ func (s *stubApplier) serveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(s.run)
+}
+
+// authentic reports whether a call carries the stub's token, or else a signature with the shared key.
+func (s *stubApplier) authentic(r *http.Request, body []byte) bool {
+	if s.token != "" {
+		return r.Header.Get("Authorization") == "Bearer "+s.token && r.Header.Get(SignatureHeader) == ""
+	}
+	return r.Header.Get(SignatureHeader) == Sign([]byte(applierKey), body)
 }
 
 // answerApply answers an apply: with its report when one is set, otherwise with applyStatus alone.
@@ -144,7 +154,7 @@ func newApplierFixture(t *testing.T, secretData map[string][]byte) (*Direct, *st
 		Spec: v1alpha3.DirectClaimSpec{
 			KubeProviderRef: meta.NamespacedObjectReference{Name: "local"},
 			URL:             srv.URL + "/appliers/web",
-			Auth: v1alpha3.DirectClaimAuth{HMAC: v1alpha3.DirectClaimHMAC{
+			Auth: v1alpha3.DirectClaimAuth{HMAC: &v1alpha3.DirectClaimHMAC{
 				SecretRef: meta.LocalObjectReference{Name: "signing"},
 			}},
 		},

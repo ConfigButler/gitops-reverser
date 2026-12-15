@@ -136,6 +136,9 @@ type Dispatcher struct {
 	// report can name an object of a kind no event showed the resource of. Nil leaves such an object
 	// held until an event names it.
 	ApplierDiscovery func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error)
+	// DirectAccess is how a DirectApplier is reached: the client that trusts its certificate, and the
+	// token presented to it.
+	DirectAccess DirectAccess
 
 	runMu    sync.RWMutex
 	run      context.Context
@@ -265,7 +268,7 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 				d.readsApplied(ctx, direct, req.Applier.Cluster)
 				direct.Resume(applierName(req.Applier), Ask{
 					Commit: req.Recovered.Commit, Reason: req.Recovered.Reason, Token: req.Recovered.Token,
-					Reports: req.Reports, Follow: ctx, Abandoned: req.Abandoned,
+					Reports: req.Reports, Follow: ctx, Abandoned: req.Abandoned, Files: req.Files,
 				})
 			}
 			op := &operation{applier: applier, ref: applierName(req.Applier), started: recoveredStarted(req), log: log}
@@ -412,7 +415,7 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,
 		InControl: func(ctx context.Context) error { return d.claimInControl(ctx, req.Applier.ApplierClaim) },
-		Reports:   req.Reports, Follow: follow, Abandoned: req.Abandoned,
+		Reports:   req.Reports, Follow: follow, Abandoned: req.Abandoned, Files: req.Files,
 	})
 	switch {
 	case errors.Is(err, errStale):
@@ -452,7 +455,7 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 // the control cluster, or one over the client of the cluster the applier lives in.
 func (d *Dispatcher) clientOf(ctx context.Context, ref git.ApplierRef) (Client, error) {
 	if ref.Kind == v1alpha3.ApplierKindDirect {
-		direct := NewDirect(d.reader)
+		direct := NewDirectWith(d.reader, d.DirectAccess)
 		direct.Now = d.Now
 		return direct, nil
 	}
