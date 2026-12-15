@@ -202,25 +202,18 @@ data:
 		show()
 	})
 
-	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. The
-	// ConfigMap that is edited is applied last.
+	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
+	// are ServiceAccounts, which are applied before the ConfigMap that is edited, and which the GitTarget does not
+	// watch: without audit, each event it does watch waits out --author-attribution-grace.
 	It("keeps an edit made while an apply writes the older value over it", func() {
 		By("pushing a commit with many more objects")
-		var many strings.Builder
+		var many []string
 		for i := range 100 {
-			fmt.Fprintf(
-				&many,
-				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a-many-%03d\n  namespace: %s\n---\n",
-				i,
-				testNs,
-			)
+			many = append(many, fmt.Sprintf(
+				"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: many-%03d\n  namespace: %s\n", i, testNs))
 		}
-		pushed := pushFileFromOutside(
-			repo,
-			gitPath+"/many.yaml",
-			many.String(),
-			"e2e: another writer adds many objects",
-		)
+		pushed := pushFileFromOutside(repo, gitPath+"/many.yaml", strings.Join(many, "---\n"),
+			"e2e: another writer adds many objects")
 		applyConfigMap(testNs, "folder-apply-third-edit")
 
 		By("editing the ConfigMap with kubectl while that commit is applied")
@@ -374,7 +367,7 @@ spec:
 
 // deployFolderApply runs folder-apply in the operator's namespace, over plain HTTP, with what it needs: read
 // FolderAppliers and write their status, check its callers (system:auth-delegator), and write
-// ConfigMaps in namespace. GitOps Reverser's ServiceAccount may ask the FolderAppliers of namespace.
+// ConfigMaps and ServiceAccounts in namespace. GitOps Reverser's ServiceAccount may ask the FolderAppliers of namespace.
 func deployFolderApply(namespace string) {
 	GinkgoHelper()
 	name := folderApplyService
@@ -417,7 +410,7 @@ metadata:
   namespace: %[2]s
 rules:
   - apiGroups: [""]
-    resources: [configmaps]
+    resources: [configmaps, serviceaccounts]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
