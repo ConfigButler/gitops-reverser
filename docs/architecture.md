@@ -416,7 +416,8 @@ published, so edits made while the operator was down reach Git first.
 **The dispatcher carries out one attempt off the queue.** It checks again that the applier applies
 this repository and branch, has a Flux `GitRepository` fetch the commit, resumes the `Kustomization`
 with a request token and suspends it again, sets an `Application` operation pinned to the commit, or sends
-a `FolderApplier` the commit's files. It records the operation on the claim's `status.operation`, never retries on its own, and reports back;
+a `FolderApplier` the commit's files. It records the operation on the claim's `status.operation`, never
+retries on its own, and reports back;
 the worker decides any retry. See [the applier claim](design/apply-trigger.md).
 
 **folder-apply is a process of its own.** It is `kubectl apply -k` behind one HTTP call, and its bar is Flux: it
