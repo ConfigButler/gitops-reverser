@@ -1,8 +1,9 @@
 # GitOps Reverser architecture
 
 GitOps Reverser watches a Kubernetes API and writes what it observes to Git, as commits by the people
-who made each change. Flux or Argo CD can apply the same folders back; GitOps Reverser then decides
-when they apply, so an edit made in the API is never reverted before it reaches Git.
+who made each change. Flux, Argo CD or GitOps Reverser's own applier, folder-apply, can apply the same
+folders back; GitOps Reverser then decides when they apply, so an edit made in the API is never reverted
+before it reaches Git.
 
 This page names what the design is built from: the inputs it reads, the assumptions it takes about
 them, and the few rules every part follows. It describes the operator as it is today. Reference
@@ -19,16 +20,23 @@ source of object state. Git is a mirror of the API's desired state, and GitOps R
 as object state. Other authors may push to the same branch, and their commits stay; only where an API
 edit and a Git commit touch the same object does the API's version win.
 
-**GitOps Reverser writes Git; Flux or Argo CD deploys.** It never puts the cluster in line with Git,
+**GitOps Reverser writes Git; an applier deploys.** It never puts the cluster in line with Git,
 and never works out what an object should be. Where a folder is applied back, it decides only when the
-applier applies.
+applier applies. folder-apply is an applier like the others: a process of its own, which holds the write
+access to the cluster, where GitOps Reverser holds the Git credentials.
 
 **Audit decides who wrote a version, never what changed.** The audit fact of a write names its author.
-For a folder that is applied back, it also decides whether a write is the applier's. Object content
-comes from the watch alone.
+For a folder that Flux or Argo CD applies back, it also decides whether a write is the applier's;
+folder-apply says itself what it wrote. Object content comes from the watch alone.
+
+**Applying back requires audit, whichever applier it is.** Until a cluster's facts arrive, no apply is asked
+for (`AuditRequired`).
 
 **A write by the applier is never an edit.** Its content is from a commit Git already holds, so it is
 never mirrored.
+
+**An object belongs to one applier.** In a folder that is applied back, what another applier does to an
+object is not mirrored. Nothing changes hands by itself.
 
 **One branch worker owns a branch, and handles its events one at a time.** Live events, snapshots,
 saves, refreshes and push hints for one branch enter one FIFO queue, on one goroutine, which owns the
@@ -55,11 +63,11 @@ Everything GitOps Reverser does is a function of these inputs. Nothing else is r
 |---|---|---|---|
 | **Discovery** (`CustomResourceDefinition`, `APIService`) | which types exist, their scope and preferred version | yes | what can be watched; a group that blinks out keeps its last facts for a grace period, so a discovery wobble never deletes from Git |
 | **Watch**, one per `(GitTarget, type, namespace)` with `sendInitialEvents=true` | what each object is now, and each change while connected | yes | object state, and the order of one collection's changes |
-| **Audit facts**, posted to `/audit-webhook/<audit-route>` | who made a write | for applying back, and for authors | the author of a version, and whether a write is the applier's |
+| **Audit facts**, posted to `/audit-webhook/<audit-route>` | who made a write | for applying back, and for authors | the author of a version, and whether a write is Flux's or Argo CD's |
 | **The Git remote**: ref advertisements, fetches, push answers | where each branch is, and what others pushed | yes | the branch tip, through a compare-and-swap push |
 | **Push hints** (a `GitReceiver` delivery, a Flux source that fetched another commit) | that a branch may have moved | no | nothing on their own: a hint only makes the worker read the advertisement |
 | **The configuration objects** (the `configbutler.ai` kinds) | what to mirror, where, with which credentials | yes | intent; checked in status by reconcilers, never at admission |
-| **The applier** (a Flux `Kustomization` or Argo CD `Application`, through its claim) | what it applies, who it writes as, and how an apply ended | for applying back | its own report of an apply's end, and its configured identity |
+| **The applier** (a Flux `Kustomization`, an Argo CD `Application` or a `FolderApplier`, through its claim) | what it applies, who it writes as, and how an apply ended | for applying back | its own report of an apply's end, its configured identity, and folder-apply's list of what it wrote |
 
 The two Kubernetes paths are kept apart on purpose. Watch carries the object, audit carries a name, and
 they meet in one place: the resolver that joins a watch event to its fact. Audit never creates or
@@ -102,7 +110,8 @@ consequence is named, and [what-we-do-not-do.md](what-we-do-not-do.md) records t
    is deployed, so GitOps Reverser does not defend against it.
 6. **A held applier applies only when asked, and reports how its apply ended.** A `Kustomization` held
    suspended and an `Application` with automated sync off apply nothing on their own, apply the commit
-   they were asked for, and report the end. Someone who resumes one by hand takes over that decision.
+   they were asked for, and report the end. Someone who resumes one by hand takes over that decision. A
+   `FolderApplier` has no schedule to hold.
 7. **The configuration is what the operator meant.** Audit routes, grants and appliers are set up
    correctly. A folder is applied only by the applier its `GitTarget` declares; an undeclared applier is
    tolerated in narrow cases only.
@@ -133,7 +142,7 @@ flowchart LR
         BW["Branch worker<br/>one queue per branch"]
     end
     GIT[("Git branch")]
-    APPLIER["Flux / Argo CD"]
+    APPLIER["Flux, Argo CD<br/>or folder-apply"]
 
     API -->|watch events| WATCH --> FILTER --> RESOLVE --> BW
     API -.->|audit events| AUDIT -.-> RESOLVE
@@ -164,7 +173,7 @@ history, and otherwise replays current state, which a snapshot reconciles
 
 ## Configuration model
 
-Ten kinds, group `configbutler.ai`, version `v1alpha3`, all namespaced except `ClusterWatchRule`:
+Thirteen kinds, group `configbutler.ai`, version `v1alpha3`, all namespaced except `ClusterWatchRule`:
 
 | Kind | Role |
 |---|---|
@@ -176,8 +185,11 @@ Ten kinds, group `configbutler.ai`, version `v1alpha3`, all namespaced except `C
 | `GitBranch` | one branch of that repository, held for every `GitTarget` that writes it |
 | `GitReceiver` | the endpoint a Git host's push webhook calls |
 | `CommitRequest` | a one-shot "save my open window now", with an optional message |
+| `CommitWindow` | the record of one commit window, written by GitOps Reverser |
 | `FluxClaim` | the Flux `Kustomization` GitOps Reverser holds suspended and asks to apply |
 | `ArgoCDClaim` | the Argo CD `Application` whose automated sync it holds off, and whose syncs it starts |
+| `FolderApplyClaim` | the `FolderApplier` it asks to apply |
+| `FolderApplier` | one folder that folder-apply applies, as whom, and with which decryption key; reconciled by folder-apply, and never read by GitOps Reverser |
 
 Connections are namespaced because a credential belongs in the namespace of whoever owns it, which lets
 a team start mirroring without a platform admin. Grants on each connection (`allowedGitTargets`,
@@ -223,7 +235,8 @@ patches, a duplicate identity, invalid YAML) refuses the whole folder with `GitP
 a person fixes it. The gate reads structure only, never discovery, so a discovery blink cannot refuse a
 folder. A write-boundary refusal is narrower: the folder is fine, but one edit has nowhere to land, and
 `spec.onRefusal: Reapply` can ask the applier to put the cluster back. In a folder applied back, an
-object another applier owns (Flux's owner labels, Argo CD's tracking annotation) is left alone. See
+object another applier owns (Flux's owner labels, Argo CD's tracking annotation, folder-apply's
+`configbutler.ai/folder-applier`) is left alone. See
 [the support contract](design/support-boundary/support-contract.md) and
 [reconcile via watchlist mark and sweep](spec/reconcile-via-watchlist-mark-and-sweep.md).
 
@@ -259,7 +272,7 @@ that certificate is not bound to one route, so routes are not a tenant boundary
 ### Audit decides who wrote a version
 
 For a folder an applier applies back, the worker makes one judgement about each write: whether it is
-the applier's.
+the applier's. For Flux and Argo CD, the audit fact says so:
 
 - **Who the applier writes as is read from the applier.** For Flux: the ServiceAccount
   `spec.serviceAccountName` names, else the user of the `spec.kubeConfig` Secret's kubeconfig, else
@@ -280,8 +293,14 @@ the applier's.
   reverted value of the first, and is mirrored as it came: Git and the cluster end with the older
   value.
 
+**folder-apply lists its writes.** Its answer names the uid and `resourceVersion` of every version an apply
+made, and the uid of every object it deleted, so nobody has to know who it writes as. The answer comes when
+the apply has ended, and the watch can be faster. So the worker holds the live events of that applier's
+folders while the apply runs, which delays nothing, since nothing is pushed then. A listed version is the
+applier's. Every other write is an edit, with the author its audit fact names.
+
 Code: [applier_writes.go](../internal/git/applier_writes.go),
-[writers.go](../internal/applier/writers.go). Direction:
+[writers.go](../internal/applier/writers.go), [applier_reports.go](../internal/git/applier_reports.go). Direction:
 [every change has an author](future/direction-every-change-has-an-author.md).
 
 ### Author and committer identity in Git
@@ -354,10 +373,10 @@ be written.
 
 ## Applying back
 
-A `GitTarget` that names a `FluxClaim` or `ArgoCDClaim` is applied back. The claim holds its applier
-(a `Kustomization` suspended, an `Application` with automated sync off), and the branch worker asks it
-to apply. Only the worker can decide when, because only it holds the edits that are live and not yet
-in Git.
+A `GitTarget` that names a `FluxClaim`, `ArgoCDClaim` or `FolderApplyClaim` is applied back. The claim
+holds its applier (a `Kustomization` suspended, an `Application` with automated sync off; a `FolderApplier`
+needs no holding), and the branch worker asks it to apply. Only the worker can decide when, because only it
+holds the edits that are live and not yet in Git.
 
 **Flush, then ask, then hold.** When an apply comes due, the worker closes the windows the apply would
 overwrite, pushes every write decided so far, and asks every applier with an apply due to apply that
@@ -396,16 +415,28 @@ published, so edits made while the operator was down reach Git first.
 
 **The dispatcher carries out one attempt off the queue.** It checks again that the applier applies
 this repository and branch, has a Flux `GitRepository` fetch the commit, resumes the `Kustomization`
-with a request token and suspends it again, or sets an `Application` operation pinned to the commit. It
-records the operation on the claim's `status.operation`, never retries on its own, and reports back;
+with a request token and suspends it again, sets an `Application` operation pinned to the commit, or sends
+a `FolderApplier` the commit's files. It records the operation on the claim's `status.operation`, never retries on its own, and reports back;
 the worker decides any retry. See [the applier claim](design/apply-trigger.md).
+
+**folder-apply is a process of its own.** It is `kubectl apply -k` behind one HTTP call, and its bar is Flux: it
+builds, orders, prunes and decrypts as kustomize-controller does, and accepts the same limits. The request
+carries the files the build reads, as Git holds them, so folder-apply needs no Git credential. An encrypted
+file is sent encrypted, and folder-apply alone reads the key that opens it. GitOps Reverser proves who it is
+with its ServiceAccount token, and RBAC on the `FolderApplier` decides whether it may ask.
+
+**One applier per object.** folder-apply writes the name of its `FolderApplier` on each object, as Flux and
+Argo CD mark theirs. An apply that meets an object of another `FolderApplier` fails and changes nothing of
+it, and a prune leaves it alone. A person moves an object, in two commits, by naming the old owner in
+`spec.takeOverFrom`. See [bi-directional GitOps with folder-apply](bi-directional-folder-apply.md) and
+[its protocol](future/folder-apply-protocol.md).
 
 ***
 
 ## Render fidelity
 
-GitOps Reverser renders a folder with its own kustomize build, but Flux or Argo CD may apply it with
-context the folder does not hold: a Flux `postBuild.substitute` value for a `${var}` token, or an
+GitOps Reverser renders a folder with its own kustomize build, which is also folder-apply's. Flux or Argo CD
+may apply it with context the folder does not hold: a Flux `postBuild.substitute` value for a `${var}` token, or an
 Argo CD `spec.source.kustomize` override. Mirroring the live value would replace the token in Git.
 
 **Every write checks its own document.** Each rendered `${...}` value is compared with the sanitized
@@ -440,7 +471,8 @@ label. The instrument list, queries and alerts are in [interpreting-metrics.md](
 - **No restart recovery beyond fresh snapshots** (assumption 8). Resume cursors are best effort.
 - **GitOps Reverser is the only path to a deployment** for a folder applied back: while it is down, a
   Git push reaches the cluster only through a manual sync or `flux resume`.
-- **Only Flux and Argo CD can be appliers,** and an applier identity must be readable.
+- **Only Flux, Argo CD and folder-apply can be appliers.** The identity Flux or Argo CD writes as must be
+  readable.
 - **An apply cannot reserve time.** An edit made during an apply is reverted on the cluster until the
   `Repair` lands, and a second edit to the same object before then loses the first.
 - **The hold is branch-wide.** Every `GitTarget` and save on the branch waits for the slowest apply,

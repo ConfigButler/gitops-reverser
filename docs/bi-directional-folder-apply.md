@@ -1,0 +1,385 @@
+# Bi-directional GitOps with folder-apply
+
+This page is for a folder that GitOps Reverser writes and folder-apply, GitOps Reverser's own applier,
+applies. [Bi-directional GitOps](bi-directional.md) explains the model; this page is the complete
+setup: install it, let audit events arrive, apply a first folder, decrypt, and move an object between
+folders.
+
+folder-apply is `kubectl apply -k` behind one HTTP call. GitOps Reverser sends a commit's files, and
+folder-apply answers once the apply has ended: whether it succeeded, and what it wrote. It applies only
+when asked. Each folder is a `FolderApplier`, and a `FolderApplyClaim` is how a `GitTarget` asks one.
+
+## Flux or folder-apply?
+
+folder-apply does what a Flux `Kustomization` does for a folder that GitOps Reverser writes, and no more.
+
+| | Flux | folder-apply |
+| --- | --- | --- |
+| Gets the files from | Its own fetch of the repository | The request, so it holds no Git credential |
+| Between applies | Is held suspended by the `FluxClaim` | Does nothing |
+| Builds, orders, prunes, decrypts | Yes | The same way, with age keys only |
+| Helm, `dependsOn`, `postBuild`, health checks, notifications, remote clusters | Yes | No |
+| Applies folders that nobody mirrors | Yes | No: it never applies on its own |
+| Needs the cluster's audit events | Yes | Yes |
+
+Take Flux when you already run it. Take folder-apply when the folders GitOps Reverser writes are all you
+apply, and you would install Flux for them alone.
+
+## Install it
+
+folder-apply is a Deployment of its own in the GitOps Reverser chart, off by default. It holds the write
+access to the cluster, and GitOps Reverser's pod holds the Git credentials. cert-manager mints its
+certificate.
+
+```yaml
+# values.yaml
+folderApply:
+  enabled: true
+attribution:
+  enabled: true                # applying a folder back needs audit
+queue:
+  redis:
+    addr: valkey.gitops-reverser.svc:6379
+kubeProvider:                  # team-a mirrors team-a, and has it applied back
+  allowedGitTargets:
+    - consumerNamespaces: {from: Names, names: [team-a]}
+      sourceNamespaces: ["{consumer.namespace}"]
+  allowedApplierClaims:
+    - consumerNamespaces: {from: Names, names: [team-a]}
+      applierNamespaces: ["{consumer.namespace}"]
+```
+
+**What it may write is your choice, and nothing by default.** There are two ways:
+
+- **A ServiceAccount per team,** which the example below uses. `spec.serviceAccountName` names one in the
+  `FolderApplier`'s namespace, and folder-apply impersonates it for every read and write of an apply. A
+  folder then holds what that team may write, and no more.
+- **One ClusterRole for folder-apply itself,** with `folderApply.clusterRole.create: true`. Its default
+  rules write every resource. A `FolderApplier` without `spec.serviceAccountName` can then write in any
+  namespace, so whoever may create one can too. Use it on a cluster that one team owns.
+
+## Let the audit events arrive
+
+Audit has to work, as for Flux and Argo CD. It names who made each edit, and GitOps Reverser asks for no
+apply until the first fact arrives.
+
+Set up [the API server's audit webhook](attribution-setup-guide.md), at `RequestResponse` level for the
+types the folder holds. Then check that the facts arrive:
+
+```bash
+kubectl get kubeprovider local -n gitops-reverser
+# The FactsReceived column says True.
+```
+
+Without them the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied.
+folder-apply is no way around that:
+[what we do not do](what-we-do-not-do.md#apply-a-folder-back-on-a-cluster-that-sends-no-audit-events) says why.
+
+## A complete example
+
+One folder, `apps/checkout` on branch `main` of `github.com/acme/platform`. A unit test holds every object
+below to the API types and to each other ([what the tests prove](#what-the-tests-prove)).
+
+The applier side: what to apply, as whom, and with which key. The first `Role` is what the folder may
+hold, and the second is what folder-apply itself needs in this namespace.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplier
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  repository: https://github.com/acme/platform
+  branch: main
+  path: apps/checkout
+  serviceAccountName: deployer
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deployer
+  namespace: team-a
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deployer
+  namespace: team-a
+rules:
+  - apiGroups: ["", apps]
+    resources: [configmaps, secrets, services, deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deployer
+  namespace: team-a
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: deployer}
+subjects:
+  - {kind: ServiceAccount, name: deployer, namespace: team-a}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: folder-apply
+  namespace: team-a
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    resourceNames: [deployer]
+    verbs: [impersonate]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [sops-age]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: folder-apply
+  namespace: team-a
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: folder-apply}
+subjects:
+  - {kind: ServiceAccount, name: gitops-reverser-folder-apply, namespace: gitops-reverser}
+```
+
+The GitOps Reverser side: the repository, the folder, what it mirrors, and the claim that asks the
+`FolderApplier`. The chart declares the `local` `KubeProvider` with the values above.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: GitProvider
+metadata:
+  name: platform
+  namespace: team-a
+spec:
+  url: git@github.com:acme/platform.git
+  secretRef:
+    name: platform-git
+---
+apiVersion: configbutler.ai/v1alpha3
+kind: GitBranch
+metadata:
+  name: platform-main
+  namespace: team-a
+spec:
+  gitProviderRef:
+    name: platform
+  branch: main
+---
+apiVersion: configbutler.ai/v1alpha3
+kind: GitTarget
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  gitBranchRef:
+    name: platform-main
+  kubeProviderRef:
+    name: local
+    namespace: gitops-reverser
+  path: apps/checkout
+  encryption:
+    provider: sops
+    age:
+      enabled: true
+      recipients:
+        publicKeys: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]
+  applierClaimRef:
+    kind: FolderApplyClaim
+    name: checkout
+---
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplyClaim
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  kubeProviderRef:             # the cluster the FolderApplier applies to
+    name: local
+    namespace: gitops-reverser
+  folderApplierRef:
+    name: checkout
+---
+apiVersion: configbutler.ai/v1alpha3
+kind: WatchRule
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  gitTargetRef:
+    name: checkout
+  rules:
+    - apiGroups: ["", apps]
+      resources: [configmaps, secrets, services, deployments]
+      objectSelector:
+        matchLabels:
+          app.kubernetes.io/part-of: checkout
+```
+
+**The label selector keeps the key out of Git.** Without it the rule would mirror every `Secret` of
+`team-a`: the Git credential, and the private age key itself. Both would be committed, encrypted. Give
+the folder's own objects that label, or an edit of them is not seen.
+
+To have a push applied within seconds, point [the Git host's push webhook](push-webhook.md) at GitOps
+Reverser too.
+
+## Apply a first folder
+
+1. Make the age key, and store its private half where only folder-apply reads it. Keep a copy outside the
+   cluster: nothing can open the files without it.
+
+   ```bash
+   age-keygen -o checkout.agekey
+   kubectl create secret generic sops-age -n team-a --from-file=checkout.agekey
+   ```
+
+2. Put the public key it printed in the `GitTarget`'s `publicKeys`, and apply the objects of
+   [the example](#a-complete-example).
+3. Check that the applier is found, and that the folder is bound to it:
+
+   ```bash
+   kubectl get folderapplier,folderapplyclaim,gittarget -n team-a
+   ```
+
+   The `FolderApplyClaim` is `Ready`, and the `FolderApplier` shows the commit of its first apply as
+   `Succeeded`: a newly named applier is asked to apply the tip once.
+4. Push a change to `apps/checkout`. The next apply brings it to the cluster, and the claim says which
+   commit it was, and why:
+
+   ```bash
+   kubectl get folderapplyclaim checkout -n team-a -o jsonpath='{.status.operation}{"\n"}'
+   ```
+
+5. Change the same object with `kubectl edit`. GitOps Reverser commits the edit, with you as its author.
+   No apply follows, since the cluster already runs it.
+
+## Encrypted files
+
+folder-apply opens what SOPS encrypted as Flux does: `spec.decryption` has the same fields, and the
+`Secret` the same layout, so one written for a `Kustomization` works as it is. Every entry whose name ends
+in `.agekey` holds private age keys. [What is decrypted](configuration.md#encrypted-files-specdecryption)
+is listed with the field.
+
+**Only folder-apply reads the private key,** at each apply that meets an encrypted file. GitOps Reverser
+needs the public key alone. It sends an encrypted file as Git holds it, and encrypts an edit made with
+`kubectl` for `publicKeys` before it commits it. Two things can undo that separation:
+
+- A `GitTarget` that takes its recipients from the same `Secret` (`extractFromSecret`) has GitOps Reverser
+  read it. `publicKeys`, as in the example, does not.
+- GitOps Reverser's ServiceAccount can `get` any `Secret` by name
+  ([what `selected` does not remove](rbac.md#what-selected-does-not-remove)). It does not read this one,
+  and RBAC does not stop it.
+
+**Without a working key nothing is written.** The apply fails with `BuildFailed`, and the reason names the
+file:
+
+```text
+apps/checkout/db.sops.yaml (v1/Secret/team-a/db): no age key of Secret team-a/sops-age opens it
+```
+
+**A decrypted value stays out of every status and log.** An API server can quote a value it refuses. For a
+`Secret`, and for anything decrypted, the reason says which field was refused, and leaves the message out.
+
+Only `Secret`s, and the types in [`--additional-sensitive-resources`](sops-age-guide.md), are written
+encrypted. An encrypted object of another kind is applied, and an edit of it is not mirrored. An edit of an
+object that an encrypted patch changes is refused, as GitOps Reverser cannot see what the patch holds.
+
+## Move an object to another folder
+
+Each object folder-apply writes names its `FolderApplier`, in the annotation
+`configbutler.ai/folder-applier`. One `FolderApplier` never takes another's object by itself: that apply
+fails with `OwnedByAnother`, and names the owner. So a person moves an object, in two commits.
+
+To move `Deployment` `worker` from `apps/checkout` to `apps/jobs`:
+
+1. **Add it to the new folder.** First let the new `FolderApplier` take from the old one:
+
+   ```yaml
+   # FolderApplier team-a/jobs
+   spec:
+     takeOverFrom: [team-a/checkout]
+   ```
+
+   Then commit `worker.yaml` to `apps/jobs`, and leave it in `apps/checkout`. The apply of `jobs` takes
+   the running object over. From then on the applies of `checkout` fail with `OwnedByAnother`.
+2. **Remove it from the old folder,** in a second commit, once `worker` names its new owner:
+
+   ```bash
+   kubectl get deployment worker -n team-a \
+     -o jsonpath='{.metadata.annotations.configbutler\.ai/folder-applier}{"\n"}'
+   # team-a/jobs
+   ```
+
+   The prune of `checkout` sees the other owner, and leaves the object alone.
+
+Then empty `takeOverFrom`. The object keeps its `uid` throughout, so nothing restarts.
+
+**A move in one commit can delete the object and create it again.** Without the name in `takeOverFrom` it
+always does: `jobs` is refused until the prune of `checkout` has deleted the object, and then creates a new
+one. With the name, it depends on which of the two folders is applied first. What that costs:
+
+| What moves | What is lost |
+| --- | --- |
+| A `Deployment` or `StatefulSet` | Every pod stops at once, and the service is down until new ones are ready |
+| A `PersistentVolumeClaim` | Its data, when the volume's reclaim policy is `Delete`, as it is for most storage classes |
+| A `Service` of type `LoadBalancer` | Its address, and whatever points at it |
+| A custom resource | Whatever its controller deletes with it: a database, a bucket, a certificate |
+
+To keep one object from ever being pruned, annotate it `configbutler.ai/prune: disabled`.
+
+## When an apply fails
+
+`status.operation` of the `FolderApplier` says why, as a `cause` and in words. The claim repeats the words.
+GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs no other step.
+
+| `cause` | What to do |
+| --- | --- |
+| `BuildFailed` | Build the folder with `kustomize build`. For an encrypted file, check the key in `spec.decryption`'s `Secret` and folder-apply's `get` on it |
+| `WriteRefused` | Read the reason: an invalid object, a missing permission of the ServiceAccount, or an object still being deleted |
+| `OwnedByAnother` | [Move the object](#move-an-object-to-another-folder), or drop it from one of the two folders |
+| `PruneFailed` | Every write succeeded. Look at what refuses the delete |
+| `TimedOut` | Raise `spec.timeout`, or look at the `Namespace` or CRD that does not become ready |
+| `TooLarge` | Split the folder, with a `FolderApplier` for each part: one holds about 7,000 objects |
+| `NoAnswer`, `StateNotStored`, `Interrupted` | Nothing, when it passes: the API server or folder-apply was away |
+
+| Condition | Cause | Fix |
+| --- | --- | --- |
+| `GitTarget` `ApplierClaimReady=False`, `AuditRequired` | No audit fact has arrived on the `KubeProvider`'s route | [Let the audit events arrive](#let-the-audit-events-arrive) |
+| `FolderApplyClaim` `Configured=False`, `FolderApplyNotInstalled` | The chart does not run folder-apply | Set `folderApply.enabled` |
+| `FolderApplyClaim` `Configured=False`, `DescribeRefused` | No such `FolderApplier` in this namespace, or RBAC does not let GitOps Reverser ask it | Create it, or keep `folderApply.allowOperator` on |
+| `GitTarget` `ApplierClaimReady=False`, `SourceMismatch` | The `FolderApplier` applies another repository or branch | Create a `FolderApplier` with the right ones; they are immutable |
+
+## What to know before you rely on it
+
+Every limit here is one Flux has too, or is listed in
+[what we do not do](what-we-do-not-do.md).
+
+- **An edit made during an apply can be reverted on the cluster for a moment.** Git gets the edit, and a
+  `Repair` puts it back ([the life of an apply](bi-directional.md#the-life-of-an-apply)).
+- **Nothing recovers an apply after a crash.** When folder-apply stops in one, GitOps Reverser asks again.
+  When GitOps Reverser starts on a cluster where an apply stopped half way, it mirrors what it finds, so
+  the part of the commit that was not applied can be reverted in Git. The commit stays in the history.
+- **One replica serves every `FolderApplier`,** 4 applies at once. A restart waits for a running apply.
+- **Deleting a `FolderApplier` deletes nothing in the cluster.**
+- **It applies to the cluster it runs in.**
+
+## What the tests prove
+
+| Covered | Where |
+| --- | --- |
+| The [complete example](#a-complete-example) decodes strictly, its objects name each other, and its `Role`s hold what folder-apply needs | [`folder_apply_guide_test.go`](../internal/applier/folder_apply_guide_test.go) |
+| Without audit facts the `GitTarget` is `AuditRequired`, and no apply is asked for | [`gittarget_applier_claim_test.go`](../internal/controller/gittarget_applier_claim_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [Manager folder-apply](../test/e2e/folder_apply_e2e_test.go) |
+| What Flux decrypts is decrypted; a missing or wrong key names the file and writes nothing; no reason holds a decrypted value, when SOPS, kustomize or the API server quotes one | [`decrypt_test.go`](../internal/folderapply/decrypt_test.go) |
+| A move in two commits keeps the object's `uid`; after one in a single commit the object exists | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
+| A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
+| An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
+
+`E2E_LABEL_FILTER=folder-apply task test-e2e` runs the Manager folder-apply rows, and prints what Git
+and the cluster hold after each step.

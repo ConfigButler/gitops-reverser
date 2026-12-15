@@ -2008,7 +2008,7 @@ Git-host configuration. Seconds-fresh is the job of the
 
 ### Who applies this folder (`spec.applierClaimRef`)
 
-Set this only when Flux, Argo CD or the `FolderApplier` applies the folder this `GitTarget` writes. A folder nothing
+Set this only when Flux, Argo CD or folder-apply applies the folder this `GitTarget` writes. A folder nothing
 applies, and every folder Flux or Argo CD applies that GitOps Reverser does not write, needs no
 applier claim: leave the field out, and GitOps Reverser never touches Flux or Argo CD.
 
@@ -2024,9 +2024,9 @@ folder-apply, GitOps Reverser's own applier, over HTTP ([below](#folder-apply-fo
 namespace.
 [Bi-directional GitOps](bi-directional.md) is the model, and the complete setups, with the
 lifecycle of an apply, every condition reason and the permissions, are
-[bi-directional GitOps with Flux](bi-directional-flux.md) and
-[bi-directional GitOps with Argo CD](bi-directional-argocd.md). The reason it has to be this way is
-the [applier claim design](design/apply-trigger.md).
+[bi-directional GitOps with Flux](bi-directional-flux.md),
+[with Argo CD](bi-directional-argocd.md) and [with folder-apply](bi-directional-folder-apply.md). The
+reason it has to be this way is the [applier claim design](design/apply-trigger.md).
 
 **An applier claim acts only while an eligible `GitTarget` references it**: one in its namespace
 that names it, is admitted by its `KubeProvider`s, and writes the repository and branch the applier
@@ -2115,7 +2115,8 @@ per folder. It never fetches from Git: GitOps Reverser sends it the files. A `Fo
 `InControl` condition, and deleting it leaves the `FolderApplier` as it is. One claim asks a
 `FolderApplier`; a second one naming it reports `HeldByAnotherClaim`.
 
-**Not for production yet.** The chart installs it only with `folderApply.enabled`. An apply is not
+The chart installs it with `folderApply.enabled`, and
+[the guide](bi-directional-folder-apply.md) has the complete setup. As with Flux, an apply is not
 recovered after a crash: when GitOps Reverser starts on a cluster where an apply stopped half way, it
 mirrors what it finds, so the part of the commit that had not been applied yet can be reverted in Git
 ([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
@@ -2143,7 +2144,8 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   another applier does to an object is not mirrored.
 - **Moving an object to another folder takes two commits.** Name the old `FolderApplier` in the new
   one's `takeOverFrom`, and add the object to the new folder. Then remove it from the old folder, and
-  the name from `takeOverFrom`. A move in one commit can delete the object and create it again.
+  the name from `takeOverFrom`. A move in one commit can delete the object and create it again
+  ([what that costs](bi-directional-folder-apply.md#move-an-object-to-another-folder)).
 - **A field that leaves Git leaves the cluster.** An apply first takes over the fields `kubectl` set on
   an object, when one of them is not in the folder, so a field somebody added with `kubectl edit` and a
   commit then dropped is removed. The fields of any other manager stay, unless the installation names it

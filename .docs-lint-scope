@@ -28,6 +28,7 @@ docs/interpreting-metrics.md
 docs/configuration.md
 docs/bi-directional-flux.md
 docs/bi-directional-argocd.md
+docs/bi-directional-folder-apply.md
 docs/spec/attribution.md
 docs/components.md
 docs/quickstart.md

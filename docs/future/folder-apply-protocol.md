@@ -1,8 +1,8 @@
 # How the operator and folder-apply talk
 
-Status: **built, and not for production yet.** The reasons and the decisions are in
-[the plan](folder-apply-plan.md). This page is
-the protocol: the calls, the answer, who may ask, and what happens when one side stops.
+Status: **built.** [The guide](../bi-directional-folder-apply.md) is how to use folder-apply, and
+[the plan](folder-apply-plan.md) has the reasons and the decisions. This page is the protocol: the calls,
+the answer, who may ask, and what happens when one side stops.
 
 Two processes, each with its own objects, and only HTTP between them. The operator decides when a
 folder is applied, and sends the commit and the files its build reads. The applier applies them, and

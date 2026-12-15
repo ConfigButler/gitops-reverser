@@ -123,6 +123,8 @@ cluster's [audit events](docs/attribution-setup-guide.md): they say which writes
 
 - [Bi-directional GitOps with Flux](docs/bi-directional-flux.md)
 - [Bi-directional GitOps with Argo CD](docs/bi-directional-argocd.md)
+- [Bi-directional GitOps with folder-apply](docs/bi-directional-folder-apply.md), GitOps Reverser's own
+  applier for the folders it writes
 
 ## Quick start
 

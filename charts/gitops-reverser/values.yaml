@@ -145,7 +145,7 @@ applierAccess:
 # went and what it wrote. It holds the cluster write access; GitOps Reverser holds the Git credentials. GitOps
 # Reverser is told where this Service is (--folder-apply-url) and sends its token nowhere else; a
 # FolderApplyClaim names only the FolderApplier, in its own namespace.
-# Off unless asked for, and not for production yet (docs/future/folder-apply-plan.md).
+# Off unless asked for (docs/bi-directional-folder-apply.md).
 folderApply:
   enabled: false
   image:

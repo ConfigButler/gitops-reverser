@@ -1,8 +1,7 @@
 # Plan: folder-apply, an applier in a process of its own
 
-Status: **steps 0 to 5 are built, and it is not for production yet.** Next is
-[step 6](#step-6-one-answer-and-the-operators-side), which removes more code than it adds, and ends with
-something [to show](#seeing-it-work).
+Status: **steps 0 to 7 are built.** The [guide](../bi-directional-folder-apply.md) is how to use it, and an e2e
+spec [shows it](#seeing-it-work). Next is [step 8](#step-8-the-first-adopter-on-kcp).
 
 folder-apply is GitOps Reverser's own applier, beside Flux and Argo CD. Think of it as
 `kubectl apply -k` behind one HTTP call: the operator sends a folder, and the answer says whether the
@@ -165,8 +164,8 @@ folder in Git. The event says everything needed, so nothing is remembered about 
 2. Remove it from the old folder. Its prune sees another owner, and leaves the object alone.
 
 Then remove the name from `takeOverFrom`. A move in one commit can delete the object and create it
-again, which the guide of step 7 must say: that is downtime for a `Deployment`, and can lose the data
-of a `PersistentVolumeClaim`.
+again: that is downtime for a `Deployment`, and can lose the data of a `PersistentVolumeClaim`
+([the guide](../bi-directional-folder-apply.md#move-an-object-to-another-folder)).
 
 ### Limits
 
@@ -203,54 +202,11 @@ own later. One small package is used by both sides: the protocol.
 
 Each step is one pull request.
 
-### Step 6: one answer, and the operator's side
+**Steps 0 to 7 are built.** The last three made it what it is: folder-apply's own side (step 5), the one answer
+with the operator's side of it (step 6), and the audit gate, decryption and
+[the guide](../bi-directional-folder-apply.md) (step 7).
 
-**First remove** what one answer does not need, on both sides of the protocol:
-
-| Remove | Where |
-| --- | --- |
-| The `judge` package, and the event stream it reads: `plan`, `take`, `unknown`, `write`, `delete` and `end` | `internal/folderapply`, `internal/applier`, `internal/git` |
-| Deciding a write by its content: expected values, their hashes, `expectKey`, and reading or planning again to settle an object | `judge`, `protocol`, `recorder.go` |
-| Following a run across an operator restart (`Resume`). The operation on the claim still holds the pushes, as for Flux | `judge`, `internal/applier`, `internal/git` |
-| `recover` mode, and `plan` mode with its RBAC verb: neither has a caller left | `internal/folderapply`, the chart |
-| The stored plan, `FolderApplier.status.plan` | `internal/folderapply`, `api/v1alpha3` |
-| `takeOver` in the request | `internal/folderapply`, `protocol` |
-
-The protocol stays at version 1, since nobody uses it yet.
-
-**Then add** what the operator's side misses:
-
-- it holds events during an apply, and compares them with the answer;
-- an object that names another `FolderApplier` is not mirrored, in a live event, a deletion or a
-  snapshot;
-- a save filed during an apply waits for its end;
-- `apply_failures_total`, by claim, reason and `cause`, for every kind of applier;
-- the worker continues as soon as the answer is in, where it now waits up to 2 seconds;
-- the request carries the files that a folder *below* the applier's reads from outside it;
-- the graph knows from describe whether the applier prunes.
-
-**Last**, make the [protocol page](folder-apply-protocol.md) and
-[configuration.md](../configuration.md) describe what is left.
-
-**Done when** these are proven. The first nine need no cluster: they run the worker against a scripted
-answer.
-
-| To prove |
-| --- |
-| A listed write is not mirrored, whether its event arrives before or after the answer |
-| Any other version is mirrored when the apply ends, and nothing is held after it |
-| After a connection that broke, `runs/{id}` gives the answer. Without one, everything held is mirrored after 5 minutes |
-| A lost answer that changed nothing in Git makes no commit |
-| An edit the apply reverted is repaired |
-| Two edits and a save during an apply end in one commit |
-| Another `FolderApplier`'s write or prune changes nothing in this folder |
-| A refused object is named with its owner, and nothing is taken over by itself |
-| The branch pushes again at once after the answer, and a failed apply is counted once |
-| With envtest: the two-commit move keeps the object's `uid` |
-| With envtest: after a one-commit move, the new folder's next apply succeeds, and the object exists |
-| e2e: [the five things to see](#seeing-it-work) |
-
-#### Seeing it work
+### Seeing it work
 
 One e2e spec is also the demo. It runs the operator and folder-apply on a real cluster whose audit events
 arrive, and prints each step, with the author of each commit:
@@ -262,17 +218,13 @@ arrive, and prints each step, with the author of each commit:
 | Edit it while an apply of an older value runs | Git has the edit, and the cluster ends with it |
 | Push something the API server refuses | The claim says `Failed` and why. The next good commit is applied |
 | Remove its file from Git | The cluster no longer has it |
+| Push an encrypted `Secret`, without a key and then with one | The apply fails and names the file. Then the cluster has the `Secret`, and no commit follows |
+| Edit that `Secret` with `kubectl` | Git has the edit, encrypted, and the next apply keeps it |
+| Do all this on a cluster whose audit events do not arrive | The `GitTarget` says `AuditRequired`, and nothing is applied |
 
 ```bash
 E2E_LABEL_FILTER=folder-apply task test-e2e
 ```
-
-### Step 7: decryption and the docs, then the release
-
-[Decryption](#encrypted-files), and a `bi-directional-folder-apply.md` guide with the two-commit move.
-[architecture.md](../architecture.md) gets the one-applier rule and the third applier, and
-[configuration.md](../configuration.md), [rbac.md](../rbac.md), [definitions.md](../definitions.md) and
-[what-we-do-not-do.md](../what-we-do-not-do.md) follow. folder-apply is then for production.
 
 ### Step 8: the first adopter, on kcp
 

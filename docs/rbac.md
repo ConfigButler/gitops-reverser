@@ -22,6 +22,9 @@ Two more ClusterRoles exist only when asked for, for a folder that is both writt
 [`config/rbac/argocd-applier-role.yaml`](../config/rbac/argocd-applier-role.yaml)) lets an
 `ArgoCDClaim` start its `Application`'s syncs.
 
+folder-apply, GitOps Reverser's own applier, has a ServiceAccount and roles of its own: see
+[folder-apply](#folder-apply).
+
 They are separate because **RBAC is additive**. A wildcard read folded into the manager role
 would grant cluster-wide Secret `list`/`watch` no matter how narrow the Secret rule beside
 it is, and no chart value could take it back. Split out, the wildcard can be replaced.
@@ -141,6 +144,38 @@ Scoping `get`/`create`/`update` down to the namespaces that hold a `GitProvider`
 `KubeProvider` or `GitTarget` needs a namespaced `Role` the chart does not yet render. Until then the escape hatch is
 `rbac.create: false` plus your own role set. See
 [`future/least-privilege-remaining-work.md`](future/least-privilege-remaining-work.md).
+
+## folder-apply
+
+[folder-apply](bi-directional-folder-apply.md) runs in a pod of its own, so that one pod holds the Git
+credentials and another the write access to the cluster. With `folderApply.enabled`, the chart creates the
+ServiceAccount `<release>-folder-apply` and these roles:
+
+| ClusterRole | Bound to | Contents |
+|---|---|---|
+| `<release>-folder-apply` | folder-apply | `get`, `list`, `watch` on `folderappliers`, their status, and Events. No `Secret`, and nothing it applies |
+| `system:auth-delegator` | folder-apply | `TokenReview` and `SubjectAccessReview`, to check who asks |
+| `<release>-folder-apply-caller` | GitOps Reverser | The verbs `describe` and `apply` on `folderappliers`, unless `folderApply.allowOperator` is off. No `get`: it cannot read the objects |
+| `<release>-folder-apply-writer` | folder-apply | What it may write: `folderApply.clusterRole.rules`, and only with `folderApply.clusterRole.create` |
+
+**What a folder may hold** is the last role, or that of the ServiceAccount a `FolderApplier` names in
+`spec.serviceAccountName`, which folder-apply impersonates. Without that field, whoever may create a
+`FolderApplier` applies with everything folder-apply may write. On a cluster that several teams share, leave
+`clusterRole.create` off and give each team a ServiceAccount. folder-apply then needs, in the team's
+namespace:
+
+| Verb | On | Why |
+|---|---|---|
+| `impersonate` | The ServiceAccount named in `spec.serviceAccountName` | To apply as it |
+| `get` | The `Secret` named in `spec.decryption.secretRef` | To read the private age key. It reads it as itself, so the team's ServiceAccount needs no access to it |
+
+[The complete example](bi-directional-folder-apply.md#a-complete-example) has both as a `Role`. As with any
+applier, a folder that holds a `Role` or a `RoleBinding` needs `escalate` and `bind`, or the permissions it
+hands out.
+
+**GitOps Reverser gets no grant on the key, and needs none:** it sends encrypted files as Git holds them. Its
+cluster-wide `get` on `secrets` ([above](#what-selected-does-not-remove)) does cover that `Secret`, as it
+covers every other.
 
 ## What happens if a read is denied
 
