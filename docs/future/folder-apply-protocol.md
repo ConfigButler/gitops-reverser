@@ -2,12 +2,12 @@
 
 Status: **built, and not for production yet.** The parts marked *not built* name their step in
 [the plan](folder-apply-plan.md#steps), which also holds the reasons and the decisions. This page is
-the protocol: the calls, the report, who may ask, and what happens when one side stops.
+the protocol: the calls, the answer, who may ask, and what happens when one side stops.
 
 Two processes, each with its own objects, and only HTTP between them. The operator decides when a
 folder is applied, and sends the commit and the files its build reads. The applier applies them, and
-answers with a stream that says what each write made. Neither reads the other's objects, and they
-share no secret.
+answers once: whether it succeeded, and which versions it wrote. Neither reads the other's objects, and
+they share no secret.
 
 ## Who holds what
 
@@ -31,7 +31,7 @@ flowchart LR
     GT --> CL
     CL --> BW
     BW -- "describe, apply, runs<br/>ServiceAccount token, over TLS" --> APP
-    APP -- "report stream" --> BW
+    APP -- "one answer" --> BW
     FA --> APP
     APP -- "server-side apply, delete" --> API
     API -- "watch events" --> BW
@@ -46,7 +46,7 @@ applied cluster, and the applier's pod holds no Git credential.
 | --- | --- | --- |
 | `GitTarget` | Operator | Which claim applies its folder: `spec.applierClaimRef` |
 | `FolderApplyClaim` | Operator | Which `FolderApplier` to ask, in its own namespace. `status.operation` is the operator's record of the apply it asked for |
-| `FolderApplier` | Applier | What to apply, as whom, and whether to prune. Its status is the applier's store: the operation, the plan and the inventory |
+| `FolderApplier` | Applier | What to apply, as whom, and whether to prune. Its status is the applier's store: the last operation and the inventory |
 
 ## The calls
 
@@ -55,9 +55,9 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
 
 | Call | RBAC verb | Asked | Answer |
 | --- | --- | --- | --- |
-| `GET {url}` (describe) | `describe` | When the claim is checked, before each apply, and while a run is followed | What the applier applies, and its last run |
-| `POST {url}/apply` | `apply`, or `plan` for `mode: plan` | For an apply the branch worker decided | [The report](#the-report), streamed |
-| `GET {url}/runs/{id}` | `describe` | When a report broke off | The run as recorded: its operation and its events |
+| `GET {url}` (describe) | `describe` | When the claim is checked, and before each apply | What the applier applies, and its last run |
+| `POST {url}/apply` | `apply` | For an apply the branch worker decided | [The run](#the-answer), once it has ended |
+| `GET {url}/runs/{id}` | `describe` | When the connection broke before the answer, or the operator restarted | The same run, or that it is still `Running` |
 
 | Status | Means | The operator |
 | --- | --- | --- |
@@ -77,34 +77,28 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
   "branch": "main",
   "path": "apps/web",
   "prune": true,
-  "reports": true,
-  "operation": {"id": "2026-12-14T10:02:11.48Z", "commit": "9d1e4b2", "mode": "apply", "phase": "Succeeded"}
+  "operation": {"id": "2026-12-14T10:02:11.48Z", "commit": "9d1e4b2", "phase": "Succeeded"}
 }
 ```
 
 The operator checks that every `GitTarget` naming the claim writes that repository and branch, inside
-that path. It follows a run by `operation`, whose `phase` is `Running`, `Succeeded`, `Failed` or
+that path. `operation` is the last run, whose `phase` is `Running`, `Succeeded`, `Failed` or
 `Interrupted`. One that did not succeed has [a `cause`](#why-a-run-failed) and a `reason` in words. Any
 other answer leaves the claim not `Configured`.
 
-`prune` says whether an apply deletes what left the folder. The operator does not use it yet (step 6).
-*Not built:* the public `recipients` of the applier's keys (step 7).
+`prune` says whether an apply deletes what left the folder. *Not built:* the public `recipients` of the
+applier's keys (step 7).
 
 ### Apply
 
 ```json
 {
   "protocol": 1,
-  "id": "2026-12-14T10:07:40.12Z",
+  "id": "2026-12-15T10:07:40.12Z",
   "repository": "https://git.example.com/team-a/platform.git",
   "branch": "main",
   "commit": "c0ffee1",
   "reason": "ForeignCommit",
-  "mode": "apply",
-  "expectKey": "<32 random bytes, base64>",
-  "takeOver": [
-    {"object": {"apiVersion": "v1", "kind": "ConfigMap", "namespace": "team-a", "name": "flags"}, "from": "team-a/api"}
-  ],
   "files": {
     "apps/web/kustomization.yaml": "<base64>",
     "apps/web/deployment.yaml": "<base64>"
@@ -112,74 +106,51 @@ other answer leaves the claim not `Configured`.
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `id` | Names the run in describe and in `runs/{id}` |
-| `mode` | `apply`; `plan`, which dry-runs and writes nothing; or `recover`, which applies without force. The operator does not send `recover` yet (step 6) |
-| `planOf` | With `mode: plan`, the mode to plan for. `recover` dry-runs as a recovery writes: without force, leaving the fields another manager changed |
-| `takeOver` | The objects this run may take from another `FolderApplier`, each with the one that applies it now, as `<namespace>/<name>`. An object that names another `FolderApplier` than `from` fails the run, and so does one that is not listed, unless `spec.takeOverFrom` names its owner ([one applier per object](folder-apply-plan.md#one-applier-per-object)). The operator does not send it yet (step 6) |
-| `expectKey` | Keys the hashes in the report's [expected values](#expected-values). New for each request, and never stored by the applier |
-| `files` | The files the build reads, from that commit, by path from the repository root. A request may be 8 MiB, in which base64 leaves room for 5.4 MiB of files |
+`id` names the run in describe and in `runs/{id}`. `files` are the files the build reads, from that
+commit, by path from the repository root. A request may be 8 MiB, in which base64 leaves room for 5.4
+MiB of files.
 
-A run goes on when the caller goes away, or stops reading the report for 10 seconds. `spec.timeout`
-bounds it, and a write that cuts off is reported as `unknown`.
+### The answer
 
-### The report
+The status comes at once: `200` when the run starts, or one of the refusals above. The body comes when
+the run has ended:
 
-The answer is `200` with `Content-Type: application/x-ndjson`, one event per line:
-
-```text
-{"event":"plan","object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"team-a","name":"web"},"action":"apply","uid":"6d0c…","readVersion":"48211"}
-{"event":"write","object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"team-a","name":"web"},"uid":"6d0c…","readVersion":"48211","version":"48230"}
-{"event":"plan","object":{"apiVersion":"v1","kind":"ConfigMap","namespace":"team-a","name":"old-flags"},"action":"prune","uid":"91ab…","readVersion":"47002"}
-{"event":"delete","object":{"apiVersion":"v1","kind":"ConfigMap","namespace":"team-a","name":"old-flags"},"uid":"91ab…","readVersion":"47002","result":"accepted"}
-{"event":"end","phase":"Succeeded"}
+```json
+{
+  "id": "2026-12-15T10:07:40.12Z",
+  "commit": "c0ffee1",
+  "phase": "Succeeded",
+  "written": [{"uid": "6d0c…", "version": "48230"}],
+  "deleted": ["91ab…"]
+}
 ```
 
-| Event | Sent | What the operator does with it |
-| --- | --- | --- |
-| `plan` | Before an object's write or delete | Keeps the version read, for a write whose answer is lost |
-| `take` | After the applier took over the fields another manager held, before the object's own `write` ([a field that leaves Git](folder-apply-plan.md#a-field-that-leaves-git)) | `(uid, version)` is the applier's too. The object stays held, since its `write` follows |
-| `write` | After each write that changed the object | `(uid, version)` is the applier's |
-| `unknown` | A write got no answer, and something wrote the object since | Holds the object until its content decides |
-| `delete` | After each delete the API server accepted (`accepted`), or found done (`gone`) | Every later version of that `uid` is the applier's |
-| `end` | Last | Decides what is still held. Its `phase` is `Succeeded`, or `Failed` with a `cause` and a `reason` |
+| Field | Meaning |
+| --- | --- |
+| `phase` | `Succeeded` or `Failed`. `runs/{id}` also answers `Running`, and `Interrupted` for a run the applier stopped in |
+| `cause`, `reason` | Why it failed, [as a code](#why-a-run-failed) and in words. The reason is cut after 4 KiB |
+| `ownedByAnother` | The objects another `FolderApplier` applies, each with its `owner` |
+| `written` | The versions the run made, each as the object's `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
+| `deleted` | The `uid` of each object it deleted |
 
-- **An apply sends no dry run**, so its `plan` says only `take`, `create` or `apply`
-  ([why](folder-apply-plan.md#speed-and-why-the-request-count-decides-it)). In plan mode the action is
-  `create`, `update` or `unchanged`, with the changed fields in `paths` as JSON pointers, never their
-  values. `skip` is an object a prune leaves, with the `reason`.
-- **Every `plan` is stored before the write it announces**, so an object with no `plan` was never
-  written.
-- **`end` says what the run did to the cluster**, and is sent also when storing that failed. Describe
-  then answers it from memory until it is stored. If the process dies first, the run is
-  `Interrupted`.
+A run goes on when the caller goes away, and `spec.timeout` bounds it. The lists of the last run are
+kept in memory, and its end in the `FolderApplier`'s status.
 
 #### Why a run failed
 
-The `cause` is the same in `end`, in describe and in the `FolderApplier`'s status. The `reason` beside
-it is for people, and is cut after 4 KiB.
+The `cause` is the same in the answer, in describe and in the `FolderApplier`'s status.
 
 | `cause` | The run did not succeed because |
 | --- | --- |
 | `BuildFailed` | The folder does not build, or holds an object that is still encrypted. Nothing was written |
 | `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
-| `OwnedByAnother` | Objects name another `FolderApplier`. `ownedByAnother` lists each `object` and its `owner`. Nothing of their stage was written |
+| `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
 | `WriteRefused` | The API server refused a write, or a read a write needs, or an object is being deleted and cannot be written yet |
 | `NoAnswer` | The API server did not answer a read or a write |
 | `PruneFailed` | Every write succeeded, and a delete did not |
 | `TimedOut` | `spec.timeout` ran out, or a `Namespace` or a CRD of the folder was not ready within a minute |
-| `StateNotStored` | The plan or the inventory could not be stored before a write |
+| `StateNotStored` | The inventory could not be stored before a write |
 | `Interrupted` | The applier stopped in the run |
-
-#### Expected values
-
-`expect` on a `plan` or `unknown` event holds the values the write leaves, from a dry run: one for
-each field the applier owns, named as `managedFields` names it, list items by key. The operator
-compares them with a version it cannot place ([a lost answer](folder-apply-plan.md#a-write-whose-answer-is-lost)).
-A `Secret`'s values, and any value over 64 bytes, are HMACs keyed with the request's `expectKey`. When
-a report carries none, the operator asks for them with a `plan` request of the same commit. The `plan`
-of a `take` holds up to four values the object has *before* the apply, which a take leaves as they are.
 
 ## Who may call, and who answers
 
@@ -192,7 +163,7 @@ issues for the audience `folder-apply` and renews. For each call, the applier as
 It keeps an answer for 10 seconds, and a no is a `404`. So there is no key to create or rotate, the
 grant is plain RBAC, and a token that leaks from one side opens nothing on the other.
 
-The chart grants the operator all three verbs on every `FolderApplier` (`folderApply.allowOperator`).
+The chart grants the operator both verbs on every `FolderApplier` (`folderApply.allowOperator`).
 To grant them per namespace, turn that off and write a `Role`:
 
 ```yaml
@@ -204,12 +175,12 @@ metadata:
 rules:
   - apiGroups: ["configbutler.ai"]
     resources: ["folderappliers"]
-    verbs: ["describe", "apply", "plan"]   # no get: the operator cannot read the object
+    verbs: ["describe", "apply"]   # no get: the operator cannot read the object
 ```
 
 **The answerer is known by its certificate**, which cert-manager mints for the applier's Service. The
 operator trusts only the CA the chart mounts, follows no redirect and uses no proxy. Keep TLS on: a
-token protects neither the request nor the report on the way, and a forged `write` event would make
+token protects neither the request nor the answer on the way, and a forged `written` entry would make
 an edit look like the applier's.
 
 **Both run in one cluster**, since a `TokenReview` can only check a token of its own. The cluster the
@@ -223,58 +194,45 @@ sequenceDiagram
     participant A as folder-apply
     participant K as API server
 
-    W->>W: push commit c0ffee1, then hold pushes and versions
+    W->>W: push commit c0ffee1, then hold pushes and events
     W->>A: POST apply (files of c0ffee1)
-    A->>A: record the run, build, store the superset inventory
+    A-->>W: 200, the run started
+    A->>A: record the run, build, store the inventory
     A->>K: read the metadata of the stage's objects
-    A->>A: store the plan
-    A-->>W: plan web, read at 48211
-    A->>K: apply web, only at 48211
+    A->>K: apply web, only at the version read
     K-->>W: watch event: web 48230
-    K-->>A: uid 6d0c, version 48230
-    A-->>W: write web, 48230
-    W->>W: 48230 is the applier's: not mirrored
     A->>K: delete old-flags, only at its uid and version
-    A-->>W: delete old-flags, accepted
+    K-->>W: watch event: old-flags deleted
     A->>A: store the inventory and the end
-    A-->>W: end Succeeded
-    W->>W: decide what is still held, push again
+    A-->>W: Succeeded, written web 48230, deleted old-flags
+    W->>W: both events are the applier's: not mirrored
+    W->>W: push again
 ```
 
-The watch can be faster than the report, as here. So the operator holds every object of the
-applier's folders from the moment it asks, and not from the `plan` line.
-
-## What the operator decides about a version
+## What the operator decides about an event
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> Held: an apply runs
-    [*] --> Edit: no apply runs
-    Held --> Applier: reported as its write or delete
-    Held --> Edit: the run ended, and did not report it
-    Held --> Unknown: no answer, or the report broke off
-    Unknown --> Applier: the run's record, or the content, says so
-    Unknown --> Edit: the run's record, or the content, says so
+    Held --> Applier: the answer lists it
+    Held --> Edit: the answer does not, or none came in 5 minutes
+    [*] --> Applier: no apply runs, and the last answers list it
+    [*] --> Edit: no apply runs, and none lists it
     Applier --> [*]: not mirrored
     Edit --> [*]: mirrored
 ```
 
-Nothing goes from `Unknown` to `Edit` by default. A write of the applier's that is mirrored as an edit
-would also cancel the `Repair` of the edit it reverted. The exact rules are in
-[the plan](folder-apply-plan.md#telling-the-appliers-writes-from-edits).
+The reasons are in [the plan](folder-apply-plan.md#telling-the-appliers-writes-from-edits).
 
 ## When something stops
 
 | What stops, mid-apply | What happens |
 | --- | --- |
-| The connection | The applier carries on. The operator asks describe until the run has ended, then reads `runs/{id}`, which has every event |
-| The applier | On start it marks its run `Interrupted`. `runs/{id}` then holds the stored plan and no writes: an object without a `plan` was not written, and the content decides the others. The operator asks again after its backoff |
-| The operator | The applier finishes the run and records it. The new operator holds the folder's objects before the first live event, and follows the run by describe and its record |
-| Both | *Not built* (step 6): the operator's snapshots can revert part of the commit in Git ([recovery](folder-apply-plan.md#recovery-after-a-crash)) |
-
-The applier keeps the last run that applied anything, in memory and in the `FolderApplier`'s status. A
-`plan` run is not kept.
+| The connection | The applier carries on. The operator asks `runs/{id}` until the run has ended |
+| The applier | On start it marks its run `Interrupted`, and its lists are gone. What it wrote is mirrored, and holds what the commit holds. The operator asks again after its backoff |
+| The operator | The applier finishes the run. The new operator holds its pushes until `runs/{id}` says the run has ended, and starts from fresh snapshots |
+| Both | The operator's snapshots can revert part of the commit in Git ([recovery](folder-apply-plan.md#recovery-after-a-crash)) |
 
 ## The objects, side by side
 

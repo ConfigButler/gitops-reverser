@@ -772,7 +772,7 @@ own sharding and HA.
 **The `FolderApplyClaim`**, the third applier claim kind, asks a `FolderApplier` of
 folder-apply, GitOps Reverser's own applier, over HTTP ([configuration](../configuration.md#folder-apply-folderapplyclaim),
 [plan](../future/folder-apply-plan.md)). It POSTs
-`{"protocol", "id", "repository", "branch", "commit", "reason", "mode"}` to `{url}/apply`, with
+`{"protocol", "id", "repository", "branch", "commit", "reason", "files"}` to `{url}/apply`, with
 GitOps Reverser's own ServiceAccount token, and gets every
 reason, `CatchUp` included, as Flux and Argo CD do. It speaks the
 [folder-apply protocol](../future/folder-apply-protocol.md):
@@ -781,11 +781,10 @@ reason, `CatchUp` included, as Flux and Argo CD do. It speaks the
   `FolderApplier` applies, and its last operation; the claim is `Configured` only while it answers,
   and the binding is checked against it, before every request too. The folder is drawn in the
   dependency graph as a Flux `Kustomization` of that path.
-- **Completion.** An apply is followed until the operation describe names is the request's `id`
-  and has ended. A request whose answer was lost, or one recovered after a restart, is asked again
-  unless the applier's record says it ran.
-- **Its writes** are told from edits by its report: the version each write made. No audit route
-  is needed; audit, where there is one, names an edit's author.
+- **Completion.** The request is answered once the apply has ended. A request whose answer was lost, or
+  one recovered after a restart, is asked again unless the applier's record says it ran.
+- **Its writes** are told from edits by that answer, which lists the version each write made. No audit
+  route is needed; audit, where there is one, names an edit's author.
 - **It holds nothing.** No finalizer, no `InControl`: the `FolderApplier` applies only when asked.
 
 The kind is for GitOps Reverser's own applier only. A kind for other tools can come back if a

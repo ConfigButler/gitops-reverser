@@ -199,7 +199,7 @@ Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` i
 | `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply |
 | `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
 | `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded; never a `Namespace` or a CRD, and nothing when the folder is empty |
-| `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that comes from another branch or repository, or from a `FolderApplier` with another name |
+| `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that moves to this folder, until it has left the other one |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 
@@ -2113,10 +2113,10 @@ per folder. It never fetches from Git: GitOps Reverser sends it the files. A `Fo
 `InControl` condition, and deleting it leaves the `FolderApplier` as it is. One claim asks a
 `FolderApplier`; a second one naming it reports `HeldByAnotherClaim`.
 
-**Not for production yet.** The chart installs it only with `folderApply.enabled`. One case is not
-built: when GitOps Reverser and folder-apply both stop in the middle of an apply, GitOps Reverser
-mirrors the cluster as it finds it once they are back, so the part of the commit that had not been
-applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
+**Not for production yet.** The chart installs it only with `folderApply.enabled`. An apply is not
+recovered after a crash: when GitOps Reverser starts on a cluster where an apply stopped half way, it
+mirrors what it finds, so the part of the commit that had not been applied yet can be reverted in Git
+([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
 
 - **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
   `FolderApplier` applies, the `path` of its folder, whether it prunes, and its last `operation`. The claim is
@@ -2124,9 +2124,10 @@ applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recov
   `UnsupportedSource`, `TokenNotFound` or `FolderApplyNotInstalled` otherwise, and each `GitTarget`
   naming it must write that repository and branch, inside that folder.
 - **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `commit`, `reason`
-  and `mode: apply`. The apply is done once the operation describe names is the request's `id` and
-  has ended (`Succeeded`, `Failed` or `Interrupted`). A `4xx` answer other than `408`, `409` and
-  `429` is a refusal no retry changes; anything else is tried again by the branch worker.
+  and the `files` the build reads. It is answered once the apply has ended: whether it succeeded, and
+  the versions it wrote. When the connection breaks first, `GET {url}/runs/{id}` is the same answer. A
+  `4xx` answer other than `408`, `409` and `429` is a refusal no retry changes; anything else is tried
+  again by the branch worker.
 - **One endpoint, and the token goes nowhere else.** `{url}` is `/appliers/<namespace>/<name>` at the
   operator's `--folder-apply-url`, which the chart sets to the Service it renders. No object a user
   creates can change it, a redirect is never followed, no proxy is used, and the certificate must be
@@ -2134,11 +2135,13 @@ applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recov
 - **One `FolderApplier` applies an object.** Each object it writes names it in the annotation
   `configbutler.ai/folder-applier: <namespace>/<name>`, which never reaches Git. An object without it, one
   created through the API for instance, is taken at the next apply. One that names another
-  `FolderApplier` fails the apply before anything beside it is written, and `status.operation` lists the
-  objects and their owners; a prune leaves it alone. So two folders cannot share an object, through a
-  common kustomize base for instance. To move one, name the old `FolderApplier` in the new one's
-  `takeOverFrom`, apply the new folder first, and then drop the object from the old. It is never
-  deleted in between.
+  `FolderApplier` fails the apply before anything beside it is written, and the `FolderApplier`'s
+  `status.operation` lists the objects and their owners; a prune leaves it alone. So two folders cannot
+  share an object, through a common kustomize base for instance. In a folder that is applied back, what
+  another applier does to an object is not mirrored.
+- **Moving an object to another folder takes two commits.** Name the old `FolderApplier` in the new
+  one's `takeOverFrom`, and add the object to the new folder. Then remove it from the old folder, and
+  the name from `takeOverFrom`. A move in one commit can delete the object and create it again.
 - **A field that leaves Git leaves the cluster.** An apply first takes over the fields `kubectl` set on
   an object, when one of them is not in the folder, so a field somebody added with `kubectl edit` and a
   commit then dropped is removed. The fields of any other manager stay, unless the installation names it
@@ -2148,20 +2151,20 @@ applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recov
   `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`, `StateNotStored` or
   `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
   [counts its runs](interpreting-metrics.md#folder-apply) by it.
-- **One folder holds about 3,000 objects**, and the files of one request 5.4 MiB. A larger folder fails
+- **One folder holds about 7,000 objects**, and the files of one request 5.4 MiB. A larger folder fails
   before anything of it is applied: give each part a `FolderApplier` of its own.
 - **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
   token, issued for the audience `folder-apply` and renewed by the kubelet. The applier asks the API
-  server whose token it is, and whether RBAC lets that ServiceAccount `describe`, `apply` or `plan` this
+  server whose token it is, and whether RBAC lets that ServiceAccount `describe` or `apply` this
   `FolderApplier`. The chart mounts the token and grants the verbs (`folderApply.allowOperator`), so
   there is no key or `Secret` to create or rotate. The applier runs in the same cluster as GitOps
   Reverser.
 
-The `FolderApplier` answers an apply with a report of every write it makes, and the branch worker
-tells its writes from edits by that report, not by audit. Its `KubeProvider` needs no audit route:
-without one, an edit is still mirrored, without its author. A version the report cannot decide yet
-is held, never mirrored by default, and an operator that restarts during an apply follows the
-`FolderApplier`'s record of it before it judges any event of its folder.
+The answer to an apply lists every version it wrote, and the branch worker tells its writes from edits by
+that list, not by audit. Its `KubeProvider` needs no audit route: without one, an edit is still
+mirrored, without its author. While an apply runs, the edits made in its folders are held, for 5 minutes
+at most, and mirrored once it has ended. A `CommitRequest` made meanwhile waits for that too, with the
+`Reconciling` reason `WaitingForApply`, and its `attachTimeout` counts from there.
 
 ```yaml
 apiVersion: configbutler.ai/v1alpha3
@@ -3947,8 +3950,9 @@ The conditions:
 - **Reconciling** / **Stalled**: the kstatus progress/blocked pair. `Reconciling=True` while the
   request is in progress, with the phase the branch worker reports as its reason: `Saving`
   (claimed, not yet registered), `WaitingForWorker` (the GitTarget has no branch worker yet),
-  `WaitingForWindow`, `CollectingWindow`, or `WaitingForPush`. Each phase, and the outcome, is
-  written as soon as the branch worker reports it.
+  `WaitingForApply` (folder-apply is applying the folder, and edits made before the save are held),
+  `WaitingForWindow`, `CollectingWindow`, or `WaitingForPush`. Each phase, and the outcome, is written
+  as soon as the branch worker reports it.
   `Stalled=True` when the request failed and needs attention (kstatus reports the object Failed).
 - **Pushed**: `True` once the commit, empty or not, is in the remote repository.
 
@@ -3978,6 +3982,7 @@ own, and the status says which limit ended it. To save again, create a new reque
 | Stage | Ends after | What the request then says |
 | --- | --- | --- |
 | Picked up, author named, waiting for a branch worker | `attachTimeout` + `maxDuration` + 2 minutes, counted from creation | `Ready=False`, `Stalled=True`, reason `FinalizeFailed`: the `GitTarget` did not start a branch worker, or the request was not acted on, within the safety window |
+| Waiting for folder-apply (`WaitingForApply`) | the apply ends, at most `5m` | the request goes on to wait for a window |
 | Waiting for a window (`WaitingForWindow`) | `attachTimeout` | `Ready=True`, reason `NoWindow` (see [When there is nothing to commit](#when-there-is-nothing-to-commit)) |
 | Collecting its window (`CollectingWindow`) | `maxDuration`, at most `5m` | the window closes and is committed |
 | Waiting for the push (`WaitingForPush`) | no limit of its own | stays `Ready=Unknown`; `Reconciling` says why the push waits |

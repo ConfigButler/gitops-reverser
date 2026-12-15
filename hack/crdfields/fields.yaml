@@ -375,8 +375,7 @@ kinds:
         default: an object of another `FolderApplier` fails the apply
         doc: >-
           Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an
-          object that comes from another branch or repository, or from a `FolderApplier` with another
-          name
+          object that moves to this folder, until it has left the other one
 
   - kind: CommitRequest
     title: "`CommitRequest` (namespaced, here or on a source cluster): save now"
