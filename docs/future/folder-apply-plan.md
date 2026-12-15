@@ -1,8 +1,8 @@
 # Plan: folder-apply, an applier in a process of its own
 
 Status: **steps 0 to 4 are built, and it is not for production yet.** [Steps](#steps) says what
-comes next, and [what is left before a release](#what-is-left-before-a-release) lists the open
-findings.
+comes next. Every known defect has a step, and [steps 5 to 11 and 13](#the-release-gate) are the
+release gate.
 
 folder-apply is a third kind of applier beside Flux and Argo CD: GitOps Reverser's own. It applies a
 plain or kustomize folder with server-side apply, at the commit the branch worker names, and reports
@@ -23,8 +23,10 @@ diagrams, and [the name](decision-applier-name.md) its reasons.
   an apply runs, so a faster apply shortens that too.
 - **It can say what a commit would change.** Plan mode dry-runs a folder and writes nothing.
 
-It is not a Flux clone: no sources, no interval, no drift correction, no Helm, no `dependsOn`, no
-hooks, no health checks, no notifications. A team that needs those keeps Flux, behind a `FluxClaim`.
+It uses Flux's own libraries and rules where Flux has them ([what we take from
+Flux](#what-we-take-from-flux)). It is not a Flux clone: no sources, no interval, no drift
+correction, no Helm, no `dependsOn`, no hooks, no health checks, no notifications. A team that needs
+those keeps Flux, behind a `FluxClaim`.
 
 ### What it costs
 
@@ -61,6 +63,30 @@ Taken on 2026-12-14 unless dated otherwise.
 | 9 | [It lives in this repository](#where-the-code-lives) while the protocol changes | One pull request changes both sides, and one e2e run proves them together |
 | 10 | Only Kubernetes decides who may ask: the operator's ServiceAccount token, a `TokenReview`, and RBAC (2026-12-15) | A shared key is one more `Secret` to create and rotate |
 | 11 | [One `FolderApplier` applies an object](#one-applier-per-object) (2026-12-15) | Two would overwrite each other, and one's prune would delete the other's |
+| 12 | An object changes hands only when its new `FolderApplier` [names the old one](#one-applier-per-object). Proposed 2026-12-15, in place of one automatic retry that takes over | A conflict does not say whether somebody moved the object or made a mistake, and a retry overwrites in both cases |
+| 13 | Where Flux has a rule for what an apply does to an object, it is ours too. Proposed 2026-12-15 | A folder then means the same under either applier, the graph models one behavior, and Flux has met the edge cases |
+
+## What we take from Flux
+
+`fluxcd/pkg/ssa` already gives the order, the stages and the wait. The rest is taken over in the
+steps named:
+
+| Question | What Flux does, and we take | Step |
+| --- | --- | --- |
+| What is a folder without a kustomization? | Generate one that lists its files, and build that ([one build](#one-build)) | 6 |
+| Which files are no manifests? | `sourceignore`'s default patterns, `.sops.yaml` among them | 6 |
+| Which objects need a fix before they are sent? | `ssa/normalize`: a `Secret`'s `stringData` becomes `data`, and a port gets its protocol | 6 |
+| How does a field `kubectl` wrote leave the cluster? | `ssa.PatchReplaceFieldsManagers`, and the flag `--override-manager` ([fields](#a-field-that-leaves-git)) | 5 |
+| How much at once? | `--concurrent` folders and `--concurrent-ssa` writes, 4 each ([limits](#limits)) | 8 |
+| What is a failure called? | `BuildFailed` and `PruneFailed`, as in a `Kustomization`'s conditions | 7 |
+| How is an object left alone? | `prune: disabled` and `reconcile: disabled`, under our own prefix | 12 |
+| How is a target cluster reached? | `KubeConfigReference`, and `runtime/client`, which drops an exec plugin | 12 |
+| How is a file decrypted? | kustomize-controller's decryptor, ported ([encrypted files](#encrypted-files)) | 11 |
+
+Three rules are our own, because the cluster is mirrored back: every write carries the version read,
+an object of another `FolderApplier` is refused, and a crash is recovered before the first snapshot.
+Flux's finalizer is left out: it deletes a folder's objects, which deleting a `FolderApplier` never
+does, and it would leave the object stuck once folder-apply is uninstalled.
 
 ## Where it runs
 
@@ -112,7 +138,8 @@ its `FolderApplier`.
 | --- | --- |
 | `spec.repository`, `spec.branch`, `spec.path` | What it applies. Immutable, and a request for anything else is refused |
 | `spec.serviceAccountName`, later `spec.kubeConfig` | Who it applies as; omitted, the applier's own ServiceAccount |
-| `spec.prune` | Delete objects that left the folder. Defaults to `false` until step 6 |
+| `spec.prune` | Delete objects that left the folder. Defaults to `false` until step 9 |
+| `spec.takeOverFrom`, step 5 | Other `FolderApplier`s whose objects this one may take, as `<namespace>/<name>` ([below](#one-applier-per-object)) |
 | `spec.timeout` | How long one apply may take. Defaults to `5m` |
 | `spec.decryption`, later | `provider: sops` and a `secretRef`, as on a `Kustomization` |
 | `status.operation`, `status.plan`, `status.inventory` | The run in progress or last, what it planned, and what was applied |
@@ -127,11 +154,57 @@ its `FolderApplier`.
    nothing.
 4. It applies in Flux's order and stages (`Namespace`s, CRDs and `ClusterRole`s first, waited for),
    as the field manager `folder-apply`, with force. Per stage: read the metadata of each kind once,
-   store the plan, then send the writes at the versions read, four at a time.
+   store the plan, then send the writes at the versions read, four at a time. Step 5 changes the
+   [field manager and how an object is created](#one-applier-per-object).
 5. If every write succeeded, it [prunes](#prune-and-the-inventory).
 6. It stores the new inventory and the outcome, and sends `end`.
 
-A graceful stop waits for a running apply, up to its timeout.
+A graceful stop waits for a running apply, up to its timeout. `end` says what the run did to the
+cluster. It is sent also when storing that outcome failed: describe then answers it from memory, and
+it is stored at the next call. Should the process die before, the run is `Interrupted`.
+
+#### One build
+
+A folder with a kustomization is built by the graph's renderer. A plain folder has a reader of its
+own, which disagrees with Flux, and so with the graph, which models Flux. From running the applier
+and Flux's generator on the same folders:
+
+| In a plain folder | The applier today | Flux |
+| --- | --- | --- |
+| A `List` | The apply fails | Applies its items |
+| A subfolder with a kustomization | The apply fails | Builds it |
+| Two documents for one object | Sends both, and either can win | The build fails, and names them |
+| A `.json` file | Applies it | Leaves it out |
+
+So that reader goes (step 6). The applier generates the kustomization Flux would, and builds it with
+the renderer it has, which expands lists and refuses duplicates by itself. Flux's generator reads
+only a disk in the version we use, so ours is a short function, tested against Flux's.
+
+Then, before the first write, `ssa/normalize` runs, an object still encrypted is refused as Flux
+refuses it, and the inventory and plan must [fit](#limits). Today the API server refuses an
+encrypted `Secret`, when other objects may have been written already.
+
+#### A field that leaves Git
+
+Not built (step 5). Somebody sets `color: red` with `kubectl edit`, it is mirrored, and a later
+commit removes `color`. Today the field stays live, because `kubectl-edit` owns it, and the next
+snapshot writes it back to Git.
+
+Flux's answer fits. Before an apply, the fields of managers whose name starts with `kubectl` are
+handed to the applier's own manager, with one patch of `managedFields` at the version read. The
+apply then removes what Git no longer holds. In a trial against an API server `color` was gone, and
+a field another controller had set stayed.
+
+- **It costs one request** for each object such a manager wrote since the last apply, reported as
+  any write is. The metadata already read says which.
+- **`--override-manager` names more managers**, as in Flux, for a team whose own UI writes to the
+  API. The fields of a manager that is not listed stay live.
+- **Only whole-object writes count**, as in Flux. `kubectl scale` and an autoscaler write through
+  the `scale` subresource, so removing `replicas` from Git to hand them to an autoscaler keeps
+  working. A rule that removed the field *whoever owns it* would reset them to 1.
+- **An edit the commit does not hold yet is reverted too**, when it added a field. That already
+  holds for an edit that changes one, and the `Repair` puts both back.
+- **Never in `recover` mode**, where an edit made since must win.
 
 ### Telling the applier's writes from edits
 
@@ -140,9 +213,10 @@ it was not, and **held while that is not known**. It is never judged an edit by 
 make the set exact; each has a case in
 [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go):
 
-- **Every write carries the version read.** The API server refuses it when anything wrote the object
-  since, so a write that lands is the first version after the one read. Without it, a person's write
-  in between would be claimed as the applier's.
+- **Every write to an object that exists carries the version read.** The API server refuses it when
+  anything wrote the object since, so a write that lands is the first version after the one read.
+  Without it, a person's write in between would be claimed as the applier's. A create has no version
+  to carry, and is [sent without force](#one-applier-per-object) instead (step 5).
 - **A write that changed nothing is left out.** It makes no version.
 - **Hold from the moment of asking, not from the plan line.** The report and the watch are separate
   connections, and an event can overtake the line that announces it. Every object of the applier's
@@ -154,8 +228,9 @@ make the set exact; each has a case in
   written. The next request waits for it too.
 - **Never write an object that is terminating**, checked after every read. The API server takes the
   write and loses it with the object.
-- **Never cancel a write in flight.** A canceled write is one whose answer is lost. A failure stops
-  new writes only.
+- **A failure never cancels a write in flight.** A canceled write is one whose answer is lost, so a
+  failure stops new writes only. `spec.timeout` is the one thing that does cancel, and what it cuts
+  off is decided as a lost answer.
 
 With this, applying back needs no audit for this kind. Audit, where there is one, still names an
 edit's author.
@@ -183,6 +258,28 @@ One limit is accepted, and pinned by a test: when the write never landed, and so
 the commit's values in its place, that write is taken for the applier's. Only their changes to other
 fields are missed, until the object's next mirror.
 
+#### What is still not decided
+
+Not built (step 7). A read that fails, or a plan that cannot be made, leaves an object undecided
+after the run's end, and its edits held. Today nothing says so, and only the next apply settles it,
+which without `catchUpAfter` can be days away.
+
+Settling is tried again on a timer, with the worker's backoff, which asks for no apply and no
+commit. The gauge `apply_undecided_objects` counts what is left, and the claim names the first few.
+An object never times out into an edit: it stays held, and stays visible.
+
+#### A save made during an apply
+
+Not built (step 7). A save waits until the watch has handed the worker every edit made before it,
+but the worker can still hold those edits for the report. Reproduced, with two edits and a save
+during an apply whose report decides one edit first: the save commits that one under its message,
+and the other follows in an automatic commit.
+
+So a save attaches only once the edits of its `GitTarget` that arrived before it are decided. It
+loses no time by that, since nothing is pushed while an apply runs, and its `attachTimeout` counts
+from then. It does not wait for an object left undecided after the run's end: it goes without it,
+and says so on `Ready`, as a save whose barrier timed out does.
+
 #### A report that does not arrive
 
 The stream can break while the applier carries on, or because it died. The operator then asks
@@ -197,23 +294,30 @@ again after its backoff. The operator watched throughout, so edits in between we
 **The operator dies.** The applier finishes the run and records it. The new operator resumes holding
 before the first live event, and follows the run to its end.
 
-**Both die.** Not built (step 7). The run is `Interrupted`. Today the operator's snapshots then run
-first, mirror the half that was not reached, and so revert part of the commit in Git. The plan, on
-start:
+**Both die.** Not built (step 10). The run is `Interrupted`, and the operator's first snapshots
+mirror the half that was not reached, so they revert part of the commit in Git. From the code, the
+same can happen when only the operator dies and the run it left then fails.
 
-1. Ask each applier to describe itself. An `Interrupted` run is recovered; any other leaves the
-   startup as it is.
-2. Hold back the snapshots of the `GitTarget`s that name it, for at most `spec.timeout`.
-3. Ask again at the recorded commit, in `recover` mode, which applies **without force**.
-4. Start the snapshots when that run ends, however it ends.
+The rule that prevents this exists: no snapshot is used while Git is ahead of the cluster
+([F3](../design/applier-echoes.md)). It exempts a collection's initial snapshot, because no applier
+is asked for anything before that one is in Git. Recovery is an exception to both halves:
+
+1. On start, the operator reads the claim's recorded operation and asks describe. If the run did not
+   end `Succeeded`, it is recovered. Otherwise startup stays as it is.
+2. The initial snapshots of the `GitTarget`s that name the applier then wait like any other.
+3. One request goes before them: the recorded commit, in `recover` mode, which applies **without
+   force**.
+4. The snapshots start when that run ends, however it ends.
 
 Without force, because after a forced apply the applier owns every field it set: a field someone
 else owns by then was edited since. The API server answers it with a conflict, and the recovery
 drops that field and applies the rest. A forced replay would overwrite edits made while both were
 down. Its dry runs drop the same fields, so the write is judged by what it sent.
 
-When the recorded commit is gone (a force-push, with the clone lost), the half not reached is
-reverted in Git, in a commit that says so. That is what a crash costs today for every applier.
+**When recovery cannot run**, because the applier does not answer, keeps failing, or the recorded
+commit is gone (a force-push, with the clone lost), the snapshots are used after 5 minutes, which is
+F3's limit today. The half not reached is then reverted in Git, in a commit that says so, and
+counted in `apply_stale_snapshots_total`. That is what a crash costs today for every applier.
 
 ### Prune and the inventory
 
@@ -227,58 +331,87 @@ It reads each object first and deletes it only when:
 - it is no `Namespace` or CRD, and is not annotated `configbutler.ai/prune: disabled`.
 
 Anything else is dropped from the inventory and reported, and so is an entry that never got a `uid`.
-The delete carries the `uid` and version read, so a change in between is checked again.
+The delete carries the `uid` and version read, so a change in between is checked again. Today a
+`uid` can also come from a read whose write was then refused. The owner check stops a prune of that
+object, but the inventory claims more than was applied, so from step 5 only the answer to a write
+fills it.
 
 A prune is done when the API server accepts the delete, also when a finalizer keeps the object: the
 worker already takes a `deletionTimestamp` for the deletion. A commit that brings back an object
 still terminating fails until it is gone.
 
-**An adopt** (step 6, not built) records an object the API created, so a later delete in Git prunes
+**An adopt** (step 9, not built) records an object the API created, so a later delete in Git prunes
 it. It adds the object to the inventory and writes its owner annotation, and nothing else of it.
 Without the annotation, prune would leave it.
 
-Deleting a `FolderApplier` deletes nothing in the cluster.
+Deleting a `FolderApplier` deletes nothing in the cluster. A run in progress goes on, so one created
+again under its name must not write beside it: from step 5 the lock that allows one run at a time
+belongs to the name, and the new one answers `409` until the old run has ended. One process serves
+every `FolderApplier` (`replicas: 1`, `Recreate`), so a lock in memory is enough.
 
 ### One applier per object
 
 Every object a `FolderApplier` writes names it in the annotation `configbutler.ai/folder-applier`.
 An object that names another fails the apply before anything of its stage is written. One that names
 nobody is taken: the API created it, and Git adopted it. Only the object itself is read to decide
-this, never another `FolderApplier`.
-
-A request with `takeOver: true` takes the object, so it moves between folders without being deleted
-and created. The old owner's prune then leaves it alone. The annotation stays out of Git, and out of
-the values a lost write is judged by, since the judge sees objects as they are mirrored.
+this, never another `FolderApplier`. The annotation stays out of Git, and out of the values a lost
+write is judged by, since the judge sees objects as they are mirrored.
 
 Flux's and Argo CD's marks are left out of this for now: an apply does not look at them.
 
-**One retry takes over** (decided 2026-12-15, not built). When an apply fails because objects name
-another `FolderApplier`, the worker asks once more with `takeOver`. No setting turns it on.
+**An object created after the read** (step 5). A create carries no version, so today it overwrites
+an object another `FolderApplier` made a moment earlier, annotation included (reproduced). Two
+changes make the API server refuse that by itself, which was tried, and cost no request:
 
-- **Only for that failure, and once per commit asked for.** After that it is the ordinary backoff,
-  without `takeOver`.
-- **Never on the first request**, so every object that changes hands was refused first, and counted.
-- **Visible:** the run reports each object it took and from whom, which is counted and named in an
-  Event.
+- **Each `FolderApplier` writes as a field manager of its own**, `folder-apply/<namespace>/<name>`,
+  cut and hashed past the 128 characters a manager may have. Two that share one never conflict.
+- **An object read as absent is applied without force.** The annotation of another `FolderApplier`
+  is then always a conflict. After any conflict the object is read again, and the usual rules
+  decide.
 
-Two folders that both keep one object then take it from each other, each at its own next apply, and
-the last one wins. No timer drives it, so it does not loop. But the loser's `GitTarget`, where it
-watches that object, finds the winner's write in no report of its own, takes it for an edit, and
-mirrors the winner's values into the loser's folder in Git. A prune's delete would go the same way.
-That was read in the code, not reproduced, and **must be tested before the retry is built**.
+A `POST` would be as atomic, but it records the fields as an `Update`, which a later apply cannot
+remove without one more patch.
+
+**The folder that lost an object stops mirroring it** (step 5). Today the loser's `GitTarget` finds
+the winner's write in no report of its own and takes it for an edit, so the winner's values land in
+the loser's folder in Git, and a prune by the winner removes the file there (both reproduced in the
+worker). For Flux and Argo CD the rule exists: an object another applier owns is left out of the
+folder, live and in snapshots. It has to read our annotation too, and to see the owner on a
+deletion, which the watch drops today for every kind of applier. The file then stays in the loser's
+folder, whose next apply fails and names the new owner.
+
+**Taking over is asked for by name** (step 5). `FolderApplier.spec.takeOverFrom` lists the
+`FolderApplier`s whose objects this one may take. An object that names one of them is applied, and
+the fields of the old manager are taken over as [`kubectl`'s are](#a-field-that-leaves-git). Any
+other owner is refused, as now. It replaces `takeOver` in the request, so the operator has no part
+in it.
+
+- **Why not retry with a take-over:** two folders that share an object by mistake, through a common
+  base for instance, would take it from each other at every apply, and `catchUpAfter` and repairs
+  both cause applies without anybody pushing.
+- **A `FolderApplier` created again under another name** lists its old name. It need not exist any
+  more.
+- **To move an object**, list the old owner in the new one, add the object to the new folder, and
+  drop it from the old. When one commit does both, the old folder's prune can come first and delete
+  it. Annotate the object `configbutler.ai/prune: disabled` before, as a move between two Flux
+  `Kustomization`s needs too.
+- **What it may write is RBAC's to say**, through `spec.serviceAccountName`. `takeOverFrom` guards
+  against a mistake, not against somebody who may create a `FolderApplier`.
 
 ### A failed apply says why
 
-Not built. Today a failed run carries a sentence, and nothing a program can act on. The operator
-counts it in `apply_duration_seconds` without the reason, the alert on `apply_requests_total` misses
-it (that counts requests that could not be made), and folder-apply serves no metrics.
+Not built (step 7). Today a failed run carries a sentence, and nothing a program can act on. The
+operator counts it in `apply_duration_seconds` without the reason, the alert on
+`apply_requests_total` misses it (that counts requests that could not be made), and folder-apply
+serves no metrics.
 
 **A code beside the text**, in the `end` event, in describe and in the status:
 
 | Code | The run failed because |
 | --- | --- |
+| `BuildFailed` | The folder does not build, or holds an object that is still encrypted |
+| `TooLarge` | Its inventory and plan do not fit the status |
 | `OwnedByAnother` | An object names another `FolderApplier`. The end lists each one and its owner |
-| `BuildFailed` | The folder does not build |
 | `WriteRefused` | The API server refused a write |
 | `PruneFailed` | Every write succeeded, and a delete did not |
 | `TimedOut` | `spec.timeout` ran out |
@@ -290,15 +423,33 @@ it (that counts requests that could not be made), and folder-apply serves no met
 | Metric | Side | Counts |
 | --- | --- | --- |
 | `apply_failures_total` | Operator, every applier kind | Applies that ran and failed, by claim, reason asked and `cause`. Flux and Argo CD report `Other` |
-| `apply_takeovers_total` | Operator | Objects a retry took over, by claim |
 | `folder_apply_runs_total`, `folder_apply_run_duration_seconds` | folder-apply | Runs by `FolderApplier`, mode, phase and cause |
 
-The alert on failing applies moves to `apply_failures_total`. A second one fires on take-overs that
-keep rising for one claim: a single one is a move, a rising count is two folders holding one object.
+The operator counts where the worker takes the end of an attempt, which happens once however the end
+was learned. The alert on failing applies moves to `apply_failures_total`.
+
+### Limits
+
+Not built (step 8). One process serves every `FolderApplier`, the chart gives it 512 MiB, and
+nothing bounds what it holds: a request of 64 MiB is decoded before anything asks whether its
+`FolderApplier` is busy.
+
+- **`--concurrent` runs at once, 4 as in Flux.** Today's `--concurrency`, the writes of one stage
+  sent at once, becomes `--concurrent-ssa`, Flux's name for it.
+- **A run takes its place before its body is read**, and after RBAC let the caller in: first its
+  `FolderApplier`, then one of the four. No place answers `429`, which the operator already retries
+  after its backoff. There is no queue to bound. A read deadline keeps a slow body from holding a
+  place.
+- **A request may be 16 MiB**, so that four of them, decoded and built, fit the 512 MiB. The test
+  measures that, and sets the number.
+- **One record is kept per `FolderApplier`:** its last apply, which is the only one the operator
+  asks for. Plan runs are not kept.
+- **Inventory and plan may be 1.25 MiB together**, checked before the first write. etcd takes 1.5
+  MiB, and today a folder that is too large can fail after its first stage is written.
 
 ### Encrypted files
 
-Not built (step 8). A folder Flux can decrypt, the applier decrypts, with the same
+Not built (step 11). A folder Flux can decrypt, the applier decrypts, with the same
 `spec.decryption`, the same Secret layout, the same document shapes and the same opt-out annotation.
 kustomize-controller's decryptor is under `internal/`, so it is ported, with its notice. age comes
 first, since it is the key a `GitTarget` creates; PGP, cloud KMS, Vault and workload identity follow
@@ -329,7 +480,10 @@ encrypted again after the operator's next restart, as with Flux.
 ## Speed, and why the request count decides it
 
 75 `ConfigMap`s, all changed, on the e2e k3d cluster with kustomize-controller's client rate, the
-median of five rounds ([`speed_test.go`](../../internal/folderapply/speed_test.go)):
+median of five rounds. folder-apply's rows measure the apply engine alone: the HTTP call, the token
+check, and storing the run in the `FolderApplier`'s status come on top. The benchmark
+([`speed_test.go`](../../internal/folderapply/speed_test.go)) needs a repair to run again, since its
+request lacks the `expectKey` that is mandatory now.
 
 | | Time | Requests |
 | --- | --- | --- |
@@ -356,29 +510,25 @@ write at a time; the applier sends four. With a delay added to every request
   made from a kubeconfig, so it gets client-go's default of 5 a second.
 - **kcp with folder-apply was not measured.**
 
-The status holds about 137 bytes of inventory and 135 bytes of plan per object, so about 5,000
-objects fit one `FolderApplier` ([`size_test.go`](../../internal/folderapply/size_test.go)).
+**About 3,000 objects fit one `FolderApplier`**, by what an API server stored of a status with a
+`uid` and a plan for each. 3,000 objects with long names fit (names of 42 characters, 1.2 MiB) and
+4,000 did not. With short names, 5,000 fit and 6,000 did not.
 
 ## Why not run kubectl or kustomize
 
 `kustomize build | kubectl apply --server-side --prune` in a child process loses on the three things
 this applier is for (read in `kubectl` v0.36.4):
 
-- **One render.** The graph builds with the kustomize linked into the operator. A binary is a second
-  renderer at its own version, needs the commit on disk, and is not covered by our guard against
-  remote fetches.
-- **Knowing which writes are ours.** `kubectl apply -o json` prints its answers after the last
-  object, and only when every write succeeded. After a partial failure, when they matter most, there
-  are none. It also sends no version, so the answers would not be exact.
-- **A prune we can bound.** `--prune -l` refuses server-side apply and deletes whatever matches a
-  label. `--applyset` is off by default, and deletes whatever carries its label. Neither checks the
-  live object, and both delete by name with no `uid`. Flux checks its owner label, and deletes by
-  name too.
-
-It also does not wait for CRDs. We copy what `kubectl` and Flux get right: prune only after every
-write succeeded, and keep the old inventory until the prune is done.
+- **One render.** It is a second renderer at its own version, needs the commit on disk, and is not
+  covered by our guard against remote fetches.
+- **Knowing which writes are ours.** `kubectl apply -o json` prints its answers only when every
+  write succeeded, and sends no version, so they would not be exact.
+- **A prune we can bound.** `--prune -l` refuses server-side apply, `--applyset` is off by default,
+  and both delete whatever carries a label, by name and without a `uid`.
 
 ## Steps
+
+Each is one pull request, in this order. A step is done when [its tests](#what-proves-it) pass.
 
 0. **Done: no remote fetch in a build** (#557).
 1. **Done: the `FolderApplyClaim`**, describe and the request.
@@ -386,47 +536,48 @@ write succeeded, and keep the old inventory until the prune is done.
 3. **Done: the report on the operator's side**
    ([`applier_reports.go`](../../internal/git/applier_reports.go)), operator restarts included.
 4. **Done: the applier**, its image, chart component and authentication, without decryption, and
-   [one applier per object](#one-applier-per-object) without the retry.
-5. **Failures**: in this order, the test of what a take-over does to the other folder's Git, the
-   [code](#a-failed-apply-says-why), the metrics, and [the retry](#one-applier-per-object).
-6. **Inventory and prune**: the adopt, a `uid` taken only from the answer to a write, and a deleted
-   `FolderApplier` whose run ends before another takes its name. Then `spec.prune` can default to
-   `true`.
-7. **Recovery when both die** ([above](#recovery-after-a-crash)).
-8. **Decryption, age only** ([above](#encrypted-files)).
-9. **What the first adopter needs** to replace Flux for folders applied to kcp, with Flux's meaning
-   where Flux has it:
-   - **`spec.kubeConfig`**, read for each run, with a REST mapper per target. The client must take
-     `--kube-api-qps` and `--kube-api-burst`, with a test that fails without them, or it gets 5
-     requests a second too. To settle: `applierNamespaces` speaks of the `KubeProvider`'s cluster,
-     and the `FolderApplier` is then in another; and the owner annotation must name that cluster
-     once appliers of two can write one.
-   - **`spec.targetNamespace`**, refusing two objects that end up with one name.
-   - **Leaving things alone**: ignore lines on the `FolderApplier`, the `GitTarget`'s ignored files
-     not sent, and an annotation on a live object that stops an apply as well as a prune.
-10. **Docs**: a `bi-directional-folder-apply.md` guide, [configuration.md](../configuration.md),
+   [one applier per object](#one-applier-per-object).
+5. **Writes only what is its own**: a field manager per `FolderApplier` and the create without
+   force, the owner rule in the operator with deletions, `spec.takeOverFrom`, [a field that leaves
+   Git](#a-field-that-leaves-git), one run per name, and a `uid` taken only from an answer.
+6. **[One build](#one-build)**: the generated kustomization, the ignore patterns, `ssa/normalize`
+   and the check for encrypted objects. Describe answers `prune`, which the graph is told is always
+   on.
+7. **Nothing fails or waits in silence**: the [codes and metrics](#a-failed-apply-says-why), the
+   [undecided objects](#what-is-still-not-decided), and [the save that
+   waits](#a-save-made-during-an-apply). The report's `end` also wakes the poll, which today notices
+   it up to 2 seconds late while the branch pushes nothing. Describe stays the one answer to whether
+   a run ended, so there is no second way to finish an apply.
+8. **[Limits](#limits)**, and the speed benchmark repaired, with a row for the deployed applier.
+9. **Prune by default**: the [adopt](#prune-and-the-inventory), and then `spec.prune` defaults to
+   `true`. It comes after 5, which is what keeps a prune to the applier's own objects.
+10. **[Recovery when both die](#recovery-after-a-crash).**
+11. **[Decryption](#encrypted-files), age only.**
+12. **What the first adopter needs** to replace Flux for folders applied to kcp, with Flux's meaning
+    where Flux has it:
+    - **`spec.kubeConfig`**, read for each run, with a REST mapper per target. The client must take
+      `--kube-api-qps` and `--kube-api-burst`, with a test that fails without them, or it gets 5
+      requests a second too. To settle: `applierNamespaces` speaks of the `KubeProvider`'s cluster,
+      and the `FolderApplier` is then in another; and the owner annotation must name that cluster
+      once appliers of two can write one.
+    - **`spec.targetNamespace`**, set in the generated kustomization as Flux does, so that two
+      objects that end up with one name are refused by the build.
+    - **Leaving things alone**: ignore lines on the `FolderApplier`, the `GitTarget`'s ignored files
+      not sent, and `configbutler.ai/reconcile: disabled` on a live object, which stops an apply as
+      well as a prune.
+13. **Docs**: a `bi-directional-folder-apply.md` guide, [configuration.md](../configuration.md),
     [rbac.md](../rbac.md), [architecture.md](../architecture.md) and
     [definitions.md](../definitions.md).
 
-Steps 3 to 8 and 10 are released together. Step 9 can follow, unless the adopter takes that release.
+### The release gate
+
+Steps 3 to 11 and 13 are released together, and until then folder-apply is called not for
+production. Step 12 can follow, unless the kcp adopter takes that release: for them all of it is
+part of the gate, with its two kcp tests first.
 
 Later, each on a measured need: apply only the objects a commit changed, the other SOPS providers, a
-plan shown on a `CommitRequest` or a pull request, and waiting for health.
-
-### What is left before a release
-
-Open findings that no step covers. All were checked against the code but the one marked.
-
-| Finding | What to do |
-| --- | --- |
-| **An edit can stay held, and nothing says so.** The list of objects the dispatcher could not decide is dropped. The next apply mostly settles them, which without `catchUpAfter` can be days | A gauge, a condition that names them, and a retry on a timer |
-| **A field `kubectl` wrote cannot be removed from Git.** Flux takes over `kubectl`'s fields; folder-apply does not, so it stays live, and a snapshot can write it back | Remove a field the previous commit set and this one does not, whoever owns it. To design |
-| **The end is noticed up to 2 seconds late**, and the branch pushes nothing until then | Use the report's `end`, not the poll |
-| **No limit on runs at once.** A request may be 64 MiB, and the chart gives the one process 512 MiB | Limit the runs, and the bytes they hold |
-| **A plain folder has a second reader.** The graph expands a `List`, the applier sends the list itself, and of two documents for one object either can win | One reader for both; refuse the duplicate |
-| **A save of several objects during an apply can be split** (not checked): its barrier counts a held edit as delivered | Check it; then hold the barrier until the edits are decided |
-| **The graph is told the applier prunes**, whatever `spec.prune` says | Have describe answer it |
-| **An object only read gets a `uid` in the inventory.** The owner annotation stops its prune; no test covers it | A test now, the fix in step 6 |
+plan shown on a `CommitRequest` or a pull request, waiting for health, and Flux's
+`MigrateAPIVersion` for objects whose `managedFields` name a version the CRD no longer has.
 
 Two ideas would change what is promised, and are not decided:
 
@@ -440,20 +591,31 @@ Two ideas would change what is promised, and are not decided:
 ## What proves it
 
 Done, in the unit tests, envtest and the folder-apply e2e spec: the report, lost answers and broken
-reports, both ways of sending a folder, who may ask, the token's one destination, prune but for
-the first row below, the owner annotation and `takeOver`.
+reports, both ways of sending a folder, who may ask, the token's one destination, prune but for the
+row of step 9 below, and the owner annotation on an object that exists.
 
 Still to prove:
 
-| Claim | Test | Step |
+| Step | Claim | Test |
 | --- | --- | --- |
-| A prune leaves an object with Flux's or Argo CD's mark, and an entry without a `uid`; impersonation is refused without the grant | envtest | 6 |
-| What a take-over, and a prune, do to the folder of a second `GitTarget` that watches the same object | Worker test, then e2e | 5 |
-| A failure for an owner is retried once with `takeOver`, any other without; both are counted with their cause | Worker and dispatcher tests, then e2e | 5 |
-| An adopt writes the owner annotation alone, and the object is pruned after a delete in Git | Worker test, envtest | 6 |
-| Two API edits end at the later value with no extra commit; a delete in Git is pruned; a refused edit is reapplied | e2e | 6 |
-| The operator alone, and the applier alone, restarted mid-apply: the run is followed, or asked again (unit tests and envtest cover it today) | e2e | 7 |
-| Both restarted mid-apply: an edit made while down is kept, nothing half applied reaches Git, and a commit that is gone fails cleanly | e2e | 7 |
-| Each of Flux's document shapes decrypts with the Secret a `GitTarget` creates; a document no key opens names its file | Ported tests, envtest | 8 |
-| The operator cannot read a key Secret, and no plaintext reaches status, events, logs, metrics or the report | Chart RBAC test; a marker value searched for after e2e | 8 |
-| kcp honors `resourceVersion` on a server-side apply, which the whole report rests on; 75 `ConfigMap`s take under 2 seconds through a kubeconfig | A run on kcp, before the rest of step 9 | 9 |
+| 5 | An object another `FolderApplier` creates between the read and the write is refused, and one a person creates is taken at its version, also when the create's answer is lost | envtest |
+| 5 | A write and a prune by one `FolderApplier` change nothing in the folder of another `GitTarget` that watches the object, live or in a snapshot; after a take-over only the new folder follows it | Worker tests, then e2e with two folders |
+| 5 | `takeOverFrom` takes from the owners it names, from no other, and leaves no field of the old one behind | envtest |
+| 5 | A field `kubectl` set and Git dropped is removed; a controller's field and a scaled `replicas` stay; an edit that added a field just before the apply is repaired | envtest, worker test |
+| 5 | A `FolderApplier` created again during a write of the old one starts no run until that ended; an object read and then refused gets no `uid`, and no prune | envtest |
+| 6 | For lists, nested and typed, duplicates across files, a subfolder that builds and a namespace set by a kustomization, the applier builds what Flux's generator and the graph do | Unit test with both as oracles |
+| 6 | An encrypted object fails the run before any write; a key dropped from `stringData` is gone from the `Secret`; the graph follows `prune` when it changes | Unit test, envtest |
+| 7 | Each code reaches the stream, describe, the status and one count, also when the report broke off | envtest, dispatcher test |
+| 7 | An object left undecided is shown, and settles once its read works, with no commit in between | Dispatcher test |
+| 7 | Two edits and one save during an apply end in one commit, without an edit made after the save | Worker test |
+| 7 | The branch pushes again at once after `end`; an event the watch delivers later is still the applier's | Worker test |
+| 8 | With more requests than places, at the largest size, the running applies finish, the rest get `429`, and memory stays under the chart's limit | Process test |
+| 8 | A status at the size limit is stored, and a folder over it fails before its first write | envtest |
+| 9 | A prune leaves an object with Flux's or Argo CD's mark, and an entry without a `uid`; impersonation is refused without the grant | envtest |
+| 9 | An adopt writes the owner annotation alone, and the object is pruned after a delete in Git | Worker test, envtest |
+| 9 | Two API edits end at the later value with no extra commit; a delete in Git is pruned; a refused edit is reapplied | e2e |
+| 10 | The operator alone, and the applier alone, restarted mid-apply: the run is followed, or asked again (unit tests and envtest cover it today) | e2e |
+| 10 | Both restarted mid-apply: an edit made while down is kept, and nothing half applied reaches Git. With the applier gone, or the commit, the snapshots run after the limit | Worker tests, e2e |
+| 11 | Each of Flux's document shapes decrypts with the Secret a `GitTarget` creates; a document no key opens names its file | Ported tests, envtest |
+| 11 | The operator cannot read a key Secret, and no plaintext reaches status, events, logs, metrics or the report | Chart RBAC test; a marker value searched for after e2e |
+| 12 | kcp honors `resourceVersion` and field conflicts on a server-side apply, which the whole report rests on; 75 `ConfigMap`s take under 2 seconds through a kubeconfig | A run on kcp, before the rest of step 12 |
