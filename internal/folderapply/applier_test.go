@@ -26,7 +26,7 @@ const (
 )
 
 // fixture is one applier for one folder, applying into its own namespace of the shared control
-// plane, with the events of every run kept.
+// plane.
 type fixture struct {
 	t       *testing.T
 	env     *apiServer
@@ -35,8 +35,6 @@ type fixture struct {
 	applier *Applier
 	config  *rest.Config
 	runs    int
-	// key is the ExpectKey of the last request.
-	key []byte
 }
 
 func newFixture(t *testing.T, ns string, prune bool) *fixture {
@@ -64,14 +62,11 @@ func (f *fixture) restart(prune bool) {
 	require.NoError(f.t, f.applier.Start(context.Background()))
 }
 
-func (f *fixture) request(mode protocol.Mode, files map[string]string) protocol.Request {
+func (f *fixture) request(files map[string]string) protocol.Request {
 	f.runs++
-	key, err := protocol.NewKey()
-	require.NoError(f.t, err)
-	f.key = key
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", f.runs), Repository: testRepo, Branch: testBranch,
-		Commit: fmt.Sprintf("c%04d", f.runs), Reason: "Test", Mode: mode, ExpectKey: key, Files: map[string][]byte{},
+		Commit: fmt.Sprintf("c%04d", f.runs), Reason: "Test", Files: map[string][]byte{},
 	}
 	for p, content := range files {
 		req.Files[p] = []byte(content)
@@ -79,38 +74,12 @@ func (f *fixture) request(mode protocol.Mode, files map[string]string) protocol.
 	return req
 }
 
-// run applies files and returns every event, the end included.
-func (f *fixture) run(mode protocol.Mode, files map[string]string) []protocol.Event {
+// run applies files, and returns how that ended.
+func (f *fixture) run(files map[string]string) protocol.Run {
 	f.t.Helper()
-	var (
-		mu     sync.Mutex
-		events []protocol.Event
-	)
-	_, err := f.applier.Run(context.Background(), f.request(mode, files), func(ev protocol.Event) {
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, ev)
-	})
+	run, err := f.applier.Run(context.Background(), f.request(files), nil)
 	require.NoError(f.t, err)
-	return events
-}
-
-func ofType(events []protocol.Event, t protocol.EventType) []protocol.Event {
-	var out []protocol.Event
-	for _, ev := range events {
-		if ev.Event == t {
-			out = append(out, ev)
-		}
-	}
-	return out
-}
-
-func endOf(t *testing.T, events []protocol.Event) protocol.Event {
-	t.Helper()
-	require.NotEmpty(t, events)
-	end := events[len(events)-1]
-	require.Equal(t, protocol.EventEnd, end.Event, "the last event is the end")
-	return end
+	return run
 }
 
 // webFolder is a kustomize folder of a Deployment and two ConfigMaps in ns.
@@ -201,55 +170,36 @@ func TestApply_EveryWriteIsReportedWithTheVersionTheWatchDelivers(t *testing.T) 
 	f := newFixture(t, "every-write", false)
 	w := watchNamespace(t, f.env, f.ns, configMapsGVR, deploymentsGVR)
 
-	events := f.run(protocol.ModeApply, webFolder(f.ns, 2, "beta"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase, "%+v", events)
+	events := f.run(webFolder(f.ns, 2, "beta"))
+	require.Equal(t, protocol.PhaseSucceeded, events.Phase, events.Reason)
 
-	plans, writes := ofType(events, protocol.EventPlan), ofType(events, protocol.EventWrite)
-	require.Len(t, plans, 3)
-	for _, p := range plans {
-		require.Equal(t, protocol.ActionCreate, p.Action, p.Object.String())
-		require.Empty(t, p.Expect, "an apply sends no dry run")
-	}
+	writes := events.Written
 	require.Len(t, writes, 3)
 	for _, wr := range writes {
-		require.Empty(t, wr.ReadVersion, "a create is sent at no version")
-		require.Eventually(t, func() bool { return w.has(wr.Version, wr.UID) }, 5*time.Second, 20*time.Millisecond,
-			"the watch delivers %s at %s", wr.Object, wr.Version)
+		require.Eventually(t, func() bool { return w.has(wr.Version, wr.UID) }, testWait, testPoll,
+			"the watch delivers %s", wr.Version)
 	}
 
-	// The same commit again: a plan finds nothing to change, and an apply makes no version.
-	for _, p := range ofType(f.run(protocol.ModePlan, webFolder(f.ns, 2, "beta")), protocol.EventPlan) {
-		require.Equal(t, protocol.ActionUnchanged, p.Action, "%s: %v", p.Object, p.Paths)
-	}
-	again := f.run(protocol.ModeApply, webFolder(f.ns, 2, "beta"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, again).Phase)
-	require.Empty(t, ofType(again, protocol.EventWrite))
+	// The same commit again makes no version.
+	again := f.run(webFolder(f.ns, 2, "beta"))
+	require.Equal(t, protocol.PhaseSucceeded, again.Phase)
+	require.Empty(t, again.Written)
 
-	// One field changes: a plan names the field, and an apply makes one version, sent at the one read.
-	planned := f.run(protocol.ModePlan, webFolder(f.ns, 3, "beta"))
-	changed := f.run(protocol.ModeApply, webFolder(f.ns, 3, "beta"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, changed).Phase)
-	writes = ofType(changed, protocol.EventWrite)
+	// One field changes: one version.
+	changed := f.run(webFolder(f.ns, 3, "beta"))
+	require.Equal(t, protocol.PhaseSucceeded, changed.Phase)
+	writes = changed.Written
 	require.Len(t, writes, 1)
-	require.Equal(t, "Deployment", writes[0].Object.Kind)
-	require.NotEmpty(t, writes[0].ReadVersion)
-	for _, p := range ofType(planned, protocol.EventPlan) {
-		if p.Object.Kind == "Deployment" {
-			require.Equal(t, protocol.ActionUpdate, p.Action)
-			require.Contains(t, p.Paths, "/spec/replicas")
-			require.Equal(t, writes[0].ReadVersion, p.ReadVersion, "the write is sent at the version read")
-		}
-	}
-	require.Eventually(t, func() bool { return w.has(writes[0].Version, writes[0].UID) }, 5*time.Second,
-		20*time.Millisecond)
+	require.Equal(t, string(f.live("Deployment", "web").GetUID()), writes[0].UID)
+	require.Eventually(t, func() bool { return w.has(writes[0].Version, writes[0].UID) }, testWait, testPoll)
 }
 
 func TestApply_PruneDeletesWhatLeftTheFolderAndKeepsTheRest(t *testing.T) {
 	f := newFixture(t, "prune", true)
 	ctx := context.Background()
 
-	first := f.run(protocol.ModeApply, webFolder(f.ns, 1, "alpha", "beta"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, first).Phase)
+	first := f.run(webFolder(f.ns, 1, "alpha", "beta"))
+	require.Equal(t, protocol.PhaseSucceeded, first.Phase)
 	st, err := f.store.Load(ctx)
 	require.NoError(t, err)
 	require.Len(t, st.Inventory, 4)
@@ -257,12 +207,10 @@ func TestApply_PruneDeletesWhatLeftTheFolderAndKeepsTheRest(t *testing.T) {
 		require.NotEmpty(t, e.UID, "every entry has its uid once the apply answered: %+v", e)
 	}
 
-	second := f.run(protocol.ModeApply, webFolder(f.ns, 1, "alpha"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, second).Phase, "%+v", second)
-	deletes := ofType(second, protocol.EventDelete)
-	require.Len(t, deletes, 1)
-	require.Equal(t, "flag-beta", deletes[0].Object.Name)
-	require.Equal(t, protocol.DeleteAccepted, deletes[0].Result)
+	beta := f.live("ConfigMap", "flag-beta")
+	second := f.run(webFolder(f.ns, 1, "alpha"))
+	require.Equal(t, protocol.PhaseSucceeded, second.Phase, second.Reason)
+	require.Equal(t, []string{string(beta.GetUID())}, second.Deleted)
 
 	st, err = f.store.Load(ctx)
 	require.NoError(t, err)
@@ -271,29 +219,4 @@ func TestApply_PruneDeletesWhatLeftTheFolderAndKeepsTheRest(t *testing.T) {
 	gone.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})
 	err = f.env.client.Get(ctx, client.ObjectKey{Namespace: f.ns, Name: "flag-beta"}, gone)
 	require.Error(t, err)
-}
-
-func TestApply_PlanModeWritesNothing(t *testing.T) {
-	f := newFixture(t, "plan-mode", true)
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, f.run(protocol.ModeApply, webFolder(f.ns, 1, "alpha"))).Phase)
-
-	plan := f.run(protocol.ModePlan, webFolder(f.ns, 4, "gamma"))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, plan).Phase, "%+v", plan)
-	require.Empty(t, ofType(plan, protocol.EventWrite))
-	require.Empty(t, ofType(plan, protocol.EventDelete))
-	actions := map[string]protocol.Action{}
-	for _, p := range ofType(plan, protocol.EventPlan) {
-		actions[p.Object.Name] = p.Action
-	}
-	require.Equal(t, map[string]protocol.Action{
-		"web": protocol.ActionUpdate, "settings": protocol.ActionUnchanged,
-		"flag-gamma": protocol.ActionCreate, "flag-alpha": protocol.ActionPrune,
-	}, actions)
-
-	cm := &unstructured.Unstructured{}
-	cm.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})
-	require.NoError(
-		t,
-		f.env.client.Get(context.Background(), client.ObjectKey{Namespace: f.ns, Name: "flag-alpha"}, cm),
-	)
 }

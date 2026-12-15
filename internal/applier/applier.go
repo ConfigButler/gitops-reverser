@@ -79,10 +79,8 @@ type Ask struct {
 	// reconciler is still suspending it (an adoption, an external resume) would race that suspend. It
 	// is asked just before Record. Nil always is; the Argo CD client never asks it.
 	InControl func(ctx context.Context) error
-	// Reports, for an applier that reports its writes, is where its report goes (git.ApplyReports);
-	// nil for any other. The FolderApplier's client reads the report under Follow, which outlives the
-	// attempt, until the run ends or Abandoned closes.
-	Reports   *git.ApplyReports
+	// Follow, for a FolderApplier, outlives the attempt: the answer to its request is read under it, until the
+	// run ends or Abandoned closes.
 	Follow    context.Context
 	Abandoned <-chan struct{}
 	// Files, for an applier that builds from the request, are the files of Commit its build reads.
@@ -105,6 +103,15 @@ func (a Ask) recordOnce() func(ctx context.Context) error {
 	}
 }
 
+// answered is closed once the FolderApplier's answer was read: the operation's progress is then read at once. Nil,
+// which never is ready, for any other operation.
+func (s *Started) answered() <-chan struct{} {
+	if s.answer == nil {
+		return nil
+	}
+	return s.answer.done
+}
+
 // holds asks Current whether the decision still holds; a nil Current always does.
 func (a Ask) holds() bool {
 	return a.Current == nil || a.Current()
@@ -122,6 +129,10 @@ type Progress struct {
 	SuspendToken string
 	// AppliedRevision is the revision the applier reports it applied, once the operation completed.
 	AppliedRevision string
+	// Cause is the code of a Failed operation, and Wrote what an operation that ended wrote. Only a
+	// FolderApplier says either.
+	Cause string
+	Wrote git.AppliedWrites
 }
 
 var (
@@ -248,6 +259,8 @@ type Started struct {
 	// may be running, as a Recovered one is: a Flux one is suspended again, and an Argo CD one is
 	// followed by its token until it completed or can no longer be set.
 	Unconfirmed error
+	// answer is the answer to a FolderApplier's request while it is read; nil for any other operation.
+	answer *answer
 	// unseen is a Recovered or Unconfirmed operation whose token the Kustomization did not carry
 	// when it was first read: never written, or stamped over before it was handled.
 	unseen bool

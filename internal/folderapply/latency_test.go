@@ -97,16 +97,14 @@ func applyUnderLatency(t *testing.T, concurrency int, latency time.Duration) (ti
 
 	a := New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web",
 		Concurrency: concurrency}, c, mapper, &MemoryStore{})
-	key, err := protocol.NewKey()
-	require.NoError(t, err)
 	req := protocol.Request{Protocol: protocol.Version, ID: "latency", Repository: testRepo, Branch: testBranch,
-		Commit: "c1", Mode: protocol.ModeApply, ExpectKey: key, Files: files(strings.Repeat("b", 16))}
+		Commit: "c1", Files: files(strings.Repeat("b", 16))}
 
 	requests.Store(0)
 	start := time.Now()
-	end, err := a.Run(context.Background(), req, func(protocol.Event) {})
+	run, err := a.Run(context.Background(), req, nil)
 	took := time.Since(start)
 	require.NoError(t, err)
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 	return took, requests.Load()
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
@@ -82,18 +81,11 @@ func TestFolderApply_ARedirectIsNeverFollowedWithTheToken(t *testing.T) {
 	verdict := w.Validate(context.Background(), applierRef)
 	assert.Equal(t, ReasonDescribeRefused, verdict.Reason, verdict.Message)
 	var answered answeredError
-	require.ErrorAs(t, w.post(context.Background(), at, []byte("{}")), &answered)
-	assert.Equal(t, http.StatusTemporaryRedirect, answered.status)
-	sink := newReportSink()
-	_, err = w.requestReported(context.Background(), at, Ask{Reports: sink.reports},
-		protocol.Request{ID: "tok-1", ExpectKey: make([]byte, protocol.KeyBytes)}, []byte("{}"), Started{})
+	_, err = w.post(context.Background(), at+"/apply", Ask{}, []byte("{}"))
 	require.ErrorAs(t, err, &answered)
-	// The judge's own calls go through the client it is given.
-	require.NoError(t, w.readyReports(context.Background(), at, sink.reports))
-	resp, err := sink.reports.Dispatcher.HTTP.Get(at)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
+	assert.Equal(t, http.StatusTemporaryRedirect, answered.status)
+	_, err = w.Progress(context.Background(), applierRef, &Started{Token: "tok-1"})
+	require.ErrorContains(t, err, "307")
 
 	assert.Zero(t, leaked.Load(), "a request reached the host the redirect names")
 }

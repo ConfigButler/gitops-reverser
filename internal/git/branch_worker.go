@@ -1358,7 +1358,6 @@ func (l *branchWorkerEventLoop) handleQueueItem(item WorkItem) {
 //   - Tell the GitTargets that the branch's new commits reached (reportLastCommits).
 //   - Publish the result, moving the handled item's charge to what the loop holds.
 func (l *branchWorkerEventLoop) endWake(released int64) {
-	l.takeVerdicts()
 	l.serviceCommitRequests()
 	l.closeWindowForPushHint()
 	l.advance()
@@ -1584,14 +1583,14 @@ func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool
 }
 
 // mirrors reports whether a live event reaches the commit window now. It does not for an object
-// another applier owns in a folder an applier claim applies (F4), or for a write of the applier's
-// (applier_writes.go).
+// another applier owns in a folder an applier claim applies (F4), for a write of the applier's
+// (applier_writes.go), or while an apply runs that may have made it (applier_reports.go).
 func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 	if l.ownedElsewhere(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String(),
 		event.AppliedBy) {
 		return false
 	}
-	if l.holdForReport(*event) {
+	if l.takeReported(*event) {
 		return false
 	}
 	if l.judgeAuthor(*event) {
@@ -1635,6 +1634,9 @@ func (l *branchWorkerEventLoop) armCommitTimer() {
 func (l *branchWorkerEventLoop) handleShutdown() {
 	l.w.Log.Info("Handling shutdown, finalizing open window and pushing pending commits")
 	l.decideQueuedWrites()
+	for _, ref := range l.sortedAppliers() {
+		l.decideHeld(l.appliers[ref])
+	}
 	l.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	// Nothing follows the applies any more: what they hold back goes out with the rest.
 	l.hold = nil

@@ -24,12 +24,9 @@ func fullFolderApplier() *FolderApplier {
 		Status: FolderApplierStatus{
 			ObservedGeneration: 2,
 			Conditions:         []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Serving"}},
-			Operation: &FolderApplierOperation{ID: "run-1", Commit: "c1", Mode: "apply", Phase: "Succeeded",
+			Operation: &FolderApplierOperation{ID: "run-1", Commit: "c1", Phase: "Succeeded",
 				OwnedByAnother: []FolderApplierOwnedObject{{Object: ref, Owner: "team-a/other"}}},
 			Inventory: []FolderApplierInventoryEntry{{FolderApplierObjectRef: ref, UID: "u1"}},
-			Plan: []FolderApplierPlanEntry{{
-				Object: ref, Action: "apply", ReadVersion: "10", Expect: map[string]string{"/f:data": `"x"`},
-			}},
 		},
 	}
 }
@@ -52,7 +49,6 @@ func TestFolderApplier_DeepCopySharesNothingWithTheOriginal(t *testing.T) {
 	*copied.Spec.Prune = false
 	copied.Spec.TakeOverFrom[0] = "team-b/web"
 	copied.Status.Inventory[0].UID = "u2"
-	copied.Status.Plan[0].Expect["/f:data"] = `"y"`
 	copied.Status.Conditions[0].Reason = "Other"
 	require.Equal(t, fullFolderApplier(), original, "changing the copy changed the original")
 

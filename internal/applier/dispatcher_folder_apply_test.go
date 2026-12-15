@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/stretchr/testify/assert"
@@ -49,34 +50,50 @@ var folderApplierRef = git.ApplierRef{
 	Cluster: clusterID(localCluster), Kind: v1alpha3.ApplierKindFolderApplier, Namespace: targetNS, Name: "web",
 }
 
-// A FolderApplier is asked over HTTP, with no client of any cluster: the dispatcher asks the
-// one its claim names, where folder-apply is served, and follows its operation to its end.
-func TestDispatcher_AsksAFolderApplierOverHTTPAndFollowsItsOperation(t *testing.T) {
+// A FolderApplier is asked over HTTP, with no client of any cluster: the dispatcher asks the one its claim names,
+// where folder-apply is served. The answer completes the attempt at once, however far off the next look at its
+// progress is, with what was written and why it failed.
+func TestDispatcher_AFolderAppliersAnswerCompletesTheAttemptAtOnce(t *testing.T) {
+	wrote := []protocol.Write{{UID: "u1", Version: "11"}}
 	stub := &stubApplier{t: t, describe: protocol.Describe{
 		Protocol: protocol.Version, Repository: testRepoURL, Branch: testBranch, Path: "apps",
 	}}
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
-	f := newDispatcherFixture(t, folderApplyTarget("apps"))
-	f.dispatcher.FolderApplyAccess = FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, applierToken)}
+	for _, phase := range []protocol.Phase{protocol.PhaseSucceeded, protocol.PhaseFailed} {
+		t.Run(string(phase), func(t *testing.T) {
+			f := newDispatcherFixture(t, folderApplyTarget("apps"))
+			f.dispatcher.PollInterval = time.Hour
+			f.dispatcher.FolderApplyAccess = FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, applierToken)}
+			req := request(folderApplierRef, v1alpha3.ApplyReasonForeignCommit, "apps")
+			req.Token = "tok-1"
+			answer := &protocol.Run{Written: wrote,
+				Operation: protocol.Operation{ID: "tok-1", Commit: testCommit, Phase: phase}}
+			want := git.ApplySucceeded
+			if phase == protocol.PhaseFailed {
+				want, answer.Cause, answer.Reason = git.ApplyFailed, protocol.CauseOwnedByAnother, "team-a/other applies it"
+			}
+			stub.set(func(s *stubApplier) { s.answer, s.applied = answer, nil })
+			reports := f.carryOut(context.Background(), req)
 
-	req := request(folderApplierRef, v1alpha3.ApplyReasonForeignCommit, "apps")
-	req.Token = "tok-1"
-	// The applier's describe names the request's operation, done.
-	stub.set(func(s *stubApplier) {
-		s.describe.Operation = &protocol.Operation{ID: "tok-1", Commit: testCommit, Phase: protocol.PhaseSucceeded}
-	})
-	reports := f.carryOut(context.Background(), req)
-
-	assert.Equal(t, git.ApplyRequested, next(t, reports).Outcome)
-	done := next(t, reports)
-	require.Equal(t, git.ApplySucceeded, done.Outcome, done.Message)
-	assert.Equal(t, testCommit, done.AppliedRevision)
-	var applied []protocol.Request
-	stub.set(func(s *stubApplier) { applied = append(applied, s.applied...) })
-	require.Len(t, applied, 1)
-	assert.Equal(t, testCommit, applied[0].Commit)
-	assert.Equal(t, string(v1alpha3.ApplyReasonForeignCommit), applied[0].Reason)
-	assert.Empty(t, f.source.clusters, "no cluster client is asked for")
-	assert.Equal(t, int64(1), f.countKind(applierKindDirect, v1alpha3.ApplyReasonForeignCommit, outcomeSent))
+			assert.Equal(t, git.ApplyRequested, next(t, reports).Outcome)
+			done := next(t, reports)
+			if done.Outcome == git.ApplyRunning {
+				done = next(t, reports)
+			}
+			require.Equal(t, want, done.Outcome, done.Message)
+			assert.Equal(t, wrote, done.Wrote.Written)
+			assert.Equal(t, string(answer.Cause), done.Cause)
+			if phase == protocol.PhaseFailed {
+				require.ErrorContains(t, done.Err, "team-a/other applies it", "the owner is named")
+			}
+			var applied []protocol.Request
+			stub.set(func(s *stubApplier) { applied = append(applied, s.applied...) })
+			require.Len(t, applied, 1)
+			assert.Equal(t, testCommit, applied[0].Commit)
+			assert.Equal(t, string(v1alpha3.ApplyReasonForeignCommit), applied[0].Reason)
+			assert.Empty(t, f.source.clusters, "no cluster client is asked for")
+			assert.Equal(t, int64(1), f.countKind(applierKindDirect, v1alpha3.ApplyReasonForeignCommit, outcomeSent))
+		})
+	}
 }

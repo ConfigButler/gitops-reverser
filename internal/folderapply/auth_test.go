@@ -71,7 +71,7 @@ func TestKubeAuthorizer_AnswersOnlyATokenOfItsAudienceThatRBACGrantsTheVerb(t *t
 	caller, ok := auth.Authenticate(bearer("operator-token"))
 	require.True(t, ok)
 	require.True(t, auth.Allowed(context.Background(), caller, web, VerbDescribe))
-	require.False(t, auth.Allowed(context.Background(), caller, web, VerbPlan), "plan is not granted")
+	require.False(t, auth.Allowed(context.Background(), caller, web, "plan"), "a verb that is not granted")
 	require.False(t, auth.Allowed(context.Background(), caller, types.NamespacedName{Namespace: "team-b", Name: "web"},
 		VerbApply), "another FolderApplier")
 

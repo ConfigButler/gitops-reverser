@@ -14,8 +14,8 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// StatusStore keeps an applier's State in its FolderApplier's status: the inventory, the operation
-// and the stored plan. Save returns once the API server stored it, so a crash right after leaves
+// StatusStore keeps an applier's State in its FolderApplier's status: the inventory and the
+// operation. Save returns once the API server stored it, so a crash right after leaves
 // exactly that state. The applier is the status's only writer; a conflict is a reconcile of its own
 // that wrote the conditions meanwhile, and is retried on the object read again.
 type StatusStore struct {
@@ -69,25 +69,13 @@ func stateOf(status v1alpha3.FolderApplierStatus) State {
 	}
 	if op := status.Operation; op != nil {
 		st.Operation = &protocol.Operation{
-			ID: op.ID, Commit: op.Commit, Mode: protocol.Mode(op.Mode), Phase: protocol.Phase(op.Phase),
+			ID: op.ID, Commit: op.Commit, Phase: protocol.Phase(op.Phase),
 			Cause: protocol.Cause(op.Cause), Reason: op.Reason,
 		}
 		for _, o := range op.OwnedByAnother {
 			st.Operation.OwnedByAnother = append(st.Operation.OwnedByAnother,
 				protocol.OwnedObject{Object: protocolRef(o.Object), Owner: o.Owner})
 		}
-	}
-	for _, p := range status.Plan {
-		ref := protocolRef(p.Object)
-		if p.TakenUID != "" {
-			st.Plan = append(st.Plan, protocol.Event{
-				Event: protocol.EventTake, Object: &ref, UID: p.TakenUID, Version: p.ReadVersion,
-			})
-		}
-		st.Plan = append(st.Plan, protocol.Event{
-			Event: protocol.EventPlan, Object: &ref, Action: protocol.Action(p.Action), Reason: p.Reason,
-			ReadVersion: p.ReadVersion, Expect: p.Expect,
-		})
 	}
 	return st
 }
@@ -106,29 +94,13 @@ func setState(status *v1alpha3.FolderApplierStatus, st State) {
 	status.Operation = nil
 	if op := st.Operation; op != nil {
 		status.Operation = &v1alpha3.FolderApplierOperation{
-			ID: op.ID, Commit: op.Commit, Mode: string(op.Mode), Phase: string(op.Phase), Cause: string(op.Cause),
+			ID: op.ID, Commit: op.Commit, Phase: string(op.Phase), Cause: string(op.Cause),
 			Reason: op.Reason,
 		}
 		for _, o := range op.OwnedByAnother {
 			status.Operation.OwnedByAnother = append(status.Operation.OwnedByAnother,
 				v1alpha3.FolderApplierOwnedObject{Object: statusRef(o.Object), Owner: o.Owner})
 		}
-	}
-	status.Plan = nil
-	taken := "" // of the plan that follows (planLog.events)
-	for _, ev := range st.Plan {
-		if ev.Object == nil {
-			continue
-		}
-		if ev.Event == protocol.EventTake {
-			taken = ev.UID
-			continue
-		}
-		status.Plan = append(status.Plan, v1alpha3.FolderApplierPlanEntry{
-			Object: statusRef(*ev.Object), Action: string(ev.Action), Reason: ev.Reason, ReadVersion: ev.ReadVersion,
-			TakenUID: taken, Expect: ev.Expect,
-		})
-		taken = ""
 	}
 }
 

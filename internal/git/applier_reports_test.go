@@ -4,6 +4,7 @@ package git
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,7 +17,7 @@ import (
 // applierUser is who the FolderApplier of the tests writes as.
 const applierUser = "system:serviceaccount:deploy:applier"
 
-// withFolderApplyClaim names a FolderApplyClaim on team-a, whose FolderApplier reports its writes, as
+// withFolderApplyClaim names a FolderApplyClaim on team-a, whose FolderApplier says what it wrote, as
 // withClaim names a FluxClaim.
 func (f *echoFixture) withFolderApplyClaim() *recordingRequester {
 	f.t.Helper()
@@ -38,18 +39,6 @@ func reportFixture(t *testing.T, slug string) (*echoFixture, *recordingRequester
 	return f, f.withFolderApplyClaim()
 }
 
-// startReportedApply asks team-a's FolderApplier for an apply, and begins following its report as
-// the requester does, holding every object the watch delivers while it runs.
-func startReportedApply(t *testing.T, f *echoFixture, requester *recordingRequester) ApplyRequest {
-	t.Helper()
-	req := startApply(t, f, requester)
-	require.NotNil(t, req.Reports, "a FolderApplier's request carries where its report goes")
-	sent := protocol.Request{Protocol: protocol.Version, ID: req.Token, Commit: req.Commit,
-		ExpectKey: make([]byte, protocol.KeyBytes)}
-	req.Reports.Dispatcher.Begin(sent, nil)
-	return req
-}
-
 // reported is a live update of the ConfigMap name to value, by author, at version, of the object
 // with uid.
 func reported(name, value, author, uid, version string) Event {
@@ -58,129 +47,166 @@ func reported(name, value, author, uid, version string) Event {
 	return event
 }
 
-// configMapRef is the ConfigMap name of team-a's folder, as a report names it.
-func configMapRef(name string) *protocol.ObjectRef {
-	return &protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: "default", Name: name}
+// answered ends an apply with the answer that it wrote these versions, each as uid and version.
+func answered(f *echoFixture, req ApplyRequest, outcome ApplyOutcome, written ...protocol.Write) {
+	req.Report(ApplyResult{ID: req.ID, Outcome: outcome, Wrote: AppliedWrites{Written: written}})
+	f.loop.endWake(0)
 }
 
-func writeOf(name, uid, version string) protocol.Event {
-	return protocol.Event{Event: protocol.EventWrite, Object: configMapRef(name), UID: uid, Version: version}
+// A version the answer lists is the applier's, and is not mirrored, whether its event comes before the answer or
+// after it, and whoever audit names.
+func TestAppliedWrites_AListedVersionIsNotMirrored(t *testing.T) {
+	for name, before := range map[string]bool{"its event comes first": true, "the answer comes first": false} {
+		t.Run(name, func(t *testing.T) {
+			f, requester := reportFixture(t, "applied-writes")
+			req := startApply(t, f, requester)
+			write := reported("x", "x2", alice, "uid-x", "11")
+			if before {
+				f.writeWindow(write)
+				assert.False(t, f.loop.windows.anyOpen(), "held while the apply runs")
+			}
+			answered(f, req, ApplySucceeded, protocol.Write{UID: "uid-x", Version: "11"})
+			if !before {
+				f.writeWindow(write)
+			}
+			assert.False(t, f.loop.windows.anyOpen())
+			assert.Empty(t, f.echoApplier().reports.written, "a version is forgotten once its event came")
+
+			f.writeWindow(reported("x", "x3", alice, "uid-x", "12"))
+			f.publishAny()
+			assert.Equal(t, echoDocument("x", "x3"), f.onMain(echoFile("x")), "the next one is an edit")
+		})
+	}
 }
 
-var reportEnd = protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseSucceeded}
+// Every version the answer does not list is an edit, and is mirrored when the apply ends, however it ended. Nothing is
+// held after that.
+func TestAppliedWrites_AnEditMadeDuringAnApplyIsMirroredOnceItEnds(t *testing.T) {
+	for _, outcome := range []ApplyOutcome{ApplySucceeded, ApplyFailed, ApplyRequestFailed} {
+		t.Run(string(outcome), func(t *testing.T) {
+			f, requester := reportFixture(t, "applied-edit-during")
+			req := startApply(t, f, requester)
+			f.writeWindow(reported("y", "y2", alice, "uid-y", "12"))
+			assert.False(t, f.loop.windows.anyOpen(), "held while the apply runs")
+			answered(f, req, outcome, protocol.Write{UID: "uid-x", Version: "11"})
+			assert.Empty(t, f.echoApplier().reports.held)
+			f.publishAny()
+			assert.Equal(t, echoDocument("y", "y2"), f.onMain(echoFile("y")))
+		})
+	}
+}
 
-// The FolderApplier reports the version its write made: that version is its own, and is not
-// mirrored, whoever audit names. An edit after the apply is mirrored.
-func TestApplierReport_AReportedWriteIsTheAppliersAndAnEditIsMirrored(t *testing.T) {
-	f, requester := reportFixture(t, "report-write-and-edit")
-	req := startReportedApply(t, f, requester)
-	judge := req.Reports.Dispatcher.Judge
-
-	judge.Report(writeOf("x", "uid-x", "11"))
-	f.writeWindow(reported("x", "x2", applierUser, "uid-x", "11"))
-	judge.Report(reportEnd)
-	endApply(f, req)
-	f.publishAny()
-	assert.Equal(t, echoDocument("x", "x1"), f.onMain(echoFile("x")), "the applier's write is not mirrored")
-
+// No answer comes. What was held is mirrored when the hold's limit has passed, and an event that comes later at once. An
+// answer that comes after all is still taken.
+func TestAppliedWrites_WithoutAnAnswerWhatWasHeldIsMirroredAfterTheLimit(t *testing.T) {
+	f, requester := reportFixture(t, "applied-no-answer")
+	req := startApply(t, f, requester)
 	f.writeWindow(reported("y", "y2", alice, "uid-y", "12"))
+	require.WithinDuration(t, time.Now().Add(5*time.Minute), f.loop.hold.until, time.Minute)
+	f.loop.hold.until = time.Now().Add(-time.Second)
 	f.loop.endWake(0)
 	f.publishAny()
-	assert.Equal(t, echoDocument("y", "y2"), f.onMain(echoFile("y")), "an edit is mirrored")
-}
-
-// The watch delivers the applier's write before its report line: the object is held from the start
-// of the apply, so the write waits for the line and is the applier's. Audit naming a person does not
-// change that.
-func TestApplierReport_AWriteTheWatchDeliversBeforeItsReportLineIsTheAppliers(t *testing.T) {
-	f, requester := reportFixture(t, "report-write-first")
-	req := startReportedApply(t, f, requester)
-	judge := req.Reports.Dispatcher.Judge
-
-	f.writeWindow(reported("x", "x2", alice, "uid-x", "11"))
-	assert.False(t, f.loop.windows.anyOpen(), "held while the apply runs")
-	judge.Report(writeOf("x", "uid-x", "11"))
-	judge.Report(reportEnd)
-	endApply(f, req)
-	assert.False(t, f.loop.windows.anyOpen(), "the applier's write is not mirrored")
-}
-
-// An edit made while the apply runs waits for the apply to end, which reports no write of it, and is
-// then mirrored as it would have been: nothing is pushed while an apply runs anyway.
-func TestApplierReport_AnEditDuringTheApplyIsMirroredOnceItEnds(t *testing.T) {
-	f, requester := reportFixture(t, "report-edit-during")
-	req := startReportedApply(t, f, requester)
-	judge := req.Reports.Dispatcher.Judge
-
-	f.writeWindow(reported("y", "y2", alice, "uid-y", "12"))
-	assert.False(t, f.loop.windows.anyOpen(), "held while the apply runs")
-	judge.Report(reportEnd)
-	endApply(f, req)
+	assert.Equal(t, echoDocument("y", "y2"), f.onMain(echoFile("y")))
+	f.writeWindow(reported("y", "y3", alice, "uid-y", "13"))
 	f.publishAny()
-	assert.Equal(t, echoDocument("y", "y2"), f.onMain(echoFile("y")), "mirrored once the apply ended")
+	assert.Equal(t, echoDocument("y", "y3"), f.onMain(echoFile("y")), "nothing is held any more")
+
+	answered(f, req, ApplySucceeded, protocol.Write{UID: "uid-x", Version: "14"})
+	f.writeWindow(reported("x", "x9", applierUser, "uid-x", "14"))
+	assert.False(t, f.loop.windows.anyOpen())
 }
 
-// A FolderApplyClaim no GitTarget names any more drops its judge: the events it held are judged as any
-// other live event, and an edit among them reaches the commit window. (The apply it abandoned still
-// holds the pushes, until the hold's limit.)
-func TestApplierReport_EventsHeldForAnApplierNoLongerNamedAreMirrored(t *testing.T) {
-	f, requester := reportFixture(t, "report-applier-gone")
-	startReportedApply(t, f, requester)
+// The applier wrote what Git holds and its answer is lost, so nothing lists the write. It counts as an edit, changes
+// nothing in Git, and makes no commit.
+func TestAppliedWrites_AnUnlistedWriteOfWhatGitHoldsMakesNoCommit(t *testing.T) {
+	f, requester := reportFixture(t, "applied-unlisted")
+	before := gitIn(t, f.repoDir, "rev-parse", "main")
+	req := startApply(t, f, requester)
+	f.writeWindow(reported("x", "x1", applierUser, "uid-x", "11"))
+	answered(f, req, ApplyFailed)
+	f.publishAny()
+	assert.Equal(t, before, gitIn(t, f.repoDir, "rev-parse", "main"))
+}
 
+// Somebody edits y during an apply, and the apply writes the older value over it. Git gets the edit and not the older
+// value, and a Repair asks for an apply of the commit that holds the edit.
+func TestAppliedWrites_AnEditTheApplyRevertedIsRepaired(t *testing.T) {
+	f, requester := reportFixture(t, "applied-repair")
+	req := startApply(t, f, requester)
+	f.writeWindow(reported("y", "edited", alice, "uid-y", "12"), reported("y", "y1", applierUser, "uid-y", "13"))
+	answered(f, req, ApplySucceeded, protocol.Write{UID: "uid-y", Version: "13"})
+	f.loop.endWake(0)
+	f.publishAny()
+	assert.Equal(t, echoDocument("y", "edited"), f.onMain(echoFile("y")))
+
+	f.loop.endWake(0)
+	sent := requester.taken()
+	require.Len(t, sent, 1)
+	assert.Equal(t, configv1alpha3.ApplyReasonRepair, sent[0].Reason)
+	assert.Equal(t, gitIn(t, f.repoDir, "rev-parse", "main"), sent[0].Commit)
+}
+
+// What the applier pruned is not deleted from Git a second time, nor is a version a finalizer's removal makes.
+func TestAppliedWrites_ADeletionTheAnswerListsIsNotMirrored(t *testing.T) {
+	f, requester := reportFixture(t, "applied-delete")
+	req := startApply(t, f, requester)
+	req.Report(ApplyResult{ID: req.ID, Outcome: ApplySucceeded, Wrote: AppliedWrites{Deleted: []string{"uid-x"}}})
+	f.loop.endWake(0)
+	gone := reported("x", "x1", applierUser, "uid-x", "16")
+	gone.Operation, gone.Object = "DELETE", nil
+	f.writeWindow(reported("x", "x1", alice, "uid-x", "15"), gone)
+	assert.False(t, f.loop.windows.anyOpen())
+	assert.Empty(t, f.echoApplier().reports.deleted)
+}
+
+// A FolderApplyClaim no GitTarget names any more: the events held for it are judged as any other live event. (The apply
+// it abandoned still holds the pushes, until the hold's limit.)
+func TestAppliedWrites_EventsHeldForAnApplierNoLongerNamedAreMirrored(t *testing.T) {
+	f, requester := reportFixture(t, "applied-applier-gone")
+	startApply(t, f, requester)
 	f.writeWindow(reported("y", "y2", alice, "uid-y", "12"))
-	assert.False(t, f.loop.windows.anyOpen(), "held while the apply runs")
 	f.loop.syncAppliers(nil)
-	assert.True(t, f.loop.windows.anyOpen(), "mirrored once nothing will judge it")
+	assert.True(t, f.loop.windows.anyOpen())
 }
 
-// The operator restarted while an apply it asked of its FolderApplier ran. The new worker follows
-// the operation its FolderApplyClaim records, and its judge holds every object of the folder before any
-// live event: a write the run made is held until the run's record says it is the applier's, never
-// mirrored as an edit meanwhile.
-func TestApplierReport_ARunAskedBeforeARestartHoldsItsWritesUntilItsRecord(t *testing.T) {
-	f, _ := reportFixture(t, "report-restart")
-	var target configv1alpha3.GitTarget
-	require.NoError(t, f.worker.Client.Get(f.worker.ctx, keyOf(echoTarget), &target))
+// The operator stops cleanly during an apply: an edit it held is pushed before it exits.
+func TestAppliedWrites_AnEditHeldWhenTheOperatorStopsIsPushed(t *testing.T) {
+	f, requester := reportFixture(t, "applied-shutdown")
+	startApply(t, f, requester)
+	f.writeWindow(reported("y", "y2", alice, "uid-y", "12"))
+	f.loop.handleShutdown()
+	assert.Equal(t, echoDocument("y", "y2"), f.onMain(echoFile("y")))
+}
+
+// The operator restarted during an apply. The new one follows the operation its claim records, which holds the pushes,
+// and holds no events: nothing will say what that run wrote.
+func TestAppliedWrites_AnApplyOfAnEarlierProcessHoldsPushesAndNoEvents(t *testing.T) {
+	f, _ := reportFixture(t, "applied-restart")
 	var claim configv1alpha3.FolderApplyClaim
 	require.NoError(t, f.worker.Client.Get(f.worker.ctx,
-		client.ObjectKey{Namespace: target.Namespace, Name: target.Spec.ApplierClaimRef.Name}, &claim))
+		client.ObjectKey{Namespace: "default", Name: echoTarget}, &claim))
 	claim.Status.Operation = &configv1alpha3.ApplyOperation{
 		Phase: configv1alpha3.ApplyOperationRunning, Reason: configv1alpha3.ApplyReasonForeignCommit,
 		Commit: f.worker.inbox.lastTip(), Token: "T1",
 	}
 	require.NoError(t, f.worker.Client.Update(f.worker.ctx, &claim))
 
-	requester := f.restartLoop()
-	followed := requester.taken()
-	require.Len(t, followed, 1, "the recorded operation is followed")
+	followed := f.restartLoop().taken()
+	require.Len(t, followed, 1)
 	require.NotNil(t, followed[0].Recovered)
-	require.NotNil(t, followed[0].Reports, "and its report side with it")
-	judge := followed[0].Reports.Dispatcher.Judge
-
+	assert.True(t, f.loop.holdsPushes(time.Now()))
 	f.writeWindow(reported("y", "y2", alice, "uid-y", "11"))
-	assert.False(t, f.loop.windows.anyOpen(), "held until the run's record is read")
-
-	judge.Record(protocol.Run{Operation: protocol.Operation{ID: "T1", Phase: protocol.PhaseSucceeded},
-		Events: []protocol.Event{writeOf("y", "uid-y", "11"), reportEnd}})
-	f.loop.endWake(0)
-	assert.False(t, f.loop.windows.anyOpen(), "the run's write is the applier's")
+	assert.True(t, f.loop.windows.anyOpen())
 }
 
-// A resync of the GitTarget lists the object the applier wrote: its snapshot stands for the
-// write's event, so the version the judge kept for that event is dropped, and the snapshot is
-// judged as one.
-func TestApplierReport_AResyncThatListsAWrittenObjectDropsItsKeptVersion(t *testing.T) {
-	f, requester := reportFixture(t, "report-relist")
-	req := startReportedApply(t, f, requester)
-	judge := req.Reports.Dispatcher.Judge
-	judge.Report(writeOf("x", "uid-x", "14"))
-	judge.Report(reportEnd)
-	endApply(f, req)
-
+// A resync lists the object the applier wrote: its snapshot stands for the write's event, so nothing waits for that any
+// more.
+func TestAppliedWrites_ARelistStandsForTheEventsOfWhatItLists(t *testing.T) {
+	f, requester := reportFixture(t, "applied-relist")
+	req := startApply(t, f, requester)
+	answered(f, req, ApplySucceeded, protocol.Write{UID: "uid-x", Version: "14"})
 	listed := echoDesired("x", "x2")
 	listed.UID, listed.ResourceVersion = "uid-x", "14"
 	require.NoError(t, resyncOf(f, echoTarget, listed, echoDesired("y", "y1")).Err)
-
-	f.writeWindow(reported("x", "x3", alice, "uid-x", "14"))
-	assert.True(t, f.loop.windows.anyOpen(), "no kept version claims it any more")
+	assert.Empty(t, f.echoApplier().reports.written)
 }

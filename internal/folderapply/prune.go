@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
@@ -29,16 +30,13 @@ const (
 
 // prune deletes the objects of old that left the build, in reverse order, and returns the entries
 // it kept in the inventory: those whose delete failed and will be tried again. Each object it
-// will not delete is dropped from the inventory and reported. With dryRun it reports the plan and
-// deletes nothing.
-func (r *run) prune(ctx context.Context, old []InventoryEntry, objects []*unstructured.Unstructured,
-	dryRun bool) ([]InventoryEntry, error) {
+// will not delete is dropped from the inventory, and the log says why.
+func (r *run) prune(ctx context.Context, old []InventoryEntry,
+	objects []*unstructured.Unstructured) ([]InventoryEntry, error) {
 	if len(objects) == 0 && len(old) > 0 {
 		// An emptied folder is more often a mistake than a wish to delete everything.
-		r.send(protocol.Event{
-			Event: protocol.EventPlan, Action: protocol.ActionSkip,
-			Reason: "the build holds no object while the inventory does: nothing is pruned",
-		})
+		ctrl.Log.WithName("folder-apply").Info("the folder holds no object: nothing is pruned",
+			"folderApplier", r.cfg.Owner, "inventory", len(old))
 		return old, nil
 	}
 	inBuild := map[objectKey]bool{}
@@ -54,7 +52,7 @@ func (r *run) prune(ctx context.Context, old []InventoryEntry, objects []*unstru
 		if err := r.stage("pruning"); err != nil {
 			return kept, err
 		}
-		retry, err := r.pruneOne(ctx, e, dryRun)
+		retry, err := r.pruneOne(ctx, e)
 		if err != nil {
 			// This one and every candidate not tried yet stay, for the next apply. An entry the build
 			// holds is in the inventory already.
@@ -74,7 +72,7 @@ func (r *run) prune(ctx context.Context, old []InventoryEntry, objects []*unstru
 
 // pruneOne deletes one candidate if every check holds, and reports whether to keep it in the
 // inventory for another try.
-func (r *run) pruneOne(ctx context.Context, e InventoryEntry, dryRun bool) (bool, error) {
+func (r *run) pruneOne(ctx context.Context, e InventoryEntry) (bool, error) {
 	if reason := neverPruned(e); reason != "" {
 		r.skipPrune(e, reason)
 		return false, nil
@@ -86,9 +84,6 @@ func (r *run) pruneOne(ctx context.Context, e InventoryEntry, dryRun bool) (bool
 		err := r.client.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Name}, live)
 		switch {
 		case apierrors.IsNotFound(err):
-			r.send(
-				protocol.Event{Event: protocol.EventDelete, Object: e.ref(), UID: e.UID, Result: protocol.DeleteGone},
-			)
 			return false, nil
 		case err != nil:
 			return true, fmt.Errorf("%s: read before prune: %w", e.ref(), err)
@@ -96,16 +91,6 @@ func (r *run) pruneOne(ctx context.Context, e InventoryEntry, dryRun bool) (bool
 		if reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
 			r.skipPrune(e, reason)
 			return false, nil
-		}
-		r.send(protocol.Event{
-			Event: protocol.EventPlan, Object: e.ref(), Action: protocol.ActionPrune, UID: e.UID,
-			ReadVersion: live.GetResourceVersion(),
-		})
-		if dryRun {
-			return false, nil
-		}
-		if err := r.storePlan(ctx); err != nil {
-			return true, err
 		}
 		done, err := r.deleteAt(ctx, e, live)
 		if done || err != nil {
@@ -127,11 +112,11 @@ func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured
 		client.PropagationPolicy(metav1.DeletePropagationBackground))
 	switch {
 	case err == nil:
-		r.send(protocol.Event{Event: protocol.EventDelete, Object: e.ref(), UID: e.UID,
-			ReadVersion: rv, Result: protocol.DeleteAccepted})
+		r.recordMu.Lock()
+		defer r.recordMu.Unlock()
+		r.out.Deleted = append(r.out.Deleted, e.UID)
 		return true, nil
 	case apierrors.IsNotFound(err):
-		r.send(protocol.Event{Event: protocol.EventDelete, Object: e.ref(), UID: e.UID, Result: protocol.DeleteGone})
 		return true, nil
 	case apierrors.IsConflict(err), isAmbiguous(err):
 		// Changed between the check and the delete, or the delete may have been accepted: the next
@@ -143,8 +128,8 @@ func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured
 }
 
 func (r *run) skipPrune(e InventoryEntry, reason string) {
-	r.send(protocol.Event{Event: protocol.EventPlan, Object: e.ref(), Action: protocol.ActionSkip, UID: e.UID,
-		Reason: reason})
+	ctrl.Log.WithName("folder-apply").Info("not pruned", "folderApplier", r.cfg.Owner, "object", e.ref().String(),
+		"reason", reason)
 }
 
 // neverPruned says why an entry is not deleted whatever the cluster holds, or "".

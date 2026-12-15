@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,7 +17,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -34,11 +32,9 @@ import (
 // applyRequest is a request that applies one ConfigMap of ns, for a FolderApplier of p.folderApplier.
 func applyRequest(t *testing.T, id, ns string) protocol.Request {
 	t.Helper()
-	key, err := protocol.NewKey()
-	require.NoError(t, err)
 	return protocol.Request{
 		Protocol: protocol.Version, ID: id, Repository: "https://git.example/team.git", Branch: "main", Commit: "c1",
-		ExpectKey: key, Files: map[string][]byte{"apps/settings.yaml": []byte("apiVersion: v1\nkind: ConfigMap\n" +
+		Files: map[string][]byte{"apps/settings.yaml": []byte("apiVersion: v1\nkind: ConfigMap\n" +
 			"metadata:\n  name: settings\n  namespace: " + ns + "\ndata:\n  run: " + id + "\n")},
 	}
 }
@@ -124,11 +120,11 @@ func TestProcess_ARequestWithoutAPlaceIsRefusedAndTheRunningOnesFinish(t *testin
 // with the limit named.
 func TestServer_ReadsARequestOnlyForACallerThatMayAsk(t *testing.T) {
 	var verbs []Verb
-	allowed, places := map[Verb]bool{VerbDescribe: false, VerbApply: false, VerbPlan: false}, 0
+	allowed, places := false, 0
 	s := NewServer(New(Config{Repository: testRepo, Branch: testBranch}, nil, nil, &MemoryStore{}))
 	s.Authorize = func(_ *http.Request, verb Verb) bool {
 		verbs = append(verbs, verb)
-		return allowed[verb]
+		return allowed
 	}
 	s.Place = func() (func(), bool) {
 		places++
@@ -139,66 +135,54 @@ func TestServer_ReadsARequestOnlyForACallerThatMayAsk(t *testing.T) {
 		s.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/apply", body))
 		return answer
 	}
-	body := bytes.NewReader([]byte(`{"mode":"apply"}`))
+	body := bytes.NewReader([]byte(`{"id":"run-1"}`))
 	require.Equal(t, http.StatusNotFound, post(body).Code)
 	require.Equal(t, int64(body.Len()), body.Size(), "not a byte is read")
 	require.Zero(t, places)
-	require.Equal(t, []Verb{VerbApply, VerbPlan}, verbs)
+	require.Equal(t, []Verb{VerbApply}, verbs)
 
-	// One that may only plan is let in, and refused once its request says it is to apply.
-	allowed[VerbPlan] = true
-	require.Equal(t, http.StatusNotFound, post(bytes.NewReader([]byte(`{"mode":"apply"}`))).Code)
-	require.Equal(t, 1, places)
-
-	allowed[VerbApply] = true
+	allowed = true
 	long := post(bytes.NewReader([]byte(`{"id":"` + strings.Repeat("x", protocol.MaxRequestBytes) + `"}`)))
 	require.Equal(t, http.StatusBadRequest, long.Code)
 	require.Contains(t, long.Body.String(), strconv.Itoa(protocol.MaxRequestBytes))
 	require.Equal(t, http.StatusBadRequest, post(bytes.NewReader([]byte("no json"))).Code)
 }
 
-// stalledCaller is a caller that takes the first line of its report and then reads no more: a write to it blocks
-// until its deadline.
+// stalledCaller is a caller that reads the status and no more: while its answer is written, it looks whether the
+// run still holds anything.
 type stalledCaller struct {
 	*httptest.ResponseRecorder
 
-	writes   int
-	deadline time.Time
+	onWrite func()
 }
 
-func (c *stalledCaller) SetWriteDeadline(at time.Time) error {
-	c.deadline = at
-	return nil
-}
-
-func (c *stalledCaller) Write(b []byte) (int, error) {
-	c.writes++
-	if c.writes == 1 {
-		return c.ResponseRecorder.Write(b)
-	}
-	if c.deadline.IsZero() || time.Until(c.deadline) > time.Minute {
-		return 0, errors.New("this write would block for ever")
-	}
+func (c *stalledCaller) Write([]byte) (int, error) {
+	c.onWrite()
 	return 0, os.ErrDeadlineExceeded
 }
 
-// A caller stops reading its report. Each event is written under a deadline, and after the first that misses
-// it no more are: the run goes on to its end, and gives its place back.
-func TestServer_ACallerThatStopsReadingDoesNotHoldTheRun(t *testing.T) {
+// A caller that does not read its answer holds neither the FolderApplier's turn nor a place.
+func TestServer_ACallerThatStopsReadingHoldsNothing(t *testing.T) {
 	fx := newFixture(t, "stalled-caller", true)
-	body, err := json.Marshal(fx.request(protocol.ModeApply, webFolder(fx.ns, 1, "alpha", "beta")))
+	body, err := json.Marshal(fx.request(webFolder(fx.ns, 1, "alpha", "beta")))
 	require.NoError(t, err)
-	caller := &stalledCaller{ResponseRecorder: httptest.NewRecorder()}
-	NewServer(fx.applier).ServeHTTP(caller, httptest.NewRequest(http.MethodPost, "/apply", bytes.NewReader(body)))
-	require.Equal(t, 2, caller.writes, "the one it read, and the one it did not")
-	require.False(t, caller.deadline.IsZero())
-	require.Less(t, time.Until(caller.deadline), time.Minute)
+	places, free := 0, false
+	server := NewServer(fx.applier)
+	server.Place = func() (func(), bool) {
+		places++
+		return func() { places-- }, true
+	}
+	caller := &stalledCaller{ResponseRecorder: httptest.NewRecorder(), onWrite: func() {
+		release, err := fx.applier.Reserve()
+		require.NoError(t, err)
+		release()
+		free = places == 0
+	}}
+	server.ServeHTTP(caller, httptest.NewRequest(http.MethodPost, "/apply", bytes.NewReader(body)))
+	require.True(t, free)
 	d, err := fx.applier.Describe(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, protocol.PhaseSucceeded, d.Operation.Phase)
-	release, err := fx.applier.Reserve()
-	require.NoError(t, err)
-	release()
 }
 
 // slowBody is a request that stops arriving.
@@ -245,7 +229,7 @@ func TestProcess_AFolderApplierCreatedAgainWaitsForTheRunBeforeIt(t *testing.T) 
 	require.Equal(t, "new", p.get(t, key).Status.Operation.ID)
 }
 
-// The largest inventory and plan a run is let start with are ones the API server stores, beside the
+// The largest inventory a run is let start with is one the API server stores, beside the
 // conditions and an operation that names objects of another.
 func TestStatusStore_StoresTheLargestStateThatFits(t *testing.T) {
 	p := startProcess(t)
@@ -267,14 +251,6 @@ func TestStatusStore_StoresTheLargestStateThatFits(t *testing.T) {
 	}
 	require.Greater(t, len(st.Inventory), 2500)
 	t.Logf("%d objects with names of %d characters", len(st.Inventory), len(st.Inventory[0].Name))
-	log := planLog{}
-	for _, e := range st.Inventory {
-		// At its worst: every object was taken over first.
-		log.add(protocol.Event{Event: protocol.EventTake, Object: e.ref(), UID: e.UID, Version: "1234567890"})
-		log.add(protocol.Event{Event: protocol.EventPlan, Object: e.ref(), Action: protocol.ActionApply,
-			ReadVersion: "1234567890"})
-	}
-	st.Plan = log.events()
 	store := StatusStore{Client: p.client, Key: key, UID: p.get(t, key).UID}
 	require.NoError(t, store.Save(context.Background(), st))
 	got, err := store.Load(context.Background())
@@ -282,26 +258,7 @@ func TestStatusStore_StoresTheLargestStateThatFits(t *testing.T) {
 	require.Equal(t, st, got)
 }
 
-// The plan stored holds an object once: its last plan, after the take that made the version it was read at.
-func TestPlanLog_KeepsTheLastPlanOfEachObject(t *testing.T) {
-	ref := &protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "settings"}
-	plan := func(action protocol.Action, version string) protocol.Event {
-		return protocol.Event{Event: protocol.EventPlan, Object: ref, Action: action, ReadVersion: version}
-	}
-	took := protocol.Event{Event: protocol.EventTake, Object: ref, UID: "u", ReadVersion: "1", Version: "2"}
-	log := planLog{}
-	log.add(protocol.Event{Event: protocol.EventPlan, Action: protocol.ActionSkip, Reason: "names no object"})
-	log.add(plan(protocol.ActionTake, "1"))
-	log.add(took)
-	require.Equal(t, []protocol.Event{plan(protocol.ActionTake, "1")}, log.events())
-	log.add(plan(protocol.ActionApply, "2"))
-	require.Equal(t, []protocol.Event{took, plan(protocol.ActionApply, "2")}, log.events())
-	log.add(plan(protocol.ActionApply, "5"))
-	require.Equal(t, []protocol.Event{plan(protocol.ActionApply, "5")}, log.events(), "written by somebody since")
-	require.Equal(t, 4, log.changes)
-}
-
-// The runs are counted by FolderApplier, mode, phase and cause, one a restart interrupted included, and a
+// The runs are counted by FolderApplier, phase and cause, one a restart interrupted included, and a
 // FolderApplier that is gone leaves no series.
 func TestProcess_CountsItsRuns(t *testing.T) {
 	ctx := context.Background()
@@ -313,7 +270,7 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 	ns := startAPIServer(t).namespace(t, "process-metrics")
 	key := p.folderApplier(t, ns)
 	da := p.get(t, key)
-	da.Status.Operation = &v1alpha3.FolderApplierOperation{ID: "run-0", Commit: "c0", Mode: "apply", Phase: "Running"}
+	da.Status.Operation = &v1alpha3.FolderApplierOperation{ID: "run-0", Commit: "c0", Phase: "Running"}
 	require.NoError(t, p.client.Status().Update(ctx, &da))
 	p.reconcile(t, key)
 
@@ -321,25 +278,17 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 	failing := applyRequest(t, "run-2", ns)
 	failing.Files["apps/twice.yaml"] = failing.Files["apps/settings.yaml"]
 	p.call(t, http.MethodPost, key, "/apply", failing)
-	planning := applyRequest(t, "run-3", ns)
-	planning.Mode = protocol.ModePlan
-	p.call(t, http.MethodPost, key, "/apply", planning)
 
-	series := func(mode, phase, cause string) string {
-		return fmt.Sprintf(
-			"folder_apply_runs_total{applier_name=\"web\",applier_namespace=%q,cause=%q,mode=%q,phase=%q} 1\n",
-			ns,
-			cause,
-			mode,
-			phase,
-		)
+	series := func(phase, cause string) string {
+		return fmt.Sprintf("folder_apply_runs_total{applier_name=\"web\",applier_namespace=%q,cause=%q,phase=%q} 1\n",
+			ns, cause, phase)
 	}
 	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(
-		"# HELP folder_apply_runs_total Runs that ended, by FolderApplier, mode, phase and the cause of one that did "+
+		"# HELP folder_apply_runs_total Runs that ended, by FolderApplier, phase and the cause of one that did "+
 			"not succeed.\n# TYPE folder_apply_runs_total counter\n"+
-			series("apply", "Succeeded", "")+series("apply", "Failed", "BuildFailed")+
-			series("apply", "Interrupted", "Interrupted")+series("plan", "Succeeded", "")), "folder_apply_runs_total"))
-	require.Equal(t, 3, testutil.CollectAndCount(metrics.duration), "how long the interrupted one took is not known")
+			series("Succeeded", "")+series("Failed", "BuildFailed")+series("Interrupted", "Interrupted")),
+		"folder_apply_runs_total"))
+	require.Equal(t, 2, testutil.CollectAndCount(metrics.duration), "how long the interrupted one took is not known")
 
 	_, err = NewMetrics(reg)
 	require.Error(t, err)

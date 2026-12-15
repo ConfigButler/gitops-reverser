@@ -3,70 +3,65 @@
 package folderapply
 
 import (
-	"maps"
-	"slices"
-	"strings"
+	"encoding/json"
 
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
+	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
-// Field paths are JSON pointers, as in package protocol.
-
-func sortedKeys[V any](m map[string]V) []string {
-	return slices.Sorted(maps.Keys(m))
-}
-
-// leaves calls fn for every leaf of obj: every value that is not a map, lists included.
-func leaves(prefix string, obj any, fn func(path string, value any)) {
-	m, ok := obj.(map[string]any)
-	if !ok || len(m) == 0 {
-		fn(prefix, obj)
-		return
-	}
-	for k, v := range m {
-		leaves(prefix+"/"+protocol.EscapePointer(k), v, fn)
-	}
-}
-
-// isServerOwned reports whether the API server writes path on every version, never the folder: it
-// says nothing about what an apply changed.
-func isServerOwned(path string) bool {
-	for _, p := range []string{
-		"/metadata/resourceVersion", "/metadata/managedFields", "/metadata/generation", "/metadata/uid",
-		"/metadata/creationTimestamp", "/metadata/selfLink", "/status",
-	} {
-		if path == p || strings.HasPrefix(path, p+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-// changedPaths are the leaf paths whose values differ between before and after, the server's own
-// bookkeeping left out. before is nil for an object that does not exist yet.
-func changedPaths(before, after *unstructured.Unstructured) []string {
-	values := map[string]string{}
-	if before != nil {
-		leaves("", before.Object, func(path string, v any) {
-			if !isServerOwned(path) {
-				values[path] = protocol.Canonical(v)
+// holdsField reports whether obj holds a field, named the way server-side apply names it in managedFields: a
+// path of fields, of list items by their key, value or index.
+func holdsField(obj map[string]any, p fieldpath.Path) bool {
+	var cur any = obj
+	for _, pe := range p {
+		if pe.FieldName != nil {
+			m, _ := cur.(map[string]any)
+			next, ok := m[*pe.FieldName]
+			if !ok {
+				return false
 			}
-		})
-	}
-	changed := map[string]bool{}
-	leaves("", after.Object, func(path string, v any) {
-		if isServerOwned(path) {
-			return
+			cur = next
+			continue
 		}
-		if old, ok := values[path]; !ok || old != protocol.Canonical(v) {
-			changed[path] = true
+		list, _ := cur.([]any)
+		i := itemIndex(list, pe)
+		if i < 0 {
+			return false
 		}
-		delete(values, path)
-	})
-	for path := range values {
-		changed[path] = true
+		cur = list[i]
 	}
-	return sortedKeys(changed)
+	return true
+}
+
+// itemIndex finds the list item a path element names: by key fields, by value, or by index.
+func itemIndex(list []any, pe fieldpath.PathElement) int {
+	for i, item := range list {
+		switch {
+		case pe.Index != nil && *pe.Index == i,
+			pe.Value != nil && canonical(item) == canonical((*pe.Value).Unstructured()):
+			return i
+		case pe.Key != nil:
+			if m, ok := item.(map[string]any); ok && hasKey(m, pe) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func hasKey(item map[string]any, pe fieldpath.PathElement) bool {
+	for _, f := range *pe.Key {
+		if canonical(item[f.Name]) != canonical(f.Value.Unstructured()) {
+			return false
+		}
+	}
+	return true
+}
+
+// canonical is a value's JSON, map keys sorted: two equal values give equal strings.
+func canonical(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/fluxcd/cli-utils/pkg/object"
 	"github.com/fluxcd/pkg/ssa"
 	"github.com/fluxcd/pkg/ssa/utils"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -26,8 +25,7 @@ import (
 // Each stage reads the metadata of each kind of each namespace with one list (a get when the stage
 // holds one object of it), and sends every object's write at the version read, with no dry run: an
 // apply that changes nothing makes no version, so skipping unchanged objects buys nothing. That is one
-// request per object, and one per kind and namespace. So the plan events carry no expected values, and
-// a write whose answer is lost is dry-run after the fact for them.
+// request per object, and one per kind and namespace.
 func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	sort.Sort(ssa.SortableUnstructureds(objects))
 	var defs, classes, rest []*unstructured.Unstructured
@@ -71,18 +69,13 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	if err := rec.refuseAny(stage); err != nil {
 		return err
 	}
-	if err := r.takeFields(ctx, rec, stage); err != nil {
-		return err
-	}
-	for _, obj := range stage {
-		r.send(rec.planApply(obj))
-	}
-	// One store of the plan, before any write of the stage: the writes then run side by side.
-	if err := r.storePlan(ctx); err != nil {
-		return err
-	}
+	managers := takenManagers(r.cfg.OverrideManagers)
 	return each(stage, r.cfg.Concurrency, func(obj *unstructured.Unstructured) error {
-		if err := rec.write(ctx, obj); err != nil {
+		err := rec.takeFields(ctx, obj, managers)
+		if err == nil {
+			err = rec.write(ctx, obj)
+		}
+		if err != nil {
 			return fmt.Errorf("%s apply failed: %w", refOf(obj), err)
 		}
 		return nil
@@ -90,7 +83,7 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 }
 
 // each calls do for every item, atOnce at a time: within a stage no request waits for another. After the
-// first failure no call is started, and those in flight end and are reported. None is canceled: a
+// first failure no call is started, and those in flight end and are recorded. None is canceled: a
 // canceled write is one whose answer is lost.
 func each[T any](items []T, atOnce int, do func(T) error) error {
 	var (
@@ -139,17 +132,16 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 		namespace string
 	}
 	scopes := map[scope][]*unstructured.Unstructured{}
+	wanted := map[objectKey]bool{}
 	for _, obj := range stage {
 		sc := scope{obj.GroupVersionKind(), obj.GetNamespace()}
 		scopes[sc] = append(scopes[sc], obj)
-		s := r.state(keyOf(obj))
-		r.mu.Lock()
-		s.absent()
-		r.mu.Unlock()
+		wanted[keyOf(obj)] = true
+		r.see(keyOf(obj), objectState{})
 	}
 	for sc, objects := range scopes {
 		if len(objects) == 1 {
-			if err := r.readMetadata(ctx, objects[0]); err != nil {
+			if err := r.read(ctx, objects[0]); err != nil {
 				return err
 			}
 			continue
@@ -165,49 +157,11 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 		}
 		for i := range list.Items {
 			item := &list.Items[i]
-			s := r.state(objectKey{group: sc.gvk.Group, kind: sc.gvk.Kind, namespace: item.Namespace, name: item.Name})
-			r.mu.Lock()
-			s.seeMetadata(item)
-			r.mu.Unlock()
+			key := objectKey{group: sc.gvk.Group, kind: sc.gvk.Kind, namespace: item.Namespace, name: item.Name}
+			if wanted[key] {
+				r.see(key, stateOfObject(item))
+			}
 		}
 	}
 	return nil
-}
-
-// readMetadata reads one object's metadata.
-func (r *recorder) readMetadata(ctx context.Context, obj *unstructured.Unstructured) error {
-	m := &metav1.PartialObjectMetadata{}
-	m.SetGroupVersionKind(obj.GroupVersionKind())
-	err := r.client.Get(ctx, client.ObjectKeyFromObject(obj), m)
-	switch {
-	case apierrors.IsNotFound(err):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read %s: %w", refOf(obj), err)
-	}
-	s := r.state(keyOf(obj))
-	r.mu.Lock()
-	s.seeMetadata(m)
-	r.mu.Unlock()
-	return nil
-}
-
-// planApply is the plan event of an object about to be applied.
-func (r *recorder) planApply(obj *unstructured.Unstructured) protocol.Event {
-	s := r.state(keyOf(obj))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return planned(obj, s)
-}
-
-// planned is the plan event of a write of obj sent as s was last read. Call with the recorder's lock held.
-func planned(obj *unstructured.Unstructured, s *objectState) protocol.Event {
-	ev := protocol.Event{
-		Event: protocol.EventPlan, Object: refOf(obj), UID: s.uid, ReadVersion: s.readVersion,
-		Action: protocol.ActionApply,
-	}
-	if s.readVersion == "" {
-		ev.Action = protocol.ActionCreate
-	}
-	return ev
 }

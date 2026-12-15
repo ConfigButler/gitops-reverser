@@ -17,14 +17,9 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// A run holds a place that every FolderApplier shares, so no caller may keep it waiting.
-const (
-	// bodyTimeout bounds how long a caller may take to send a request's body.
-	bodyTimeout = time.Minute
-	// eventTimeout bounds how long a caller may take to receive one event of the report. One that stopped
-	// reading gets no more of it, and the run goes on, as when the caller went away.
-	eventTimeout = 10 * time.Second
-)
+// bodyTimeout bounds how long a caller may take to send a request's body: a run holds a place that every
+// FolderApplier shares while it arrives.
+const bodyTimeout = time.Minute
 
 // Verb is what a caller asks of the applier, as a SubjectAccessReview would name it.
 type Verb string
@@ -32,14 +27,13 @@ type Verb string
 const (
 	VerbDescribe Verb = "describe"
 	VerbApply    Verb = "apply"
-	VerbPlan     Verb = "plan"
 )
 
 // Server serves the protocol for one applier under the URL it is mounted at:
 //
 //	GET  {url}            describe
-//	POST {url}/apply      apply, plan or recover; the answer is the report stream
-//	GET  {url}/runs/{id}  a run as the applier recorded it
+//	POST {url}/apply      apply; the status comes when the run starts, the body when it has ended
+//	GET  {url}/runs/{id}  a run, as far as it is
 //
 // Every refusal, an unauthorized caller included, answers 404, like an unknown path.
 type Server struct {
@@ -104,9 +98,9 @@ func (s *Server) allowed(r *http.Request, verb Verb) bool {
 }
 
 // apply serves one run. It takes the run's place before it reads the request, whose files are most of what a
-// run holds in memory, and only for a caller that may ask this applier for something.
+// run holds in memory, and only for a caller that may ask for it.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
-	if !s.allowed(r, VerbApply) && !s.allowed(r, VerbPlan) {
+	if !s.allowed(r, VerbApply) {
 		http.NotFound(w, r)
 		return
 	}
@@ -119,48 +113,37 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
 		http.Error(w, refused, code)
 		return
 	}
-	defer release()
-	req, code, err := readRequest(body)
-	if err != nil {
-		http.Error(w, err.Error(), code)
-		return
-	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	verb := VerbApply
-	if req.Mode == protocol.ModePlan {
-		verb = VerbPlan
-	}
-	if !s.allowed(r, verb) {
-		http.NotFound(w, r)
-		return
-	}
-
-	// The run goes on when the caller goes away: a run the applier started is finished and
-	// recorded, and the operator reads the record. Its own timeout bounds it.
-	ctx := context.WithoutCancel(r.Context())
-	started, gone := false, false
-	var out *protocol.EventWriter
-	_, err = a.RunReserved(ctx, req, func(ev protocol.Event) {
-		if !started {
-			started = true
-			w.Header().Set("Content-Type", protocol.ContentType)
-			w.WriteHeader(http.StatusOK)
-			out = protocol.NewEventWriter(w)
-		}
-		if gone {
-			return
-		}
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(eventTimeout))
-		gone = out.Write(ev) != nil
-	})
+	run, code, err := serveRun(w, r, a, body, release)
 	switch {
-	case started:
-		// The report has been sent, or broke off where the run died.
+	case errors.Is(err, errKilled):
+		// The run died: the answer breaks off where it would have begun.
 	case errors.Is(err, ErrRefused):
 		http.NotFound(w, r)
 	case err != nil:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), code)
+	default:
+		_ = json.NewEncoder(w).Encode(run)
 	}
+}
+
+// serveRun reads the request and makes its run. It sends the status once the run starts, so a caller knows at once
+// that it was taken. It releases the run's place before the answer is sent: a caller that does not read holds none.
+func serveRun(w http.ResponseWriter, r *http.Request, a *Applier, body io.Reader,
+	release func()) (protocol.Run, int, error) {
+	defer release()
+	req, code, err := readRequest(body)
+	if err != nil {
+		return protocol.Run{}, code, err
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	// The run goes on when the caller goes away: a run the applier started is finished and
+	// recorded, and the operator reads the record. Its own timeout bounds it.
+	run, err := a.RunReserved(context.WithoutCancel(r.Context()), req, func() {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+	})
+	return run, http.StatusInternalServerError, err
 }
 
 // reserve takes the applier's turn and a place for a run, until release. Without one it says why not.

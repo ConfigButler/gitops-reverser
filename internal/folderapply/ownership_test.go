@@ -4,7 +4,6 @@ package folderapply
 
 import (
 	"context"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -14,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/judge"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
@@ -33,27 +31,28 @@ func TestFieldManagerOf_IsTheFolderAppliersOwn(t *testing.T) {
 	applyAs(t, cm, a)
 }
 
-func handover(ns, name, from string) protocol.Handover {
-	return protocol.Handover{
-		Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: name}, From: from,
+// movingFrom is two FolderAppliers, a and b, with the ConfigMap "moving" applied by a, and what reads it.
+func movingFrom(t *testing.T, ns string) (*process, func(name, value string, configMaps ...string) protocol.Run,
+	func() corev1.ConfigMap) {
+	t.Helper()
+	p, apply := twoAppliers(t, ns)
+	run := apply("a", "a", "moving", "staying")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	return p, apply, func() corev1.ConfigMap {
+		var cm corev1.ConfigMap
+		require.NoError(t, p.client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "moving"}, &cm))
+		return cm
 	}
 }
 
-// An object moves from one FolderApplier to another without being deleted: the request hands it over, the
-// new one applies it, no field of the old one stays behind, and the old one, whose folder drops it, leaves
-// it. A request that names another owner than the object does hands nothing over.
-func TestProcess_ARequestHandsAnObjectOver(t *testing.T) {
+// An object moves to another folder in two commits and is never deleted. The first adds it to the new folder,
+// whose FolderApplier names the old one in spec.takeOverFrom; the second removes it from the old one, whose
+// prune leaves it alone.
+func TestProcess_AMoveInTwoCommitsKeepsTheObject(t *testing.T) {
 	ctx := context.Background()
-	ns := startAPIServer(t).namespace(t, "process-hand-over")
-	p, apply := twoAppliers(t, ns)
-	get := func() corev1.ConfigMap {
-		var cm corev1.ConfigMap
-		require.NoError(t, p.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "moving"}, &cm))
-		return cm
-	}
-	end, _ := apply("a", "a", nil, "moving", "staying")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	before := get()
+	ns := startAPIServer(t).namespace(t, "process-move-in-two")
+	p, apply, moving := movingFrom(t, ns)
+	before := moving()
 	// a holds a label that b's folder does not.
 	applyAs(t, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{
@@ -62,43 +61,46 @@ func TestProcess_ARequestHandsAnObjectOver(t *testing.T) {
 		}, "data": map[string]any{"value": "a"},
 	}}, fieldManagerOf(ns+"/a"))
 
-	end, events := apply("b", "b", []protocol.Handover{handover(ns, "moving", ns+"/somebody")}, "moving")
-	require.Equal(t, protocol.CauseOwnedByAnother, end.Cause, "it is not somebody's")
-	require.Empty(t, ofType(events, protocol.EventWrite))
-	require.Equal(t, []protocol.OwnedObject{
-		{
-			Object: protocol.ObjectRef{
-				APIVersion: "v1",
-				Kind:       "ConfigMap",
-				Namespace:  ns,
-				Name:       "moving",
-			},
-			Owner: ns + "/a",
-		},
-	}, end.OwnedByAnother)
-
-	end, _ = apply("b", "b", []protocol.Handover{handover(ns, "moving", ns+"/a")}, "moving")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	after := get()
-	require.Equal(t, before.UID, after.UID, "the same object")
-	require.Equal(t, "b", after.Data["value"])
+	key := types.NamespacedName{Namespace: ns, Name: "b"}
+	da := p.get(t, key)
+	da.Spec.TakeOverFrom = []string{ns + "/a"}
+	require.NoError(t, p.client.Update(ctx, &da))
+	p.reconcile(t, key)
+	run := apply("b", "b", "moving")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	after := moving()
 	require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
 	require.Empty(t, after.Labels, "no field of the old one stays behind")
 	for _, entry := range after.ManagedFields {
 		require.Equal(t, fieldManagerOf(ns+"/b"), entry.Manager)
 	}
 
-	end, _ = apply("a", "a", nil, "moving", "staying")
-	require.Equal(t, protocol.CauseOwnedByAnother, end.Cause, "a does not take it back on its own")
-	end, events = apply("a", "a", nil, "staying")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	require.Empty(t, ofType(events, protocol.EventDelete))
-	require.Equal(t, before.UID, get().UID)
+	run = apply("a", "a", "moving", "staying")
+	require.Equal(t, protocol.CauseOwnedByAnother, run.Cause, "a does not take it back on its own")
 
-	// b applies it now, so b prunes it.
-	end, events = apply("b", "b", nil, "another")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	require.Len(t, ofType(events, protocol.EventDelete), 1)
+	run = apply("a", "a", "staying")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Empty(t, run.Deleted)
+	require.Equal(t, before.UID, moving().UID, "the same object throughout")
+}
+
+// A move in one commit deletes the object and creates it again: the new folder is refused until the old one's
+// prune deleted it, and its next apply succeeds.
+func TestProcess_AMoveInOneCommitEndsWithTheObjectInTheNewFolder(t *testing.T) {
+	ns := startAPIServer(t).namespace(t, "process-move-in-one")
+	_, apply, moving := movingFrom(t, ns)
+	before := moving()
+
+	run := apply("b", "b", "moving")
+	require.Equal(t, protocol.CauseOwnedByAnother, run.Cause, run.Reason)
+	require.Empty(t, run.Written)
+	run = apply("a", "a", "staying")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	run = apply("b", "b", "moving")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	after := moving()
+	require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
+	require.NotEqual(t, before.UID, after.UID)
 }
 
 // spec.takeOverFrom lets a FolderApplier take the objects of the ones it names, and of no other.
@@ -106,8 +108,8 @@ func TestProcess_ASpecNamesTheOwnersItTakesFrom(t *testing.T) {
 	ctx := context.Background()
 	ns := startAPIServer(t).namespace(t, "process-take-over-from")
 	p, apply := twoAppliers(t, ns)
-	end, _ := apply("a", "a", nil, "shared")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	run := apply("a", "a", "shared")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 
 	key := types.NamespacedName{Namespace: ns, Name: "b"}
 	for _, tc := range []struct {
@@ -118,8 +120,8 @@ func TestProcess_ASpecNamesTheOwnersItTakesFrom(t *testing.T) {
 		da.Spec.TakeOverFrom = []string{tc.from}
 		require.NoError(t, p.client.Update(ctx, &da))
 		p.reconcile(t, key)
-		end, _ = apply("b", "b", nil, "shared")
-		require.Equal(t, tc.cause, end.Cause, end.Reason)
+		run = apply("b", "b", "shared")
+		require.Equal(t, tc.cause, run.Cause, run.Reason)
 	}
 	var cm corev1.ConfigMap
 	require.NoError(t, p.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "shared"}, &cm))
@@ -130,15 +132,6 @@ func TestProcess_ASpecNamesTheOwnersItTakesFrom(t *testing.T) {
 	require.Error(t, p.client.Update(ctx, &da), "an owner is <namespace>/<name>")
 }
 
-// createMeanwhile makes the next write of a ConfigMap run create first, as if its object was made after it was
-// read as absent.
-func createMeanwhile(create func()) func(http.RoundTripper, *http.Request) (*http.Response, error) {
-	return func(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
-		create()
-		return rt.RoundTrip(req)
-	}
-}
-
 // Another FolderApplier creates the object between the read and the write. The create is sent without force,
 // so the API server refuses it, and the object is the other's: also when it holds the very same values.
 func TestScenario_AnObjectAnotherCreatesMeanwhileIsRefused(t *testing.T) {
@@ -147,14 +140,14 @@ func TestScenario_AnObjectAnotherCreatesMeanwhileIsRefused(t *testing.T) {
 			fx := newFixture(t, "o-created-by-another", true)
 			f := &faults{}
 			fx.withFaults(f)
-			f.add("configmaps", "settings", createMeanwhile(func() {
+			f.add("configmaps", "settings", meanwhile(func() {
 				other := configMap(fx.ns, "settings", map[string]any{"color": color})
 				other.SetAnnotations(map[string]string{protocol.OwnerAnnotation: "test/other"})
 				applyAs(t, other, fieldManagerOf("test/other"))
 			}))
-			end := endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1)))
-			require.Equal(t, protocol.CauseOwnedByAnother, end.Cause, end.Reason)
-			require.Equal(t, "test/other", end.OwnedByAnother[0].Owner)
+			run := fx.run(webFolder(fx.ns, 1))
+			require.Equal(t, protocol.CauseOwnedByAnother, run.Cause, run.Reason)
+			require.Equal(t, "test/other", run.OwnedByAnother[0].Owner)
 			live := fx.live("ConfigMap", "settings")
 			require.Equal(t, "test/other", live.GetAnnotations()[protocol.OwnerAnnotation])
 			require.Equal(t, color, fx.data("settings")["color"])
@@ -179,7 +172,7 @@ func TestScenario_AnObjectAPersonCreatesMeanwhileIsTakenAtItsVersion(t *testing.
 				f.add("configmaps", "settings", neverLeaves)
 			}
 			var made *unstructured.Unstructured
-			f.add("configmaps", "settings", createMeanwhile(func() {
+			f.add("configmaps", "settings", meanwhile(func() {
 				made = configMap(fx.ns, "settings", map[string]any{"color": "red", "size": "xl"})
 				require.NoError(
 					t,
@@ -192,14 +185,14 @@ func TestScenario_AnObjectAPersonCreatesMeanwhileIsTakenAtItsVersion(t *testing.
 			require.Equal(t, made.GetUID(), live.GetUID())
 			require.Equal(t, "blue", fx.data("settings")["color"])
 			require.Equal(t, "test/web", live.GetAnnotations()[protocol.OwnerAnnotation])
-			require.Equal(t, judge.AuthorEdit, o.verdict("settings", made.GetResourceVersion()).Author, o.describe())
-			require.Equal(t, judge.AuthorApplier, o.verdict("settings", live.GetResourceVersion()).Author, o.describe())
+			require.Equal(t, edit, o.verdict("settings", made.GetResourceVersion()))
+			require.Equal(t, applier, o.verdict("settings", live.GetResourceVersion()))
 		})
 	}
 }
 
 // The create is lost and somebody else's create lands in its place. Nothing says whose it is, so the run
-// fails, the content decides that it is an edit, and the next apply takes the object at its version.
+// fails, no report names it, and the next apply takes the object at its version.
 func TestScenario_AnObjectCreatedInPlaceOfALostCreateIsAnEdit(t *testing.T) {
 	fx := newFixture(t, "o-create-lost", true)
 	f := &faults{}
@@ -211,7 +204,7 @@ func TestScenario_AnObjectCreatedInPlaceOfALostCreateIsAnEdit(t *testing.T) {
 	}))
 	out := o.apply(fx, webFolder(fx.ns, 1))
 	require.Equal(t, protocol.PhaseFailed, out.Phase)
-	require.Equal(t, judge.AuthorEdit, o.verdict("settings", made.GetResourceVersion()).Author, o.describe())
+	require.Equal(t, edit, o.verdict("settings", made.GetResourceVersion()))
 	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1)).Phase)
 	require.Equal(t, "blue", fx.data("settings")["color"])
 }
@@ -225,8 +218,8 @@ func TestScenario_OnlyAnAnsweredWriteGivesAnObjectItsUID(t *testing.T) {
 	fx.withFaults(f)
 	require.NoError(t, fx.env.client.Create(ctx, configMap(fx.ns, "flag-alpha", map[string]any{"mine": "yes"})))
 	f.add("configmaps", "flag-alpha", forbidden)
-	end := endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha")))
-	require.Equal(t, protocol.CauseWriteRefused, end.Cause, end.Reason)
+	run := fx.run(webFolder(fx.ns, 1, "alpha"))
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause, run.Reason)
 
 	st, err := fx.store.Load(ctx)
 	require.NoError(t, err)
@@ -235,9 +228,9 @@ func TestScenario_OnlyAnAnsweredWriteGivesAnObjectItsUID(t *testing.T) {
 			require.Empty(t, e.UID)
 		}
 	}
-	events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
-	require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase, endOf(t, events).Reason)
-	require.Empty(t, ofType(events, protocol.EventDelete))
+	run = fx.run(webFolder(fx.ns, 1))
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Empty(t, run.Deleted)
 	require.Equal(t, "yes", fx.data("flag-alpha")["mine"])
 }
 
@@ -256,11 +249,11 @@ func TestScenario_APruneLeavesAnObjectOfFluxOrArgoCD(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fx := newFixture(t, "o-prune-mark", true)
 			require.Equal(t, protocol.PhaseSucceeded,
-				endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase)
+				fx.run(webFolder(fx.ns, 1, "alpha")).Phase)
 			fx.editAs("another-applier", "flag-alpha", mark)
-			events := fx.run(protocol.ModeApply, webFolder(fx.ns, 1))
-			require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
-			require.Empty(t, ofType(events, protocol.EventDelete))
+			run := fx.run(webFolder(fx.ns, 1))
+			require.Equal(t, protocol.PhaseSucceeded, run.Phase)
+			require.Empty(t, run.Deleted)
 			fx.live("ConfigMap", "flag-alpha")
 		})
 	}

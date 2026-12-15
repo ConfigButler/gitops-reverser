@@ -102,9 +102,9 @@ spec:
                   FolderApplierRef names the FolderApplier to ask, in this
                   FolderApplyClaim's namespace. The KubeProvider's
                   spec.allowedApplierClaims must list this namespace in applierNamespaces,
-                  and RBAC must grant GitOps Reverser's ServiceAccount the verbs "describe",
-                  "apply" and "plan" on it; the chart grants them. Immutable: delete and
-                  recreate the FolderApplyClaim to change it.
+                  and RBAC must grant GitOps Reverser's ServiceAccount the verbs "describe"
+                  and "apply" on it; the chart grants them. Immutable: delete and recreate
+                  the FolderApplyClaim to change it.
                 properties:
                   name:
                     description: Name of the referent.
@@ -123,7 +123,7 @@ spec:
                   KubeProviderRef names the KubeProvider of the cluster the FolderApplier
                   applies to. An omitted namespace means this FolderApplyClaim's namespace.
                   The KubeProvider's spec.allowedApplierClaims must admit this namespace. It
-                  needs no audit route: the FolderApplier reports each write it makes, and an
+                  needs no audit route: the FolderApplier says what each apply wrote, and an
                   edit is mirrored without its author when audit is off. Immutable: delete and
                   recreate the FolderApplyClaim to change it.
                 properties:

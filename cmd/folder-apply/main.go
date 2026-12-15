@@ -74,7 +74,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (config, *zap.Options, error) {
 	fs.StringVar(&cfg.probeAddress, "health-probe-bind-address", ":8081", "The address the probes are served at.")
 	fs.StringVar(&cfg.certDir, "cert-dir", "",
 		"The directory of the serving certificate. Empty serves plain HTTP: for tests only, since a bearer "+
-			"token and a report are then readable on the way.")
+			"token and an answer are then readable on the way.")
 	fs.StringVar(&cfg.certName, "cert-name", "tls.crt", "The certificate file in --cert-dir.")
 	fs.StringVar(&cfg.keyName, "key-name", "tls.key", "The key file in --cert-dir.")
 	fs.StringVar(&cfg.audience, "token-audience", v1alpha3.FolderApplyTokenAudience,

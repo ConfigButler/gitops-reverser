@@ -10,8 +10,7 @@ import (
 // (docs/future/folder-apply-plan.md): reconciled by the applier process
 // (cmd/folder-apply), never by the operator, which reaches it only over the
 // protocol a FolderApplyClaim names. Its status is the applier's store: what
-// it applied, the operation it ran last, and the plan of that operation,
-// stored before any write the plan announces.
+// it applied, and the operation it ran last.
 
 // Prunes reports whether an apply deletes the objects that left the folder: spec.prune, true when
 // it is omitted.
@@ -94,15 +93,14 @@ type FolderApplierSpec struct {
 	Prune *bool `json:"prune,omitempty"`
 
 	// Why a person names the owner: a conflict alone does not say whether the
-	// object moved or two folders hold it by mistake. GitOps Reverser hands over
-	// what its own branch proves; this is for what no branch shows.
+	// object moved or two folders hold it by mistake.
 
 	// TakeOverFrom names other FolderAppliers whose objects this one may take,
 	// each as "<namespace>/<name>". An apply fails before it changes an object
-	// that another FolderApplier applies, unless that one is named here. Use it
-	// for an object that comes from another branch or repository, or from a
-	// FolderApplier that was renamed, and remove the name once the objects
-	// have moved. Omitted, none.
+	// that another FolderApplier applies, unless that one is named here. To
+	// move an object, add it to this folder with its owner named here, then
+	// remove it from the other folder in a later commit, and then remove the
+	// name. Omitted, none.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
@@ -159,11 +157,6 @@ type FolderApplierOperation struct {
 	// +kubebuilder:validation:MaxLength=64
 	Commit string `json:"commit"`
 
-	// Mode is what the request asked: "apply" or "recover".
-	// +optional
-	// +kubebuilder:validation:MaxLength=16
-	Mode string `json:"mode,omitempty"`
-
 	// Phase is "Running" while it runs, then "Succeeded" or "Failed".
 	// "Interrupted" is a run the applier found unfinished when it started.
 	// +required
@@ -214,43 +207,6 @@ type FolderApplierOwnedObject struct {
 	Owner string `json:"owner"`
 }
 
-// FolderApplierPlanEntry is what the operation planned for one object,
-// stored before the write it announces.
-type FolderApplierPlanEntry struct {
-	// Object is the object planned.
-	// +required
-	Object FolderApplierObjectRef `json:"object"`
-
-	// Action is what the apply does to it: "take" while it takes over the
-	// fields another manager holds, then "apply", "create", "prune" or "skip".
-	// +required
-	// +kubebuilder:validation:MaxLength=16
-	Action string `json:"action"`
-
-	// Reason says why an object is skipped.
-	// +optional
-	// +kubebuilder:validation:MaxLength=1024
-	Reason string `json:"reason,omitempty"`
-
-	// ReadVersion is the resourceVersion the write is sent at; empty for a
-	// create.
-	// +optional
-	// +kubebuilder:validation:MaxLength=64
-	ReadVersion string `json:"readVersion,omitempty"`
-
-	// TakenUID is the object's uid when the applier made readVersion itself,
-	// by taking over the fields another manager held, before the write.
-	// +optional
-	// +kubebuilder:validation:MaxLength=36
-	TakenUID string `json:"takenUID,omitempty"`
-
-	// Expect maps each field the apply sets to the value it leaves there, a
-	// long value or a Secret's as a keyed hash. Empty when the apply sent no
-	// dry run first.
-	// +optional
-	Expect map[string]string `json:"expect,omitempty"`
-}
-
 // FolderApplierStatus is the applier's record: what it applied, and the
 // operation it runs or ran last.
 type FolderApplierStatus struct {
@@ -278,13 +234,6 @@ type FolderApplierStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=10000
 	Inventory []FolderApplierInventoryEntry `json:"inventory,omitempty"`
-
-	// Plan is what the operation planned for each object it writes, stored
-	// before the write.
-	// +optional
-	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=10000
-	Plan []FolderApplierPlanEntry `json:"plan,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -299,10 +248,10 @@ type FolderApplierStatus struct {
 
 // FolderApplier is GitOps Reverser's own applier for one folder of one
 // branch: it applies that folder, with server-side apply, at the commit
-// GitOps Reverser names in a request, and reports each write it makes. It
-// applies only when asked. The applier process reconciles it and serves its
-// protocol; a FolderApplyClaim in its namespace names it.
-// Who may ask it is RBAC: the verbs "describe", "apply" and "plan" on
+// GitOps Reverser names in a request, and answers how that went and what it
+// wrote. It applies only when asked. The applier process reconciles it and
+// serves its protocol; a FolderApplyClaim in its namespace names it.
+// Who may ask it is RBAC: the verbs "describe" and "apply" on
 // folderappliers.
 //
 // Every object it writes names it in the annotation

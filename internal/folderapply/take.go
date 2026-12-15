@@ -10,14 +10,11 @@ import (
 	"strings"
 
 	"github.com/fluxcd/pkg/ssa"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
-
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
 // A field that left the folder stays in the cluster as long as another manager holds it: server-side
@@ -27,12 +24,11 @@ import (
 // does not respect, and the apply after it removes what the folder dropped.
 //
 // That is a write of its own, which changes who holds the fields and no value, so it is done only for an
-// object where such a manager holds a field the folder does not set. It is planned, stored and reported
-// as any write is.
+// object where such a manager holds a field the folder does not set.
 
 // takenManagers are the managers whose fields the applier takes over, matched by prefix:
 // kustomize-controller's, those extra names, and every other FolderApplier. An object another one
-// applies is refused before this; one that may be written was handed over or let go.
+// applies is refused before this, unless it may be taken from that one.
 func takenManagers(extra []string) []ssa.FieldManager {
 	const apply, update = metav1.ManagedFieldsOperationApply, metav1.ManagedFieldsOperationUpdate
 	out := []ssa.FieldManager{
@@ -62,10 +58,7 @@ func leftover(obj *unstructured.Unstructured, managed []metav1.ManagedFieldsEntr
 			continue
 		}
 		found := false
-		held.Leaves().Iterate(func(p fieldpath.Path) {
-			_, set := protocol.FieldValue(obj.Object, p)
-			found = found || !set
-		})
+		held.Leaves().Iterate(func(p fieldpath.Path) { found = found || !holdsField(obj.Object, p) })
 		if found {
 			return true
 		}
@@ -82,196 +75,36 @@ func isOf(entry metav1.ManagedFieldsEntry, managers []ssa.FieldManager) bool {
 	return false
 }
 
-// take is one object whose fields are about to be taken over.
-type take struct {
-	obj *unstructured.Unstructured
-	// readVersion is the version the fields are taken over at, and patch what does it there.
-	readVersion string
-	patch       []byte
-	expect      map[string]string
-}
-
-// takeFields takes the fields other managers hold over for every object of the stage that needs it. Each
-// is read whole first: the values it has tell the version this makes from an edit, should its answer be
-// lost. A recovery takes nothing over, since an edit made meanwhile must win.
-func (r *run) takeFields(ctx context.Context, rec *recorder, stage []*unstructured.Unstructured) error {
-	if !rec.force {
+// takeFields takes the fields other managers hold over, for an object of the stage that needs it, before the
+// object's own write. Both are sent at the version last read. When somebody writes the object in between,
+// the conflict has it read again, and looked at again.
+func (r *recorder) takeFields(ctx context.Context, obj *unstructured.Unstructured, managers []ssa.FieldManager) error {
+	if !leftover(obj, r.state(keyOf(obj)).managed, managers, r.manager) {
 		return nil
 	}
-	managers := takenManagers(r.cfg.OverrideManagers)
-	var candidates []*unstructured.Unstructured
-	for _, obj := range stage {
-		if rec.holdsLeftover(obj, managers) {
-			candidates = append(candidates, obj)
+	err := r.send(ctx, obj, func(at string) (client.Object, error) {
+		answer := &metav1.PartialObjectMetadata{}
+		answer.SetGroupVersionKind(obj.GroupVersionKind())
+		answer.SetNamespace(obj.GetNamespace())
+		answer.SetName(obj.GetName())
+		live := &unstructured.Unstructured{Object: map[string]any{}}
+		live.SetManagedFields(r.state(keyOf(obj)).managed)
+		patches, err := ssa.PatchReplaceFieldsManagers(live, managers, r.manager)
+		if err != nil || len(patches) == 0 {
+			return nil, err
 		}
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	if err := each(candidates, r.cfg.Concurrency, func(obj *unstructured.Unstructured) error {
-		if err := rec.reread(ctx, obj, rec.state(keyOf(obj))); err != nil {
-			return fmt.Errorf("read %s: %w", refOf(obj), err)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := rec.refuseAny(candidates); err != nil {
-		return err
-	}
-	var takes []*take
-	for _, obj := range candidates {
-		t, needed, err := rec.planTake(obj, managers)
+		// With the version read in it, the patch is refused once anything wrote the object since.
+		body, err := json.Marshal([]any{
+			patches[0], map[string]any{"op": "replace", "path": "/metadata/resourceVersion", "value": at},
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if needed {
-			takes = append(takes, t)
-		}
-	}
-	if err := r.storePlan(ctx); err != nil {
-		return err
-	}
-	return each(takes, r.cfg.Concurrency, func(t *take) error { return rec.take(ctx, t) })
-}
-
-func (r *recorder) holdsLeftover(obj *unstructured.Unstructured, managers []ssa.FieldManager) bool {
-	s := r.state(keyOf(obj))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	managed := s.managed
-	s.managed = nil // a stage's managedFields are not kept
-	return leftover(obj, managed, managers, r.manager)
-}
-
-// planTake announces that the fields of an object read whole are about to be taken over; false when there is
-// nothing to take any more. The object read is not kept.
-func (r *recorder) planTake(obj *unstructured.Unstructured, managers []ssa.FieldManager) (*take, bool, error) {
-	s := r.state(keyOf(obj))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	live := s.live
-	s.live = nil
-	if live == nil {
-		return nil, false, nil
-	}
-	patches, err := ssa.PatchReplaceFieldsManagers(live, managers, r.manager)
-	if err != nil || len(patches) == 0 {
-		return nil, false, err
-	}
-	// The precondition: with the version read in it, the patch is refused once anything wrote the object
-	// since.
-	body, err := json.Marshal([]any{
-		patches[0], map[string]any{"op": "replace", "path": "/metadata/resourceVersion", "value": s.readVersion},
+		return answer, r.client.Patch(ctx, answer, client.RawPatch(types.JSONPatchType, body),
+			client.FieldOwner(r.manager))
 	})
 	if err != nil {
-		return nil, false, err
+		return fmt.Errorf("take over the fields of other managers: %w", err)
 	}
-	t := &take{obj: obj, readVersion: s.readVersion, patch: body, expect: valuesBefore(obj, live, r.key)}
-	r.emit(protocol.Event{
-		Event: protocol.EventPlan, Object: refOf(obj), UID: s.uid, ReadVersion: s.readVersion,
-		Action: protocol.ActionTake, Expect: t.expect,
-	})
-	return t, true, nil
-}
-
-// take sends one take at the version read. When something wrote the object since, it is left for the next
-// apply: the object's write goes on from the version there is now.
-func (r *recorder) take(ctx context.Context, t *take) error {
-	s := r.state(keyOf(t.obj))
-	for attempt := 0; ; attempt++ {
-		answer := &metav1.PartialObjectMetadata{}
-		answer.SetGroupVersionKind(t.obj.GroupVersionKind())
-		answer.SetNamespace(t.obj.GetNamespace())
-		answer.SetName(t.obj.GetName())
-		err := r.client.Patch(ctx, answer, client.RawPatch(types.JSONPatchType, t.patch), client.FieldOwner(r.manager))
-		switch {
-		case err == nil:
-			return r.took(t, s, answer)
-		case apierrors.IsConflict(err), apierrors.IsNotFound(err):
-			return r.reread(ctx, t.obj, s)
-		case !isAmbiguous(err):
-			return fmt.Errorf("%s: take over the fields of other managers: %w", refOf(t.obj), err)
-		}
-		landed, rerr := r.landed(ctx, t.obj, s, t.readVersion)
-		if rerr != nil || landed {
-			r.emit(protocol.Event{Event: protocol.EventUnknown, Object: refOf(t.obj), ReadVersion: t.readVersion,
-				Reason: err.Error(), Expect: t.expect})
-			return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(t.obj), err)
-		}
-		if attempt >= r.retries {
-			return err
-		}
-	}
-}
-
-// took records the answer of a take: the version the object's own write is sent at.
-func (r *recorder) took(t *take, s *objectState, answer *metav1.PartialObjectMetadata) error {
-	if r.afterAnswer != nil {
-		if err := r.afterAnswer("took", t.obj); err != nil {
-			return err
-		}
-	}
-	r.mu.Lock()
-	s.seeMetadata(answer)
-	r.mu.Unlock()
-	if answer.GetResourceVersion() == t.readVersion {
-		return nil
-	}
-	r.emit(protocol.Event{
-		Event: protocol.EventTake, Object: refOf(t.obj), UID: string(answer.GetUID()),
-		ReadVersion: t.readVersion, Version: answer.GetResourceVersion(),
-	})
 	return nil
-}
-
-// maxValuesBefore bounds how many values a take's plan names: it is stored for each object.
-const maxValuesBefore = 4
-
-// valuesBefore are values of live, the object as it is before an apply of obj, that tell it apart from what
-// the apply makes of it: a take leaves the object as it is. Those obj changes come first, and one it keeps
-// stands in when obj only adds fields, which no value of live can name. Nil when obj changes nothing: the
-// values the apply leaves describe the take's version too then.
-func valuesBefore(obj, live *unstructured.Unstructured, key []byte) map[string]string {
-	var changed, kept []fieldpath.Path
-	added := false
-	// What names the object is in every version of it, and tells none from another.
-	identity := fieldpath.MakePathOrDie("apiVersion")
-	mapLeaves(nil, obj.Object, func(p fieldpath.Path, v any) {
-		before, there := protocol.FieldValue(live.Object, p)
-		switch {
-		case v == nil || isOwnerAnnotation(p):
-		case !there:
-			added = true
-		case protocol.Canonical(before) != protocol.Canonical(v):
-			changed = append(changed, p)
-		case len(p) > 1 && *p[0].FieldName != "metadata":
-			kept = append(kept, p)
-		}
-	})
-	switch {
-	case len(changed) > maxValuesBefore:
-		changed = changed[:maxValuesBefore]
-	case len(changed) == 0 && !added:
-		return nil
-	case len(changed) == 0:
-		changed = append(kept, identity)[:1]
-	}
-	return protocol.ExpectedAt(live, fieldpath.NewSet(changed...), key)
-}
-
-func isOwnerAnnotation(p fieldpath.Path) bool {
-	return p.Equals(fieldpath.MakePathOrDie("metadata", "annotations", protocol.OwnerAnnotation))
-}
-
-// mapLeaves calls fn for every value of obj that is not a map, a list as one, in the order of their names.
-func mapLeaves(at fieldpath.Path, obj map[string]any, fn func(p fieldpath.Path, v any)) {
-	for _, name := range sortedKeys(obj) {
-		p := append(at.Copy(), fieldpath.PathElement{FieldName: &name})
-		if m, isMap := obj[name].(map[string]any); isMap {
-			mapLeaves(p, m, fn)
-			continue
-		}
-		fn(p, obj[name])
-	}
 }

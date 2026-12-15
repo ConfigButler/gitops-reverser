@@ -10,7 +10,7 @@ metadata:
 spec:
   # The cluster the FolderApplier applies to: here the chart's `local` KubeProvider, the operator's
   # own. Its spec.allowedApplierClaims must admit this namespace. It needs no audit route: the
-  # FolderApplier reports each write it makes.
+  # FolderApplier says what each apply wrote.
   kubeProviderRef:
     name: local
     namespace: gitops-reverser

@@ -44,10 +44,10 @@ spec:
         description: |-
           FolderApplier is GitOps Reverser's own applier for one folder of one
           branch: it applies that folder, with server-side apply, at the commit
-          GitOps Reverser names in a request, and reports each write it makes. It
-          applies only when asked. The applier process reconciles it and serves its
-          protocol; a FolderApplyClaim in its namespace names it.
-          Who may ask it is RBAC: the verbs "describe", "apply" and "plan" on
+          GitOps Reverser names in a request, and answers how that went and what it
+          wrote. It applies only when asked. The applier process reconciles it and
+          serves its protocol; a FolderApplyClaim in its namespace names it.
+          Who may ask it is RBAC: the verbs "describe" and "apply" on
           folderappliers.
 
           Every object it writes names it in the annotation
@@ -132,10 +132,10 @@ spec:
                 description: |-
                   TakeOverFrom names other FolderAppliers whose objects this one may take,
                   each as "<namespace>/<name>". An apply fails before it changes an object
-                  that another FolderApplier applies, unless that one is named here. Use it
-                  for an object that comes from another branch or repository, or from a
-                  FolderApplier that was renamed, and remove the name once the objects
-                  have moved. Omitted, none.
+                  that another FolderApplier applies, unless that one is named here. To
+                  move an object, add it to this folder with its owner named here, then
+                  remove it from the other folder in a later commit, and then remove the
+                  name. Omitted, none.
                 items:
                   maxLength: 317
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
@@ -305,10 +305,6 @@ spec:
                     description: ID is the request's id, as GitOps Reverser sent it.
                     maxLength: 128
                     type: string
-                  mode:
-                    description: 'Mode is what the request asked: "apply" or "recover".'
-                    maxLength: 16
-                    type: string
                   ownedByAnother:
                     description: |-
                       OwnedByAnother lists the objects a run refused, since another
@@ -369,77 +365,6 @@ spec:
                 - id
                 - phase
                 type: object
-              plan:
-                description: |-
-                  Plan is what the operation planned for each object it writes, stored
-                  before the write.
-                items:
-                  description: |-
-                    FolderApplierPlanEntry is what the operation planned for one object,
-                    stored before the write it announces.
-                  properties:
-                    action:
-                      description: |-
-                        Action is what the apply does to it: "take" while it takes over the
-                        fields another manager holds, then "apply", "create", "prune" or "skip".
-                      maxLength: 16
-                      type: string
-                    expect:
-                      additionalProperties:
-                        type: string
-                      description: |-
-                        Expect maps each field the apply sets to the value it leaves there, a
-                        long value or a Secret's as a keyed hash. Empty when the apply sent no
-                        dry run first.
-                      type: object
-                    object:
-                      description: Object is the object planned.
-                      properties:
-                        apiVersion:
-                          description: APIVersion is the object's apiVersion.
-                          maxLength: 317
-                          type: string
-                        kind:
-                          description: Kind is the object's kind.
-                          maxLength: 63
-                          type: string
-                        name:
-                          description: Name is the object's name.
-                          maxLength: 253
-                          type: string
-                        namespace:
-                          description: Namespace is the object's namespace; empty
-                            for a cluster-scoped object.
-                          maxLength: 63
-                          type: string
-                      required:
-                      - apiVersion
-                      - kind
-                      - name
-                      type: object
-                    readVersion:
-                      description: |-
-                        ReadVersion is the resourceVersion the write is sent at; empty for a
-                        create.
-                      maxLength: 64
-                      type: string
-                    reason:
-                      description: Reason says why an object is skipped.
-                      maxLength: 1024
-                      type: string
-                    takenUID:
-                      description: |-
-                        TakenUID is the object's uid when the applier made readVersion itself,
-                        by taking over the fields another manager held, before the write.
-                      maxLength: 36
-                      type: string
-                  required:
-                  - action
-                  - object
-                  type: object
-                maxItems: 10000
-                type: array
-                x-kubernetes-list-type: atomic
             type: object
         required:
         - spec

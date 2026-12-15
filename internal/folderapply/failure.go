@@ -32,26 +32,25 @@ func failed(cause protocol.Cause, err error) error {
 	return &failure{cause: cause, err: err}
 }
 
-// endOfRun is the end event of a run err ended: a success when it is nil. ctx is the run's: once
-// spec.timeout ran out, that is why it ended, whatever it was cut off in.
-func endOfRun(ctx context.Context, err error) protocol.Event {
-	end := protocol.Event{Event: protocol.EventEnd, Phase: protocol.PhaseSucceeded}
+// end ends op: a success when err is nil. ctx is the run's: once spec.timeout ran out, that is why it ended,
+// whatever it was cut off in.
+func end(ctx context.Context, op *protocol.Operation, err error) {
 	if err == nil {
-		return end
+		op.Phase = protocol.PhaseSucceeded
+		return
 	}
-	end.Phase, end.Reason = protocol.PhaseFailed, shorten(err.Error())
+	op.Phase, op.Reason = protocol.PhaseFailed, shorten(err.Error())
 	var known *failure
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		end.Cause = protocol.CauseTimedOut
+		op.Cause = protocol.CauseTimedOut
 	case errors.As(err, &known):
-		end.Cause, end.OwnedByAnother = known.cause, known.owned
+		op.Cause, op.OwnedByAnother = known.cause, known.owned
 	case isAmbiguous(err):
-		end.Cause = protocol.CauseNoAnswer
+		op.Cause = protocol.CauseNoAnswer
 	default:
-		end.Cause = protocol.CauseWriteRefused
+		op.Cause = protocol.CauseWriteRefused
 	}
-	return end
 }
 
 // maxReasonBytes bounds a run's reason, which can name every object of a folder: it is stored in the

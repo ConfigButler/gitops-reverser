@@ -141,9 +141,6 @@ type ApplyRequest struct {
 	// applier any more, or the worker stopped. The requester stops following the operation then,
 	// and reports nothing more. Nil is never closed.
 	Abandoned <-chan struct{}
-	// Reports, for an applier that reports its writes, is where the requester sends the report of the
-	// apply it asks for (applier_reports.go). Nil for any other applier.
-	Reports *ApplyReports
 	// Files, for an applier that builds from the request, are the files of Commit its build reads
 	// (applier_files.go). Nil for any other applier.
 	Files *RequestFiles
@@ -226,6 +223,10 @@ type ApplyResult struct {
 	SourceRevision string
 	// Err is the cause of a RequestFailed, Rejected or Failed attempt.
 	Err error
+	// Cause is the code of a Failed apply, and Wrote what an apply that ended wrote (applier_reports.go).
+	// Only a FolderApplier says either.
+	Cause string
+	Wrote AppliedWrites
 }
 
 // ApplierClaimStatus is what a branch worker publishes on an applier claim: the operation it last

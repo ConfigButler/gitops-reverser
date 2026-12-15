@@ -5,7 +5,6 @@ package applier
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,15 +42,16 @@ type stubApplier struct {
 	describe protocol.Describe
 	// describeStatus, when set, answers describe with that status instead.
 	describeStatus int
-	// applyStatus answers an apply; 0 is 202.
+	// applyStatus, when set, refuses an apply with that status.
 	applyStatus int
 	// dropApply loses the apply's answer: the connection closes with nothing said.
 	dropApply bool
 	applied   []protocol.Request
 	// onApply runs before an apply is answered.
 	onApply func()
-	// report, when set, answers an apply with 200 and these report lines.
-	report []protocol.Event
+	// answer, when set, is the answer to an apply; cut breaks the connection off before it.
+	answer *protocol.Run
+	cut    bool
 	// run, when set, answers GET runs/{its id}.
 	run *protocol.Run
 }
@@ -101,21 +102,16 @@ func (s *stubApplier) serveRun(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s.run)
 }
 
-// answerApply answers an apply: with its report when one is set, otherwise with applyStatus alone.
+// answerApply answers an apply: the status, and then the answer when one is set.
 func (s *stubApplier) answerApply(w http.ResponseWriter) {
-	if s.report != nil && s.applyStatus == 0 {
-		w.Header().Set("Content-Type", protocol.ContentType)
-		ew := protocol.NewEventWriter(w)
-		for _, ev := range s.report {
-			_ = ew.Write(ev)
-		}
+	if s.applyStatus != 0 {
+		w.WriteHeader(s.applyStatus)
 		return
 	}
-	status := s.applyStatus
-	if status == 0 {
-		status = http.StatusAccepted
+	w.WriteHeader(http.StatusOK)
+	if s.answer != nil && !s.cut {
+		_ = json.NewEncoder(w).Encode(s.answer)
 	}
-	w.WriteHeader(status)
 }
 
 func (s *stubApplier) set(change func(s *stubApplier)) {
@@ -156,7 +152,7 @@ func mountToken(t *testing.T, token string) string {
 func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applierBranch} }
 
 // The describe answer is what the claim publishes: the binding, the folder, and a Kustomization the
-// dependency graph can draw for the folder. It names nobody the applier writes as: its report tells
+// dependency graph can draw for the folder. It names nobody the applier writes as: its answers tell
 // its writes from edits.
 func TestFolderApply_ValidatePublishesWhatTheApplierAnswersItApplies(t *testing.T) {
 	w, _ := newApplierFixture(t)
@@ -226,8 +222,6 @@ func TestFolderApply_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 	assert.Equal(t, "tok-1", req.ID)
 	assert.Equal(t, "c0ffee1", req.Commit)
 	assert.Equal(t, string(v1alpha3.ApplyReasonForeignCommit), req.Reason)
-	assert.Equal(t, protocol.ModeApply, req.Mode)
-	assert.Len(t, req.ExpectKey, protocol.KeyBytes)
 }
 
 func TestFolderApply_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.T) {
@@ -280,48 +274,111 @@ func TestFolderApply_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *test
 	}
 }
 
-// Progress follows the operation the applier names in its describe answer, until the request's has ended.
-func TestFolderApply_ProgressFollowsTheOperationTheApplierNames(t *testing.T) {
-	asked := Started{Outcome: OutcomeAsked, Token: "tok-1", Commit: "c1"}
-	unconfirmed := asked
-	unconfirmed.Unconfirmed = errors.New("connection reset")
-	recovered := asked
-	recovered.Recovered = true
-	for _, tc := range []struct {
-		name    string
-		op      *protocol.Operation
-		started Started
-		want    git.ApplyOutcome
-	}{
-		{name: "no operation yet: not started", started: asked, want: git.ApplyRequested},
-		{name: "no operation, asked with no answer: never reached the applier", started: unconfirmed,
-			want: git.ApplyFailed},
-		{name: "no operation, recovered after a restart: never reached the applier", started: recovered,
-			want: git.ApplyFailed},
-		{name: "running", started: asked, want: git.ApplyRunning,
-			op: &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseRunning}},
-		{name: "succeeded", started: asked, want: git.ApplySucceeded,
-			op: &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseSucceeded}},
-		{name: "failed", started: asked, want: git.ApplyFailed,
-			op: &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseFailed, Reason: "refused"}},
-		{name: "interrupted", started: asked, want: git.ApplyFailed,
-			op: &protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseInterrupted}},
-		{name: "an earlier operation: not started yet", started: asked, want: git.ApplyRequested,
-			op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseSucceeded}},
-		{name: "an earlier operation, asked with no answer: never reached the applier", started: unconfirmed,
-			want: git.ApplyFailed, op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseSucceeded}},
-		{name: "another operation running, asked with no answer: wait", started: unconfirmed,
-			want: git.ApplyRequested, op: &protocol.Operation{ID: "tok-0", Commit: "c0", Phase: protocol.PhaseRunning}},
+// progressOf reads the progress of a request until it has ended.
+func progressOf(t *testing.T, w *FolderApply, started *Started) Progress {
+	t.Helper()
+	var progress Progress
+	require.Eventually(t, func() bool {
+		var err error
+		progress, err = w.Progress(context.Background(), applierRef, started)
+		require.NoError(t, err)
+		return progress.Outcome.Ends()
+	}, 5*time.Second, 5*time.Millisecond)
+	return progress
+}
+
+// The answer says how the apply went, and what it wrote. One that breaks off, or never comes, is read from the run's
+// record, which is the same.
+func TestFolderApply_TheAnswerIsTheProgressAndSoIsTheRunsRecord(t *testing.T) {
+	ended := func(phase protocol.Phase) *protocol.Run {
+		return &protocol.Run{Operation: protocol.Operation{ID: "tok-1", Commit: "c1", Phase: phase},
+			Written: []protocol.Write{{UID: "u1", Version: "11"}}, Deleted: []string{"u2"}}
+	}
+	failed := ended(protocol.PhaseFailed)
+	failed.Cause, failed.Reason = protocol.CauseWriteRefused, "refused by the API server"
+	wrote := git.AppliedWrites{Written: []protocol.Write{{UID: "u1", Version: "11"}}, Deleted: []string{"u2"}}
+	for name, stub := range map[string]func(s *stubApplier, run *protocol.Run){
+		"the answer":                        func(s *stubApplier, run *protocol.Run) { s.answer = run },
+		"the record, the answer broke off":  func(s *stubApplier, run *protocol.Run) { s.cut, s.run = true, run },
+		"the record, the request was lost":  func(s *stubApplier, run *protocol.Run) { s.dropApply, s.run = true, run },
+		"the record of a run that goes on ": func(s *stubApplier, run *protocol.Run) { s.cut, s.run = true, goesOn(s, run) },
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, stub := newApplierFixture(t)
-			stub.set(func(s *stubApplier) { s.describe.Operation = tc.op })
-			progress, err := w.Progress(context.Background(), applierRef, &tc.started)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, progress.Outcome, progress.Message)
-			if tc.want == git.ApplySucceeded && tc.op != nil {
-				assert.Equal(t, "c1", progress.AppliedRevision)
+		t.Run(name, func(t *testing.T) {
+			for _, tc := range []struct {
+				run  *protocol.Run
+				want Progress
+			}{
+				{run: ended(protocol.PhaseSucceeded),
+					want: Progress{Outcome: git.ApplySucceeded, AppliedRevision: "c1", Wrote: wrote}},
+				{run: failed, want: Progress{Outcome: git.ApplyFailed, Message: "refused by the API server",
+					Cause: "WriteRefused", Wrote: wrote}},
+				{run: ended(protocol.PhaseInterrupted), want: Progress{Outcome: git.ApplyFailed,
+					Message: "the FolderApplier reports the apply interrupted", Wrote: wrote}},
+			} {
+				w, applier := newApplierFixture(t)
+				applier.set(func(s *stubApplier) { stub(s, tc.run) })
+				started, err := w.Request(context.Background(), applierRef,
+					Ask{Want: want(), Commit: "c1", Token: "tok-1"})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, progressOf(t, w, &started))
 			}
 		})
+	}
+}
+
+// goesOn is run while it is running, which ends shortly after.
+func goesOn(s *stubApplier, run *protocol.Run) *protocol.Run {
+	running := &protocol.Run{
+		Operation: protocol.Operation{ID: run.ID, Commit: run.Commit, Phase: protocol.PhaseRunning},
+	}
+	time.AfterFunc(50*time.Millisecond, func() { s.set(func(s *stubApplier) { s.run = run }) })
+	return running
+}
+
+// An operation an earlier process asked for is read from its run's record. Without a record the request never reached
+// the applier, or the applier lost it: it is asked again.
+func TestFolderApply_ARequestOfAnEarlierProcessIsReadFromItsRecord(t *testing.T) {
+	recovered := &Started{Outcome: OutcomeAsked, Token: "tok-1", Commit: "c1", Recovered: true}
+	w, stub := newApplierFixture(t)
+	assert.Equal(t, git.ApplyFailed, progressOf(t, w, recovered).Outcome)
+	stub.set(func(s *stubApplier) {
+		s.run = &protocol.Run{Operation: protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseSucceeded}}
+	})
+	assert.Equal(t, git.ApplySucceeded, progressOf(t, w, recovered).Outcome)
+}
+
+// While the answer is not in, the apply runs; an attempt the worker abandons stops reading it.
+func TestFolderApply_AnAnswerNotInYetIsAnApplyThatRuns(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(protocol.Describe{
+				Protocol: protocol.Version, Repository: applierRepo, Branch: applierBranch,
+			})
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	w := NewFolderApply(FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, applierToken)})
+	abandoned := make(chan struct{})
+	started, err := w.Request(context.Background(), applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Abandoned: abandoned})
+	require.NoError(t, err)
+	progress, err := w.Progress(context.Background(), applierRef, &started)
+	require.NoError(t, err)
+	assert.Equal(t, git.ApplyRunning, progress.Outcome)
+	close(abandoned)
+	select {
+	case <-started.answered():
+	case <-time.After(5 * time.Second):
+		t.Fatal("an abandoned answer is still read")
 	}
 }

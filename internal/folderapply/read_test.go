@@ -97,10 +97,10 @@ func stageReadCosts(t *testing.T, stage []*unstructured.Unstructured) (*readCost
 	t.Helper()
 	ctx := context.Background()
 	c, built := countingClient(t)
-	rec := newRecorder(c, fieldManagerOf("test/web"), func(protocol.Event) {}, true, nil)
+	rec := newRecorder(c, fieldManagerOf("test/web"), func(protocol.Write) {})
 	require.NoError(t, rec.listFor(ctx, stage))
 	for _, obj := range stage {
-		require.NotEmpty(t, rec.state(keyOf(obj)).readVersion, "%s is read", refOf(obj))
+		require.NotEmpty(t, rec.state(keyOf(obj)).version, "%s is read", refOf(obj))
 	}
 
 	type scope struct {

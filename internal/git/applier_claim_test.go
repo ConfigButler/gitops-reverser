@@ -785,7 +785,7 @@ func TestServiceAppliers_AnApplierWhoseUserIsNotKnownIsNotAsked(t *testing.T) {
 	}
 }
 
-// TestServiceAppliers_AFolderApplyClaimIsAskedWithoutAudit: a FolderApplier reports its writes, so its
+// TestServiceAppliers_AFolderApplyClaimIsAskedWithoutAudit: a FolderApplier says what it wrote, so its
 // folder is applied back on a cluster whose KubeProvider sends no audit facts, with nobody named it
 // writes as, and before its claim read its applier: a start follows its recorded run at once.
 func TestServiceAppliers_AFolderApplyClaimIsAskedWithoutAudit(t *testing.T) {
@@ -805,5 +805,5 @@ func TestServiceAppliers_AFolderApplyClaimIsAskedWithoutAudit(t *testing.T) {
 
 	requests := requester.taken()
 	require.Len(t, requests, 1, "asked though no audit fact can arrive")
-	assert.NotNil(t, requests[0].Reports, "its report tells its writes from edits")
+	assert.True(t, loop.appliers[requests[0].Applier].reports.holding, "its answer tells its writes from edits")
 }

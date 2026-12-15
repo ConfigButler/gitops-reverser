@@ -112,7 +112,7 @@ metadata:
 rules:
   - apiGroups: [configbutler.ai]
     resources: [folderappliers]
-    verbs: [describe, apply, plan]
+    verbs: [describe, apply]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

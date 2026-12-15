@@ -21,7 +21,7 @@ import (
 // FolderApplier.
 const defaultFolderApplyCAFile = "/var/run/secrets/gitops-reverser/folder-apply-ca/ca.crt"
 
-// folderApplyCallTimeout bounds one call to a FolderApplier; a report stream is read without it.
+// folderApplyCallTimeout bounds one call to a FolderApplier; an apply is answered once it has ended, without it.
 const folderApplyCallTimeout = 30 * time.Second
 
 // folderApplyAccess is how this process reaches FolderAppliers: at endpoint, the one place the token in

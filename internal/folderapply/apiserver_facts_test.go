@@ -20,18 +20,10 @@ import (
 // one of them stops holding, the (uid, resourceVersion) set is no longer exact and the plan stops.
 
 // apply sends a server-side apply as the applier does, and returns the answer.
-func (s *apiServer) apply(
-	t *testing.T,
-	obj *unstructured.Unstructured,
-	dryRun bool,
-) (*unstructured.Unstructured, error) {
+func (s *apiServer) apply(t *testing.T, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
 	t.Helper()
-	opts := metav1.ApplyOptions{FieldManager: "applier", Force: true}
-	if dryRun {
-		opts.DryRun = []string{metav1.DryRunAll}
-	}
 	return s.dynamic.Resource(configMapsGVR).Namespace(obj.GetNamespace()).Apply(context.Background(),
-		obj.GetName(), obj, opts)
+		obj.GetName(), obj, metav1.ApplyOptions{FieldManager: "applier", Force: true})
 }
 
 func configMap(namespace, name string, data map[string]any) *unstructured.Unstructured {
@@ -50,7 +42,7 @@ func TestServerSideApply_ResourceVersionIsAPrecondition(t *testing.T) {
 	ctx := context.Background()
 	ns := env.namespace(t, "precondition")
 
-	_, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "1"}), false)
+	_, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "1"}))
 	require.NoError(t, err)
 	read := &corev1.ConfigMap{}
 	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "web"}, read))
@@ -62,36 +54,14 @@ func TestServerSideApply_ResourceVersionIsAPrecondition(t *testing.T) {
 
 	stale := configMap(ns, "web", map[string]any{"a": "2"})
 	stale.SetResourceVersion(read.ResourceVersion)
-	_, err = env.apply(t, stale, false)
+	_, err = env.apply(t, stale)
 	require.True(t, apierrors.IsConflict(err), "an apply at a stale version is a conflict, got %v", err)
 
 	current := configMap(ns, "web", map[string]any{"a": "2"})
 	current.SetResourceVersion(edited.ResourceVersion)
-	answer, err := env.apply(t, current, false)
+	answer, err := env.apply(t, current)
 	require.NoError(t, err)
 	require.NotEqual(t, edited.ResourceVersion, answer.GetResourceVersion(), "the answer carries the new version")
-}
-
-// A dry-run apply answers with the version it was computed against, and stores nothing: the
-// applier can take the version to precondition on from its dry run, with no extra read.
-func TestServerSideApply_DryRunAnswersTheVersionItRead(t *testing.T) {
-	env := startAPIServer(t)
-	ctx := context.Background()
-	ns := env.namespace(t, "dry-run")
-
-	_, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "1"}), false)
-	require.NoError(t, err)
-	live := &corev1.ConfigMap{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "web"}, live))
-
-	dry, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "2"}), true)
-	require.NoError(t, err)
-	require.Equal(t, live.ResourceVersion, dry.GetResourceVersion())
-
-	after := &corev1.ConfigMap{}
-	require.NoError(t, env.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "web"}, after))
-	require.Equal(t, live.ResourceVersion, after.ResourceVersion, "a dry run stores nothing")
-	require.Equal(t, "1", after.Data["a"])
 }
 
 // An apply that changes nothing makes no version: its answer carries the version it was sent at,
@@ -101,7 +71,7 @@ func TestServerSideApply_UnchangedApplyMakesNoVersion(t *testing.T) {
 	ctx := context.Background()
 	ns := env.namespace(t, "unchanged")
 
-	first, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "1"}), false)
+	first, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "1"}))
 	require.NoError(t, err)
 
 	w, err := env.dynamic.Resource(configMapsGVR).Namespace(ns).Watch(ctx, metav1.ListOptions{
@@ -112,12 +82,12 @@ func TestServerSideApply_UnchangedApplyMakesNoVersion(t *testing.T) {
 
 	again := configMap(ns, "web", map[string]any{"a": "1"})
 	again.SetResourceVersion(first.GetResourceVersion())
-	answer, err := env.apply(t, again, false)
+	answer, err := env.apply(t, again)
 	require.NoError(t, err)
 	require.Equal(t, first.GetResourceVersion(), answer.GetResourceVersion())
 
 	// A marker write after it: the first event the watch delivers must be the marker's.
-	_, err = env.apply(t, configMap(ns, "marker", map[string]any{"m": "1"}), false)
+	_, err = env.apply(t, configMap(ns, "marker", map[string]any{"m": "1"}))
 	require.NoError(t, err)
 	ev := <-w.ResultChan()
 	require.Equal(t, watch.Added, ev.Type)

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package folderapply is GitOps Reverser's own applier (docs/future/folder-apply-plan.md): it applies one
-// folder at one commit when asked, in the order and stages of fluxcd/pkg/ssa, and reports what it will do
-// and what each write made. It imports the render and the protocol, and nothing of the operator.
+// folder at one commit when asked, in the order and stages of fluxcd/pkg/ssa, and answers how that went and
+// what it wrote. It imports the render and the protocol, and nothing of the operator.
 package folderapply
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,7 +53,7 @@ var (
 	ErrRefused = errors.New("request refused")
 	// ErrBusy is a request while another run of the same FolderApplier is in progress.
 	ErrBusy = errors.New("another run is in progress")
-	// errKilled ends a run as if its process died: nothing more is stored, and no end is sent.
+	// errKilled ends a run as if its process died: nothing more is stored or answered.
 	errKilled = errors.New("killed")
 )
 
@@ -85,8 +86,7 @@ type Applier struct {
 	stateMu sync.Mutex
 	unsaved *State
 
-	// record is the last run that applied anything, as it was reported, for GET {url}/runs/{id}. A plan's
-	// is not kept: nobody asks for it, and it holds every value the folder sets.
+	// record is the last run, for GET {url}/runs/{id}.
 	recordMu sync.Mutex
 	record   *protocol.Run
 }
@@ -183,7 +183,7 @@ func (a *Applier) save(ctx context.Context, st State) error {
 }
 
 // saveEnd stores the state of a run that ended, whatever ended it, and keeps it when that fails: what
-// describe answers and what the report says are then the same end either way.
+// describe answers and what the run's answer says are then the same end either way.
 func (a *Applier) saveEnd(ctx context.Context, st State) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endSaveTimeout)
 	defer cancel()
@@ -207,7 +207,7 @@ func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
 	cfg, _, _ := a.settings()
 	return protocol.Describe{
 		Protocol: protocol.Version, Repository: cfg.Repository, Branch: cfg.Branch, Path: cfg.Path,
-		Prune: cfg.Prune, Reports: true, Operation: st.Operation,
+		Prune: cfg.Prune, Operation: st.Operation,
 	}, nil
 }
 
@@ -219,80 +219,61 @@ func (a *Applier) Reserve() (func(), error) {
 	return a.running.Unlock, nil
 }
 
-// Run serves one request, sending each event to emit as it happens, and returns the end event.
-// It returns an error before sending anything when it starts no run: ErrRefused, ErrBusy, or a stored
-// state it cannot read. A run killed by a fault returns errKilled with no end event sent.
-func (a *Applier) Run(ctx context.Context, req protocol.Request, emit func(protocol.Event)) (protocol.Event, error) {
+// Run serves one request, and answers once it ended. It errs when it starts no run: ErrRefused, ErrBusy, or a
+// stored state it cannot read. started, when set, is called once it does start. A run killed by a fault
+// returns errKilled.
+func (a *Applier) Run(ctx context.Context, req protocol.Request, started func()) (protocol.Run, error) {
 	release, err := a.Reserve()
 	if err != nil {
-		return protocol.Event{}, err
+		return protocol.Run{}, err
 	}
 	defer release()
-	return a.RunReserved(ctx, req, emit)
+	return a.RunReserved(ctx, req, started)
 }
 
 // RunReserved is Run for a caller that holds the FolderApplier's turn.
-func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, emit func(protocol.Event)) (protocol.Event,
-	error) {
+func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, started func()) (protocol.Run, error) {
 	cfg, c, poller := a.settings()
 	if err := check(cfg, req); err != nil {
-		return protocol.Event{}, err
+		return protocol.Run{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	st, err := a.load(ctx)
 	if err != nil {
-		return protocol.Event{}, fmt.Errorf("load state: %w", err)
+		return protocol.Run{}, fmt.Errorf("load state: %w", err)
 	}
-
-	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, mode: req.Mode, st: st}
-	if r.mode == "" {
-		r.mode = protocol.ModeApply
+	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, st: st}
+	r.out.Operation = protocol.Operation{ID: req.ID, Commit: req.Commit, Phase: protocol.PhaseRunning}
+	a.recordMu.Lock()
+	a.record = &r.out
+	a.recordMu.Unlock()
+	if started != nil {
+		started()
 	}
-	rec := &protocol.Run{Operation: protocol.Operation{
-		ID: req.ID, Commit: req.Commit, Mode: r.mode, Phase: protocol.PhaseRunning,
-	}}
-	if r.mode != protocol.ModePlan {
-		a.recordMu.Lock()
-		a.record = rec
-		a.recordMu.Unlock()
+	at := time.Now()
+	err = r.do(ctx)
+	if r.dead.Load() {
+		return protocol.Run{}, errKilled
 	}
-	r.send = func(ev protocol.Event) {
-		if r.dead.Load() {
-			return
-		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		a.recordMu.Lock()
-		rec.Events = append(rec.Events, ev)
-		if ev.Event == protocol.EventEnd {
-			rec.Operation = ended(rec.Operation, ev)
-		}
-		a.recordMu.Unlock()
-		r.plans.add(ev)
-		emit(ev)
-	}
-	started := time.Now()
-	end, err := r.do(ctx)
-	if err == nil {
-		a.metrics.ended(r.mode, end, time.Since(started))
-	}
-	return end, err
+	a.recordMu.Lock()
+	end(ctx, &r.out.Operation, err)
+	op := r.out.Operation
+	a.recordMu.Unlock()
+	r.st.Operation = &op
+	a.saveEnd(ctx, r.st)
+	a.metrics.ended(op, time.Since(at))
+	return r.out, nil
 }
 
-// ended is op with what its end event says.
-func ended(op protocol.Operation, end protocol.Event) protocol.Operation {
-	op.Phase, op.Reason, op.Cause, op.OwnedByAnother = end.Phase, end.Reason, end.Cause, end.OwnedByAnother
-	return op
-}
-
-// Record returns the run with this id as it was reported: the last one that applied anything. A run from
-// before a restart is the stored operation and the plan stored before its writes: what the operator
-// needs to decide writes whose answers it never got.
+// Record returns the run with this id, as far as it is, when it is the last one. A run from before a restart is
+// its stored operation alone: what it wrote was kept in memory.
 func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, error) {
 	a.recordMu.Lock()
-	if rec := a.record; rec != nil && rec.Operation.ID == id {
-		out := protocol.Run{Operation: rec.Operation, Events: append([]protocol.Event(nil), rec.Events...)}
+	if rec := a.record; rec != nil && rec.ID == id {
+		out := protocol.Run{
+			Operation: rec.Operation, Written: slices.Clone(rec.Written), Deleted: slices.Clone(rec.Deleted),
+		}
 		a.recordMu.Unlock()
 		return out, true, nil
 	}
@@ -304,7 +285,7 @@ func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, er
 	if st.Operation == nil || st.Operation.ID != id {
 		return protocol.Run{}, false, nil
 	}
-	return protocol.Run{Operation: *st.Operation, Events: st.Plan}, true, nil
+	return protocol.Run{Operation: *st.Operation}, true, nil
 }
 
 func check(cfg Config, req protocol.Request) error {
@@ -315,22 +296,8 @@ func check(cfg Config, req protocol.Request) error {
 		return fmt.Errorf("%w: this applier applies %s at %s", ErrRefused, cfg.Repository, cfg.Branch)
 	case req.ID == "" || req.Commit == "":
 		return fmt.Errorf("%w: a request needs an id and a commit", ErrRefused)
-	case len(req.ExpectKey) < protocol.KeyBytes:
-		return fmt.Errorf("%w: a request needs an expectKey of %d bytes", ErrRefused, protocol.KeyBytes)
 	}
-	switch req.PlanOf {
-	case "", protocol.ModeApply, protocol.ModeRecover:
-	case protocol.ModePlan:
-		return fmt.Errorf("%w: planOf %q", ErrRefused, req.PlanOf)
-	default:
-		return fmt.Errorf("%w: planOf %q", ErrRefused, req.PlanOf)
-	}
-	switch req.Mode {
-	case "", protocol.ModeApply, protocol.ModePlan, protocol.ModeRecover:
-		return nil
-	default:
-		return fmt.Errorf("%w: mode %q", ErrRefused, req.Mode)
-	}
+	return nil
 }
 
 // run is one request in progress.
@@ -343,44 +310,18 @@ type run struct {
 	client client.Client
 	poller *polling.StatusPoller
 
-	req  protocol.Request
-	mode protocol.Mode
-	send func(protocol.Event)
-	st   State
-	op   protocol.Operation
+	req protocol.Request
+	st  State
+	// out is the run's answer so far. recordMu guards it, since Record reads it.
+	out protocol.Run
 
 	dead atomic.Bool
-	mu   sync.Mutex
-	// plans is the plan to store; stored is how many of its changes the state holds. storeMu serializes
-	// storing it: writes sent again side by side each store it first.
-	plans   planLog
-	stored  int
-	storeMu sync.Mutex
 	// faultMu serializes calls to the fault hook.
 	faultMu sync.Mutex
 }
 
-// storePlan stores the plan events sent so far, if any are new. It runs before every write.
-func (r *run) storePlan(ctx context.Context) error {
-	r.storeMu.Lock()
-	defer r.storeMu.Unlock()
-	r.mu.Lock()
-	if r.plans.changes == r.stored {
-		r.mu.Unlock()
-		return nil
-	}
-	r.st.Plan = r.plans.events()
-	n := r.plans.changes
-	r.mu.Unlock()
-	if err := r.save(ctx); err != nil {
-		return failed(protocol.CauseStateNotStored, fmt.Errorf("store the plan before writing: %w", err))
-	}
-	r.stored = n
-	return r.stage("plan-stored")
-}
-
-// stage calls the fault hook. Once it kills the run, the run is dead: nothing more is stored,
-// written or sent, as after a real crash.
+// stage calls the fault hook. Once it kills the run, the run is dead: nothing more is stored
+// or written, as after a real crash.
 func (r *run) stage(name string) error {
 	if r.dead.Load() {
 		return errKilled
@@ -405,39 +346,28 @@ func (r *run) save(ctx context.Context) error {
 	return r.Applier.save(ctx, r.st)
 }
 
-func (r *run) do(ctx context.Context) (protocol.Event, error) {
-	r.op = protocol.Operation{ID: r.req.ID, Commit: r.req.Commit, Mode: r.mode, Phase: protocol.PhaseRunning}
-	if r.mode != protocol.ModePlan {
-		r.st.Operation = &r.op
-		r.st.Plan = nil
-		if err := r.save(ctx); err != nil {
-			return r.finish(ctx, failed(protocol.CauseStateNotStored, fmt.Errorf("record operation: %w", err)))
-		}
+func (r *run) do(ctx context.Context) error {
+	op := r.out.Operation
+	r.st.Operation = &op
+	if err := r.save(ctx); err != nil {
+		return failed(protocol.CauseStateNotStored, fmt.Errorf("record operation: %w", err))
 	}
-
 	objects, err := r.build()
 	if err != nil {
-		return r.finish(ctx, err)
+		return err
 	}
-	recovering := r.mode == protocol.ModeRecover ||
-		(r.mode == protocol.ModePlan && r.req.PlanOf == protocol.ModeRecover)
-	rec := newRecorder(r.client, fieldManagerOf(r.cfg.Owner), r.send, !recovering, r.req.ExpectKey)
-	rec.owner, rec.takeOverFrom, rec.handed = r.cfg.Owner, r.cfg.TakeOverFrom, handedOver(r.req.TakeOver)
-	rec.beforeWrite = func() error { return r.storePlan(ctx) }
-	rec.afterAnswer = func(what string, obj *unstructured.Unstructured) error {
-		if err := r.stage(what); err != nil {
-			return err
-		}
-		return r.stage(what + " " + obj.GetKind() + "/" + obj.GetName())
-	}
-	if r.mode == protocol.ModePlan {
-		return r.finish(ctx, r.plan(ctx, rec, objects))
-	}
-	return r.finish(ctx, r.apply(ctx, rec, objects))
+	rec := newRecorder(r.client, fieldManagerOf(r.cfg.Owner), func(w protocol.Write) {
+		r.recordMu.Lock()
+		defer r.recordMu.Unlock()
+		r.out.Written = append(r.out.Written, w)
+	})
+	rec.owner, rec.takeOverFrom = r.cfg.Owner, r.cfg.TakeOverFrom
+	rec.afterAnswer = func() error { return r.stage("answered") }
+	return r.apply(ctx, rec, objects)
 }
 
-// build makes the folder's objects, as this FolderApplier's, and refuses a folder whose inventory and plan
-// would not fit the status: nothing is written yet.
+// build makes the folder's objects, as this FolderApplier's, and refuses a folder whose inventory would
+// not fit the status: nothing is written yet.
 func (r *run) build() ([]*unstructured.Unstructured, error) {
 	objects, err := buildFolder(r.req.Files, r.cfg.Path)
 	r.req.Files = nil // a run holds its objects from here on, not their files too
@@ -456,32 +386,6 @@ func (r *run) build() ([]*unstructured.Unstructured, error) {
 		return nil, failed(protocol.CauseTooLarge, err)
 	}
 	return objects, nil
-}
-
-// handedOver is who each object a request hands over is taken from.
-func handedOver(handovers []protocol.Handover) map[objectKey]string {
-	out := make(map[objectKey]string, len(handovers))
-	for _, h := range handovers {
-		e := InventoryEntry{
-			APIVersion: h.Object.APIVersion, Kind: h.Object.Kind, Namespace: h.Object.Namespace, Name: h.Object.Name,
-		}
-		out[e.id()] = h.From
-	}
-	return out
-}
-
-// plan dry-runs every object and every prune, and writes nothing.
-func (r *run) plan(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
-	for _, obj := range objects {
-		if err := rec.plan(ctx, obj); err != nil {
-			return fmt.Errorf("%s: dry run: %w", refOf(obj), err)
-		}
-	}
-	if !r.cfg.Prune {
-		return nil
-	}
-	_, err := r.prune(ctx, r.st.Inventory, objects, true)
-	return failed(protocol.CausePruneFailed, err)
 }
 
 func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
@@ -509,7 +413,7 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 	if !r.cfg.Prune {
 		return r.saveInventory(ctx, inventory)
 	}
-	kept, pruneErr := r.prune(ctx, old, objects, false)
+	kept, pruneErr := r.prune(ctx, old, objects)
 	if errors.Is(pruneErr, errKilled) {
 		return pruneErr
 	}
@@ -524,21 +428,6 @@ func (r *run) saveInventory(ctx context.Context, inventory []InventoryEntry) err
 		return failed(protocol.CauseStateNotStored, fmt.Errorf("record inventory: %w", err))
 	}
 	return nil
-}
-
-// finish ends the run, a success when err is nil, and sends its end.
-func (r *run) finish(ctx context.Context, err error) (protocol.Event, error) {
-	if r.dead.Load() {
-		return protocol.Event{}, errKilled
-	}
-	end := endOfRun(ctx, err)
-	if r.mode != protocol.ModePlan {
-		r.op = ended(r.op, end)
-		r.st.Operation = &r.op
-		r.saveEnd(ctx, r.st)
-	}
-	r.send(end)
-	return end, nil
 }
 
 // superset is the old inventory and the build together. An object of the build keeps the uid the
@@ -563,7 +452,7 @@ func superset(old []InventoryEntry, objects []*unstructured.Unstructured) []Inve
 func withUIDs(entries []InventoryEntry, objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
 	uids := map[objectKey]string{}
 	for _, obj := range objects {
-		if uid := rec.appliedUID(obj); uid != "" {
+		if uid := rec.state(keyOf(obj)).appliedUID; uid != "" {
 			uids[keyOf(obj)] = uid
 		}
 	}
@@ -580,7 +469,7 @@ func withUIDs(entries []InventoryEntry, objects []*unstructured.Unstructured, re
 func built(objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
 	out := make([]InventoryEntry, 0, len(objects))
 	for _, obj := range objects {
-		out = append(out, entryOf(obj, rec.appliedUID(obj)))
+		out = append(out, entryOf(obj, rec.state(keyOf(obj)).appliedUID))
 	}
 	return out
 }

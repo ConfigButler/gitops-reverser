@@ -16,7 +16,7 @@ import (
 // the folder of a GitTarget that mirrors through a KubeProvider no audit fact reaches: its audit route is its default,
 // which the cluster's API server never posts under. The FolderApplyClaim presents GitOps Reverser's
 // ServiceAccount token, which the applier checks with a TokenReview and a SubjectAccessReview. The
-// applier reports every write it makes, and that report, not audit, tells its writes from edits:
+// applier lists every write an apply made, and that list, not audit, tells its writes from edits:
 //
 //   - a commit pushed to Git is applied, and the object the applier creates is not taken for an
 //     object created through the API (which would ask for one more apply, to adopt it);
@@ -289,7 +289,7 @@ metadata:
 rules:
   - apiGroups: [configbutler.ai]
     resources: [folderappliers]
-    verbs: [describe, apply, plan]
+    verbs: [describe, apply]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

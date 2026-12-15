@@ -21,7 +21,6 @@ import (
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	"go.uber.org/zap/zapcore"
-	"k8s.io/client-go/discovery"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	corev1 "k8s.io/api/core/v1"
@@ -200,10 +199,6 @@ func main() {
 	applyAccess, err := folderApplyAccess(cfg.folderApplyURL, cfg.folderApplyTokenFile, cfg.folderApplyCAFile)
 	fatalIfErr(err, "unable to set up how FolderAppliers are reached")
 	applyDispatcher.FolderApplyAccess = applyAccess
-	applyDispatcher.ApplierDiscovery = func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error) {
-		disco, _, err := watchMgr.SourceDiscovery(ctx, clusterID)
-		return disco, err
-	}
 	fatalIfErr(mgr.Add(applyDispatcher), "unable to add apply request dispatcher to manager")
 	workerManager.SetApplyRequester(applyDispatcher)
 	claimStatusWriter := applier.NewStatusWriter(mgr.GetAPIReader(), mgr.GetClient(),

@@ -209,7 +209,7 @@
         "resources": { "type": "object" },
         "allowOperator": {
           "type": "boolean",
-          "description": "Grant GitOps Reverser's ServiceAccount the verbs describe, apply and plan on every FolderApplier."
+          "description": "Grant GitOps Reverser's ServiceAccount the verbs describe and apply on every FolderApplier."
         },
         "clusterRole": {
           "type": "object",

@@ -17,10 +17,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/discovery"
-	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -132,10 +129,6 @@ type Dispatcher struct {
 	// APIReader reads a FluxClaim uncached just before its Kustomization is resumed, so a suspend
 	// its reconciler is making is seen (Ask.InControl). NewDispatcher sets it to the reader it was given.
 	APIReader client.Reader
-	// ApplierDiscovery resolves the discovery client of an applier's cluster: a FolderApplier's
-	// report can name an object of a kind no event showed the resource of. Nil leaves such an object
-	// held until an event names it.
-	ApplierDiscovery func(ctx context.Context, clusterID string) (discovery.DiscoveryInterface, error)
 	// FolderApplyAccess is how a FolderApplier is reached: where folder-apply is served, the client that
 	// trusts its certificate, and the token presented to it.
 	FolderApplyAccess FolderApplyAccess
@@ -262,15 +255,6 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 	for {
 		applier, err := d.clientOf(ctx, req.Applier)
 		if err == nil {
-			if folderApply, ok := applier.(*FolderApply); ok && req.Reports != nil {
-				// The worker resumed its judge's attempt for the run: its report side is followed
-				// from the FolderApplier's record.
-				d.readsApplied(ctx, folderApply, req.Applier.Cluster)
-				folderApply.Resume(applierName(req.Applier), Ask{
-					Commit: req.Recovered.Commit, Reason: req.Recovered.Reason, Token: req.Recovered.Token,
-					Reports: req.Reports, Follow: ctx, Abandoned: req.Abandoned, Files: req.Files,
-				})
-			}
 			op := &operation{applier: applier, ref: applierName(req.Applier), started: recoveredStarted(req), log: log}
 			if res, followed := d.follow(ctx, req, op); followed {
 				req.Report(res)
@@ -279,23 +263,9 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 		}
 		log.V(1).Info("cannot reach the applier's cluster to follow a recorded operation", "error", err.Error())
 		interval = min(unresolvedBackoff*interval, max(d.UnresolvedPollMax, d.PollInterval))
-		if !wait(ctx, req.Abandoned, interval) {
+		if !wait(ctx, req.Abandoned, nil, interval) {
 			return
 		}
-	}
-}
-
-// readsApplied gives a FolderApplier's client what reads the cluster it applies to, for the objects
-// its report leaves undecided: without it they stay held.
-func (d *Dispatcher) readsApplied(ctx context.Context, folderApply *FolderApply, cluster string) {
-	if c, err := d.applierClients(ctx, cluster); err == nil {
-		folderApply.Cluster = c
-	}
-	if d.ApplierDiscovery == nil {
-		return
-	}
-	if disco, err := d.ApplierDiscovery(ctx, cluster); err == nil {
-		folderApply.Mapper = restmapper.NewDeferredDiscoveryRESTMapper(memory.NewMemCacheClient(disco))
 	}
 }
 
@@ -380,7 +350,7 @@ type operation struct {
 // attempt carries out one request and returns its report, with the operation it started when it
 // asked the applier for an apply (the report is then ApplyRequested), or nil when it asked nothing.
 func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.ApplyResult, *operation) {
-	// A report is read for as long as the run lasts, past this attempt's timeout.
+	// A FolderApplier's answer is read for as long as the run lasts, past this attempt's timeout.
 	follow := ctx
 	timeout := d.AttemptTimeout
 	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
@@ -409,13 +379,10 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		err = fmt.Errorf("the applier's cluster %q: %w", req.Applier.Cluster, err)
 		return d.failure(ctx, req, eligible, report(git.ApplyRequestFailed, err), log), nil
 	}
-	if folderApply, ok := applier.(*FolderApply); ok && req.Reports != nil {
-		d.readsApplied(ctx, folderApply, req.Applier.Cluster)
-	}
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,
 		InControl: func(ctx context.Context) error { return d.claimInControl(ctx, req.Applier.ApplierClaim) },
-		Reports:   req.Reports, Follow: follow, Abandoned: req.Abandoned, Files: req.Files,
+		Follow:    follow, Abandoned: req.Abandoned, Files: req.Files,
 	})
 	switch {
 	case errors.Is(err, errStale):
@@ -497,6 +464,7 @@ func (d *Dispatcher) follow(ctx context.Context, req git.ApplyRequest, op *opera
 	started := d.Now()
 	phase, suspendToken := git.ApplyRequested, ""
 	interval := d.PollInterval
+	answered := op.started.answered()
 	for {
 		progress, err := d.progress(ctx, req, op)
 		switch {
@@ -522,10 +490,21 @@ func (d *Dispatcher) follow(ctx context.Context, req git.ApplyRequest, op *opera
 		if phase == git.ApplyUnresolved {
 			interval = min(unresolvedBackoff*interval, max(d.UnresolvedPollMax, d.PollInterval))
 		}
-		if !wait(ctx, req.Abandoned, interval) {
+		if !wait(ctx, req.Abandoned, answered, interval) {
 			d.letGo(ctx, req, op)
 			return git.ApplyResult{}, false
 		}
+		answered = unlessClosed(answered) // its answer is looked at next, and what follows is polled for
+	}
+}
+
+// unlessClosed is c, or nil, which never is ready, once c is closed.
+func unlessClosed(c <-chan struct{}) <-chan struct{} {
+	select {
+	case <-c:
+		return nil
+	default:
+		return c
 	}
 }
 
@@ -561,7 +540,7 @@ func (d *Dispatcher) suspendAbandoned(ctx context.Context, req git.ApplyRequest,
 				"outcome", progress.Outcome)
 			return
 		}
-		if !wait(ctx, nil, d.PollInterval) {
+		if !wait(ctx, nil, nil, d.PollInterval) {
 			op.log.Info("the worker abandoned the operation, and its Kustomization was not seen suspended again "+
 				"in time; the applier claim's reconciler suspends it", "suspendToken", op.started.SuspendToken)
 			return
@@ -685,8 +664,8 @@ func (d *Dispatcher) claimReleased(ctx context.Context, ref git.ApplierClaimRef)
 // unresolvedBackoff is the factor an Unresolved operation's poll interval grows by on each read.
 const unresolvedBackoff = 2
 
-// wait waits for interval, and reports false when ctx ends or abandoned is closed first.
-func wait(ctx context.Context, abandoned <-chan struct{}, interval time.Duration) bool {
+// wait waits for interval, or until early is closed, and reports false when ctx ends or abandoned is closed first.
+func wait(ctx context.Context, abandoned, early <-chan struct{}, interval time.Duration) bool {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	select {
@@ -694,6 +673,8 @@ func wait(ctx context.Context, abandoned <-chan struct{}, interval time.Duration
 		return false
 	case <-abandoned:
 		return false
+	case <-early:
+		return true
 	case <-timer.C:
 		return true
 	}
@@ -706,7 +687,7 @@ func (d *Dispatcher) completed(
 ) git.ApplyResult {
 	result := git.ApplyResult{
 		ID: req.ID, Outcome: progress.Outcome, SuspendToken: progress.SuspendToken,
-		AppliedRevision: progress.AppliedRevision,
+		AppliedRevision: progress.AppliedRevision, Cause: progress.Cause, Wrote: progress.Wrote,
 	}
 	if progress.Outcome != git.ApplyFailed {
 		if progress.Message != "" {

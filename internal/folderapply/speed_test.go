@@ -200,30 +200,23 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int) []time.Durat
 			// Idle, as between two real applies: a client's burst refills at its rate.
 			time.Sleep(speedIdle)
 		}
-		key, err := protocol.NewKey()
-		require.NoError(t, err)
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: value, Repository: testRepo, Branch: testBranch, Commit: value,
-			ExpectKey: key, Files: map[string][]byte{},
+			Files: map[string][]byte{},
 		}
 		for p, content := range speedFiles(t, ns, value) {
 			req.Files[p] = []byte(content)
 		}
-		writes := 0
 		before := requests.Load()
 		server := s.configMapRequests(t)
 		start := time.Now()
-		end, err := a.Run(context.Background(), req, func(ev protocol.Event) {
-			if ev.Event == protocol.EventWrite {
-				writes++
-			}
-		})
+		run, err := a.Run(context.Background(), req, nil)
 		require.NoError(t, err)
-		require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+		require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 		answered := time.Since(start)
 		values.await(t, value, 75)
 		took := time.Since(start)
-		require.Equal(t, 75, writes)
+		require.Len(t, run.Written, 75)
 		t.Logf("folder-apply round %d: answered %s, seen %s, %d requests (%s)", round,
 			answered.Round(time.Millisecond), took.Round(time.Millisecond), requests.Load()-before,
 			delta(server, s.configMapRequests(t)))

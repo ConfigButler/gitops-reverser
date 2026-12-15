@@ -98,7 +98,7 @@ func (l *branchWorkerEventLoop) writersOf(event Event) []*applierState {
 	var writers []*applierState
 	for _, ref := range l.sortedAppliers() {
 		state := l.appliers[ref]
-		// An applier that reports its writes is not told by audit (applier_reports.go).
+		// An applier that says what it wrote is not told by audit (applier_reports.go).
 		if state.reports == nil && state.appliesIn(event.SourceCluster) && state.writers.Wrote(author) {
 			writers = append(writers, state)
 		}

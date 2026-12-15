@@ -30,22 +30,19 @@ func sizedFolder(ns string, n, valueBytes int) map[string]string {
 	}
 }
 
-// The applier's stored state, which a FolderApplier's status will hold within the API server's limit
-// on one object (about 1.5 MB): the inventory, and the plan stored before the writes.
+// The applier's stored state, which a FolderApplier's status holds within the API server's limit on one object
+// (about 1.5 MB).
 func TestStoredState_SizeGrowsWithTheFolder(t *testing.T) {
 	for _, tc := range []struct {
 		objects, valueBytes int
 	}{{75, 16}, {500, 16}, {75, 4096}} {
 		fx := newFixture(t, fmt.Sprintf("s-size-%d-%d", tc.objects, tc.valueBytes), true)
-		events := fx.run(protocol.ModeApply, sizedFolder(fx.ns, tc.objects, tc.valueBytes))
-		require.Equal(t, protocol.PhaseSucceeded, endOf(t, events).Phase)
+		run := fx.run(sizedFolder(fx.ns, tc.objects, tc.valueBytes))
+		require.Equal(t, protocol.PhaseSucceeded, run.Phase)
 		st, err := fx.store.Load(context.Background())
 		require.NoError(t, err)
 		inventory, err := json.Marshal(st.Inventory)
 		require.NoError(t, err)
-		plan, err := json.Marshal(st.Plan)
-		require.NoError(t, err)
-		t.Logf("%d ConfigMaps of %d bytes: inventory %d bytes, stored plan %d bytes",
-			tc.objects, tc.valueBytes, len(inventory), len(plan))
+		t.Logf("%d ConfigMaps of %d bytes: inventory %d bytes", tc.objects, tc.valueBytes, len(inventory))
 	}
 }

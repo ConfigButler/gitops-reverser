@@ -7,22 +7,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/watch"
 
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/judge"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
@@ -47,11 +43,11 @@ func (f *faults) add(resource, name string, act func(rt http.RoundTripper, req *
 	f.rules = append(f.rules, &faultRule{method: http.MethodPatch, resource: resource, name: name, act: act})
 }
 
-// addDelete breaks the next DELETE of the named object of a resource.
-func (f *faults) addDelete(resource, name string, act func(http.RoundTripper, *http.Request) (*http.Response, error)) {
+// addDelete breaks the next DELETE of the named ConfigMap.
+func (f *faults) addDelete(name string, act func(http.RoundTripper, *http.Request) (*http.Response, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.rules = append(f.rules, &faultRule{method: http.MethodDelete, resource: resource, name: name, act: act})
+	f.rules = append(f.rules, &faultRule{method: http.MethodDelete, resource: "configmaps", name: name, act: act})
 }
 
 func (f *faults) wrap(rt http.RoundTripper) http.RoundTripper {
@@ -96,9 +92,12 @@ func landsWithoutAnswer(then func()) func(http.RoundTripper, *http.Request) (*ht
 	}
 }
 
-// passes forwards the request as it is.
-func passes(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
-	return rt.RoundTrip(req)
+// meanwhile runs something after the applier read the object and before its write reaches the API server.
+func meanwhile(do func()) func(http.RoundTripper, *http.Request) (*http.Response, error) {
+	return func(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
+		do()
+		return rt.RoundTrip(req)
+	}
 }
 
 // neverLeaves fails the write before it reaches the API server.
@@ -133,40 +132,43 @@ func (fx *fixture) withFaults(f *faults) {
 	fx.restart(true)
 }
 
-// operatorSide is the operator's half: the judge, fed by a watch of the fixture's namespace, and a
-// dispatcher that asks the applier over HTTP.
+// verdict is who wrote a version: the applier when an answer lists it, and somebody else otherwise.
+type verdict string
+
+const (
+	applier verdict = "applier"
+	edit    verdict = "edit"
+)
+
+// operatorSide is the operator's half: it asks for applies over HTTP, and compares what a watch of the fixture's
+// namespace delivers with the answers.
 type operatorSide struct {
-	t          *testing.T
-	judge      *judge.Judge
-	dispatcher *judge.Dispatcher
-	server     *Server
-	http       *httptest.Server
+	t      *testing.T
+	server *Server
+	url    string
+	client *http.Client
+	// broke says the last answer broke off.
+	broke bool
 
-	mu       sync.Mutex
-	verdicts []judge.Verdict
-	// late, while true, holds back every watch event until deliverLate: the watch lags the report.
-	late    bool
-	backlog []watch.Event
+	mu sync.Mutex
+	// seen are the versions the watch delivered, in order.
+	seen []seenVersion
+	// written and deleted are what the answers listed.
+	written map[protocol.Write]bool
+	deleted map[string]bool
 }
 
-var watchedResources = []schema.GroupVersionResource{
-	configMapsGVR, deploymentsGVR, {Version: "v1", Resource: "secrets"},
-}
+type seenVersion struct{ name, uid, version string }
+
+var watchedResources = []schema.GroupVersionResource{configMapsGVR, deploymentsGVR}
 
 func newOperatorSide(t *testing.T, fx *fixture) *operatorSide {
 	t.Helper()
-	o := &operatorSide{t: t, server: NewServer(fx.applier)}
-	o.judge = judge.New(func(v judge.Verdict) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		o.verdicts = append(o.verdicts, v)
-	})
-	o.http = httptest.NewServer(o.server)
-	t.Cleanup(o.http.Close)
-	o.dispatcher = &judge.Dispatcher{
-		URL: o.http.URL, Judge: o.judge, Live: judge.ReaderLive(fx.env.client),
-		RecoverWithin: 20 * time.Second, Poll: 50 * time.Millisecond,
-	}
+	o := &operatorSide{t: t, server: NewServer(fx.applier), client: http.DefaultClient,
+		written: map[protocol.Write]bool{}, deleted: map[string]bool{}}
+	srv := httptest.NewServer(o.server)
+	t.Cleanup(srv.Close)
+	o.url = srv.URL
 	ctx := context.Background()
 	for _, gvr := range watchedResources {
 		list, err := fx.env.dynamic.Resource(gvr).Namespace(fx.ns).List(ctx, metav1.ListOptions{})
@@ -178,136 +180,85 @@ func newOperatorSide(t *testing.T, fx *fixture) *operatorSide {
 		t.Cleanup(w.Stop)
 		go func() {
 			for ev := range w.ResultChan() {
-				o.observe(ev)
+				if u, ok := ev.Object.(*unstructured.Unstructured); ok {
+					o.mu.Lock()
+					o.seen = append(o.seen, seenVersion{u.GetName(), string(u.GetUID()), u.GetResourceVersion()})
+					o.mu.Unlock()
+				}
 			}
 		}()
 	}
 	return o
 }
 
-func (o *operatorSide) observe(ev watch.Event) {
-	u, ok := ev.Object.(*unstructured.Unstructured)
-	if !ok {
-		return
+// apply asks for one apply of files, as the operator does: it takes the answer, or the run's record once the
+// connection broke off.
+func (o *operatorSide) apply(fx *fixture, files map[string]string) protocol.Run {
+	o.t.Helper()
+	req := fx.request(files)
+	body, err := json.Marshal(req)
+	require.NoError(o.t, err)
+	resp, err := o.client.Post(o.url+"/apply", "application/json", bytes.NewReader(body))
+	require.NoError(o.t, err)
+	defer func() { _ = resp.Body.Close() }()
+	require.Equal(o.t, http.StatusOK, resp.StatusCode)
+	var run protocol.Run
+	if o.broke = json.NewDecoder(resp.Body).Decode(&run) != nil; o.broke {
+		require.Eventually(o.t, func() bool {
+			answer, err := http.Get(o.url + "/runs/" + req.ID)
+			if err != nil {
+				return false
+			}
+			defer func() { _ = answer.Body.Close() }()
+			run = protocol.Run{}
+			return answer.StatusCode == http.StatusOK && json.NewDecoder(answer.Body).Decode(&run) == nil &&
+				run.Phase != protocol.PhaseRunning
+		}, testWait, testPoll)
 	}
-	o.mu.Lock()
-	if o.late {
-		o.backlog = append(o.backlog, ev)
-		o.mu.Unlock()
-		return
-	}
-	o.mu.Unlock()
-	o.judge.Observe(ev.Type, asMirrored(u))
-}
-
-// asMirrored is the object as the operator hands it to its judge: without what it keeps out of Git, and with
-// what names the version.
-func asMirrored(u *unstructured.Unstructured) *unstructured.Unstructured {
-	out := u.DeepCopy()
-	out.SetManagedFields(nil)
-	out.SetOwnerReferences(nil)
-	annotations := out.GetAnnotations()
-	delete(annotations, protocol.OwnerAnnotation)
-	delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
-	out.SetAnnotations(annotations)
-	for _, path := range [][]string{{"status"}, {"metadata", "generation"}, {"metadata", "creationTimestamp"}} {
-		unstructured.RemoveNestedField(out.Object, path...)
-	}
-	return out
-}
-
-func (o *operatorSide) holdWatch() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.late = true
-}
-
-func (o *operatorSide) deliverLate() {
-	o.mu.Lock()
-	backlog := o.backlog
-	o.backlog, o.late = nil, false
-	o.mu.Unlock()
-	for _, ev := range backlog {
-		o.judge.Observe(ev.Type, asMirrored(ev.Object.(*unstructured.Unstructured)))
+	for _, w := range run.Written {
+		o.written[w] = true
 	}
-}
-
-// apply asks for one attempt at files, as the dispatcher does, with the objects the build holds.
-func (o *operatorSide) apply(fx *fixture, files map[string]string) judge.Outcome {
-	o.t.Helper()
-	return o.applyMode(fx, protocol.ModeApply, files)
-}
-
-// applyMode asks for one attempt at files in mode.
-func (o *operatorSide) applyMode(fx *fixture, mode protocol.Mode, files map[string]string) judge.Outcome {
-	o.t.Helper()
-	req := fx.request(mode, files)
-	objects, err := buildFolder(req.Files, fx.applier.cfg.Path)
-	require.NoError(o.t, err)
-	refs := make([]protocol.ObjectRef, 0, len(objects))
-	for _, obj := range objects {
-		refs = append(refs, *refOf(obj))
+	for _, uid := range run.Deleted {
+		o.deleted[uid] = true
 	}
-	out, err := o.dispatcher.Apply(context.Background(), req, refs)
-	require.NoError(o.t, err)
-	return out
+	return run
 }
 
-// verdict waits for the verdict on one version of an object, and returns it.
-func (o *operatorSide) verdict(name, version string) judge.Verdict {
+func (o *operatorSide) judged(v seenVersion) verdict {
+	if o.written[protocol.Write{UID: v.uid, Version: v.version}] || o.deleted[v.uid] {
+		return applier
+	}
+	return edit
+}
+
+// verdict waits for the watch to deliver one version of an object, and tells who wrote it.
+func (o *operatorSide) verdict(name, version string) verdict {
 	o.t.Helper()
-	var found judge.Verdict
+	var found verdict
 	require.Eventually(o.t, func() bool {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		for _, v := range o.verdicts {
-			if v.Object.Name == name && v.Version == version {
-				found = v
-				return true
+		for _, v := range o.seen {
+			if v.name == name && v.version == version {
+				found = o.judged(v)
 			}
 		}
-		return false
-	}, 10*time.Second, 10*time.Millisecond, "a verdict on %s at %s; have %s", name, version, o.describe())
+		return found != ""
+	}, testWait, testPoll, "%s at %s is seen", name, version)
 	return found
 }
 
-// verdictsFor waits until the object has n verdicts, and returns them in order.
-func (o *operatorSide) verdictsFor(name string, n int) []judge.Verdict {
-	o.t.Helper()
-	var out []judge.Verdict
-	require.Eventually(o.t, func() bool {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		out = out[:0]
-		for _, v := range o.verdicts {
-			if v.Object.Name == name {
-				out = append(out, v)
-			}
-		}
-		return len(out) >= n
-	}, 10*time.Second, 10*time.Millisecond, "%d verdicts on %s; have %s", n, name, o.describe())
-	return out
-}
-
-// edits are every verdict that would be mirrored.
-func (o *operatorSide) edits() []judge.Verdict {
+// edits are every version that would be mirrored, as "name@version".
+func (o *operatorSide) edits() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var out []judge.Verdict
-	for _, v := range o.verdicts {
-		if v.Author == judge.AuthorEdit {
-			out = append(out, v)
+	var out []string
+	for _, v := range o.seen {
+		if o.judged(v) == edit {
+			out = append(out, v.name+"@"+v.version)
 		}
 	}
 	return out
-}
-
-func (o *operatorSide) describe() string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	var b strings.Builder
-	for _, v := range o.verdicts {
-		fmt.Fprintf(&b, "\n  %s@%s %s (%s)", v.Object.Name, v.Version, v.Author, v.Rule)
-	}
-	return b.String()
 }

@@ -141,12 +141,11 @@ applierAccess:
   argocd: false
 
 # folder-apply, GitOps Reverser's own applier, in a Deployment and ServiceAccount of its own: it
-# applies a FolderApplier's folder when GitOps Reverser asks through a FolderApplyClaim, and reports each
-# write it makes. It holds the cluster write access; GitOps Reverser holds the Git credentials. GitOps
+# applies a FolderApplier's folder when GitOps Reverser asks through a FolderApplyClaim, and answers how that
+# went and what it wrote. It holds the cluster write access; GitOps Reverser holds the Git credentials. GitOps
 # Reverser is told where this Service is (--folder-apply-url) and sends its token nowhere else; a
 # FolderApplyClaim names only the FolderApplier, in its own namespace.
-# Off unless asked for, and not for production yet: when GitOps Reverser and folder-apply both stop in the
-# middle of an apply, the part of the commit that had not been applied yet can be reverted in Git.
+# Off unless asked for, and not for production yet (docs/future/folder-apply-plan.md).
 folderApply:
   enabled: false
   image:
@@ -155,7 +154,7 @@ folderApply:
     tag: 0.63.0 # x-release-please-version
   port: 9443
   # Serve over TLS with a certificate cert-manager mints from the chart's Issuer (certManager, below);
-  # GitOps Reverser trusts that certificate's ca.crt. Without it a bearer token and a report cross the
+  # GitOps Reverser trusts that certificate's ca.crt. Without it a bearer token and an answer cross the
   # network in the clear: keep it on outside a test cluster.
   tls:
     enabled: true
@@ -182,8 +181,8 @@ folderApply:
     requests:
       cpu: 50m
       memory: 128Mi
-  # Let GitOps Reverser's ServiceAccount ask every FolderApplier in the cluster: the verbs "describe",
-  # "apply" and "plan" on folderappliers. Set false to grant them per namespace with a Role of your
+  # Let GitOps Reverser's ServiceAccount ask every FolderApplier in the cluster: the verbs "describe"
+  # and "apply" on folderappliers. Set false to grant them per namespace with a Role of your
   # own instead.
   allowOperator: true
   # What the applier may write: a ClusterRole bound to its ServiceAccount. Off by default: an install

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
@@ -131,11 +130,9 @@ func TestProcess_ServesAFolderApplierAndAppliesTheRequestsFiles(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &d))
 	require.Equal(t, "apps", d.Path)
 
-	key32, err := protocol.NewKey()
-	require.NoError(t, err)
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: "run-1", Repository: "https://git.example/team.git", Branch: "main",
-		Commit: "c1", Mode: protocol.ModeApply, ExpectKey: key32,
+		Commit: "c1",
 		Files: map[string][]byte{
 			"apps/settings.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n" +
 				"  namespace: " + ns + "\ndata:\n  color: green\n"),
@@ -146,13 +143,9 @@ func TestProcess_ServesAFolderApplierAndAppliesTheRequestsFiles(t *testing.T) {
 	}
 	resp, body = p.call(t, http.MethodPost, key, "/apply", req)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-	var end protocol.Event
-	require.NoError(t, protocol.ReadEvents(bytes.NewReader(body), func(ev protocol.Event) {
-		if ev.Event == protocol.EventEnd {
-			end = ev
-		}
-	}))
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	var run protocol.Run
+	require.NoError(t, json.Unmarshal(body, &run))
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 
 	var cm corev1.ConfigMap
 	require.NoError(t, p.client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "settings"}, &cm))
@@ -168,8 +161,12 @@ func TestProcess_ServesAFolderApplierAndAppliesTheRequestsFiles(t *testing.T) {
 	require.Equal(t, string(cm.UID), da.Status.Inventory[0].UID)
 	require.NotNil(t, meta.FindStatusCondition(da.Status.Conditions, ConditionReady), "conditions kept")
 
-	resp, _ = p.call(t, http.MethodGet, key, "/runs/run-1", nil)
+	require.Equal(t, []protocol.Write{{UID: string(cm.UID), Version: cm.ResourceVersion}}, run.Written)
+	resp, again := p.call(t, http.MethodGet, key, "/runs/run-1", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.JSONEq(t, string(body), string(again), "runs/{id} is the same answer")
+	resp, _ = p.call(t, http.MethodGet, key, "/runs/run-0", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
 // A request for another branch is refused as an unknown path; a FolderApplier that is gone is no
@@ -180,11 +177,9 @@ func TestProcess_RefusesAnotherBranchAndStopsServingAGoneFolderApplier(t *testin
 	key := p.folderApplier(t, ns)
 	p.reconcile(t, key)
 
-	key32, err := protocol.NewKey()
-	require.NoError(t, err)
 	resp, _ := p.call(t, http.MethodPost, key, "/apply", protocol.Request{
 		Protocol: protocol.Version, ID: "run-1", Repository: "https://git.example/team.git", Branch: "other",
-		Commit: "c1", ExpectKey: key32,
+		Commit: "c1",
 	})
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 
@@ -203,7 +198,7 @@ func TestProcess_ARunTheStoreCallsRunningIsInterruptedOnStart(t *testing.T) {
 	ns := startAPIServer(t).namespace(t, "process-restart")
 	key := p.folderApplier(t, ns)
 	da := p.get(t, key)
-	da.Status.Operation = &v1alpha3.FolderApplierOperation{ID: "run-1", Commit: "c1", Mode: "apply", Phase: "Running"}
+	da.Status.Operation = &v1alpha3.FolderApplierOperation{ID: "run-1", Commit: "c1", Phase: "Running"}
 	require.NoError(t, p.client.Status().Update(context.Background(), &da))
 
 	p.reconcile(t, key)
@@ -231,9 +226,8 @@ func TestProcess_ASpecChangeReachesTheServedApplier(t *testing.T) {
 
 // twoAppliers is a process serving the FolderAppliers a and b of one namespace, each of its own folder and
 // pruning, and apply, which has one of them apply a folder of ConfigMaps, all holding value, and returns the
-// run's end and events.
-func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, takeOver []protocol.Handover,
-	configMaps ...string) (protocol.Event, []protocol.Event)) {
+// answer.
+func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, configMaps ...string) protocol.Run) {
 	t.Helper()
 	p := startProcess(t)
 	for _, name := range []string{"a", "b"} {
@@ -246,29 +240,20 @@ func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, ta
 		p.reconcile(t, types.NamespacedName{Namespace: ns, Name: name})
 	}
 	runs := 0
-	return p, func(name, value string, takeOver []protocol.Handover, configMaps ...string) (protocol.Event, []protocol.Event) {
+	return p, func(name, value string, configMaps ...string) protocol.Run {
 		t.Helper()
 		runs++
-		key, err := protocol.NewKey()
-		require.NoError(t, err)
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", runs), Repository: testRepo, Branch: testBranch,
-			Commit: "c1", ExpectKey: key, TakeOver: takeOver, Files: map[string][]byte{},
+			Commit: "c1", Files: map[string][]byte{},
 		}
 		for _, cm := range configMaps {
 			req.Files["apps/"+name+"/"+cm+".yaml"] = fmt.Appendf(nil, "apiVersion: v1\nkind: ConfigMap\n"+
 				"metadata:\n  name: %s\n  namespace: %s\ndata:\n  value: %s\n", cm, ns, value)
 		}
-		var events []protocol.Event
-		var mu sync.Mutex
-		end, err := p.host.Applier(types.NamespacedName{Namespace: ns, Name: name}).Run(context.Background(), req,
-			func(ev protocol.Event) {
-				mu.Lock()
-				defer mu.Unlock()
-				events = append(events, ev)
-			})
+		run, err := p.host.Applier(types.NamespacedName{Namespace: ns, Name: name}).Run(context.Background(), req, nil)
 		require.NoError(t, err)
-		return end, events
+		return run
 	}
 }
 
@@ -283,22 +268,22 @@ func TestProcess_AnObjectOfAnotherFolderApplierIsRefused(t *testing.T) {
 		require.NoError(t, p.client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &cm))
 		return cm.Data["value"] + " by " + cm.Annotations[protocol.OwnerAnnotation]
 	}
-	end, _ := apply("a", "a", nil, "shared", "keeper")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
+	run := apply("a", "a", "shared", "keeper")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 	require.Equal(t, "a by "+ns+"/a", value("shared"))
 
-	end, events := apply("b", "b", nil, "shared", "keeper", "own")
-	require.Equal(t, protocol.PhaseFailed, end.Phase)
+	run = apply("b", "b", "shared", "keeper", "own")
+	require.Equal(t, protocol.PhaseFailed, run.Phase)
 	for _, name := range []string{"shared", "keeper"} {
-		require.Contains(t, end.Reason, "v1/ConfigMap/"+ns+"/"+name+": applied by another: FolderApplier "+ns+"/a")
+		require.Contains(t, run.Reason, "v1/ConfigMap/"+ns+"/"+name+": applied by another: FolderApplier "+ns+"/a")
 	}
-	require.Empty(t, ofType(events, protocol.EventWrite), "nothing of the stage is written")
+	require.Empty(t, run.Written, "nothing of the stage is written")
 	require.Equal(t, "a by "+ns+"/a", value("shared"))
 
 	// b never applied it: dropping it from b's folder deletes nothing of a's.
-	end, events = apply("b", "b", nil, "own")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	require.Empty(t, ofType(events, protocol.EventDelete))
+	run = apply("b", "b", "own")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Empty(t, run.Deleted)
 	require.Equal(t, "a by "+ns+"/a", value("shared"))
 }
 
@@ -329,20 +314,15 @@ func TestProcess_AFolderApplierCreatedAgainTakesNothingOver(t *testing.T) {
 	require.Empty(t, p.get(t, key).Status.Inventory)
 }
 
-// The store keeps a plan event's expected values and the inventory across a load.
+// The store keeps the inventory and the operation across a load.
 func TestStatusStore_KeepsTheStateItSaves(t *testing.T) {
 	p := startProcess(t)
 	ns := startAPIServer(t).namespace(t, "process-store")
 	key := p.folderApplier(t, ns)
 	store := StatusStore{Client: p.client, Key: key, UID: p.get(t, key).UID}
-	ref := protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "settings"}
 	want := State{
 		Inventory: []InventoryEntry{{APIVersion: "v1", Kind: "ConfigMap", Namespace: ns, Name: "settings", UID: "u1"}},
-		Operation: &protocol.Operation{
-			ID: "run-1", Commit: "c1", Mode: protocol.ModeApply, Phase: protocol.PhaseRunning,
-		},
-		Plan: []protocol.Event{{Event: protocol.EventPlan, Object: &ref, Action: protocol.ActionApply,
-			ReadVersion: "10", Expect: map[string]string{"/f:data/f:color": `"green"`}}},
+		Operation: &protocol.Operation{ID: "run-1", Commit: "c1", Phase: protocol.PhaseRunning},
 	}
 	require.NoError(t, store.Save(context.Background(), want))
 	got, err := store.Load(context.Background())

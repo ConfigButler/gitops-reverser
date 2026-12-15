@@ -25,15 +25,15 @@ func runBuckets() []float64 {
 
 // NewMetrics registers the metrics with reg.
 func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
-	labels := []string{"applier_namespace", "applier_name", "mode", "phase", "cause"}
+	labels := []string{"applier_namespace", "applier_name", "phase", "cause"}
 	m := &Metrics{
 		runs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "folder_apply_runs_total",
-			Help: "Runs that ended, by FolderApplier, mode, phase and the cause of one that did not succeed.",
+			Help: "Runs that ended, by FolderApplier, phase and the cause of one that did not succeed.",
 		}, labels),
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "folder_apply_run_duration_seconds",
-			Help:    "How long a run took, from its start to its end, by FolderApplier, mode, phase and cause.",
+			Help:    "How long a run took, from its start to its end, by FolderApplier, phase and cause.",
 			Buckets: runBuckets(),
 		}, labels),
 	}
@@ -69,11 +69,11 @@ type applierMetrics struct {
 	key     types.NamespacedName
 }
 
-func (a *applierMetrics) ended(mode protocol.Mode, end protocol.Event, took time.Duration) {
+func (a *applierMetrics) ended(op protocol.Operation, took time.Duration) {
 	if a == nil {
 		return
 	}
-	labels := []string{a.key.Namespace, a.key.Name, string(mode), string(end.Phase), string(end.Cause)}
+	labels := []string{a.key.Namespace, a.key.Name, string(op.Phase), string(op.Cause)}
 	a.metrics.runs.WithLabelValues(labels...).Inc()
 	a.metrics.duration.WithLabelValues(labels...).Observe(took.Seconds())
 }
@@ -83,6 +83,5 @@ func (a *applierMetrics) interrupted(op protocol.Operation) {
 	if a == nil {
 		return
 	}
-	a.metrics.runs.WithLabelValues(a.key.Namespace, a.key.Name, string(op.Mode), string(op.Phase),
-		string(op.Cause)).Inc()
+	a.metrics.runs.WithLabelValues(a.key.Namespace, a.key.Name, string(op.Phase), string(op.Cause)).Inc()
 }

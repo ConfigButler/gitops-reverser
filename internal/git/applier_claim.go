@@ -293,8 +293,8 @@ func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWri
 // dispatcher refuses an attempt for a GitTarget its providers do not admit: listed, it would make the
 // worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
 // that cannot go. And applying back requires audit (audit_required.go): without the facts no write
-// can be told to be the applier's. An applier that reports its writes needs neither audit nor a
-// username: its report tells its writes from edits (applier_reports.go). The GitTarget's
+// can be told to be the applier's. An applier that says what it wrote needs neither audit nor a
+// username: that tells its writes from edits (applier_reports.go). The GitTarget's
 // ApplierClaimReady condition says why it is left out.
 //
 // It returns who the applier writes as, as it was checked: the listing keeps that same reading.
@@ -395,9 +395,8 @@ type applierState struct {
 	// the applier claim's reconciler recorded that this worker followed (apply_recovery.go).
 	recovered       bool
 	followedSuspend string
-	// reports is the judge of an applier that reports its writes, nil for any other
-	// (applier_reports.go).
-	reports *reportJudge
+	// reports is what an applier that says what it wrote said, nil for any other (applier_reports.go).
+	reports *reportedWrites
 	// folder is the folder an applier that builds from the request applies, as its claim last
 	// published it, and folderKnown whether it published one (applier_files.go).
 	folder      string
@@ -545,6 +544,12 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	now := time.Now()
 	l.settleApplyResults(now)
 	holding := l.releaseHold(now)
+	if !holding {
+		// The hold can end at its limit with an answer still out: nothing waits for it any longer.
+		for _, ref := range l.sortedAppliers() {
+			l.decideHeld(l.appliers[ref])
+		}
+	}
 	l.followRecordedOperations()
 	// An apply started elsewhere, found just now, holds as one this worker asked for.
 	holding = holding || l.holdsPushes(now)
@@ -985,7 +990,7 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 				l.publishStatusOf(state)
 			}
 			delete(l.appliers, ref)
-			l.releaseReports(state)
+			l.decideHeld(state)
 		}
 	}
 	l.publishUnresolved()
@@ -1015,7 +1020,7 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 				short(recorded.Commit), recorded.Phase)
 		}
 		if ReportsWrites(ref.Kind) {
-			state.reports = newReportJudge(l.w.wakeApplier)
+			state.reports = &reportedWrites{}
 		}
 		l.appliers[ref] = state
 	}
@@ -1123,6 +1128,10 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 	}
 	state.operationID = attempt.id
 	record := l.recorder(state, attempt)
+	if state.reports != nil {
+		// From before the request goes, so nothing the apply writes is taken for an edit meanwhile.
+		state.reports.holding = true
+	}
 
 	w := l.w
 	w.Log.Info("Asking the applier to apply",
@@ -1143,18 +1152,8 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 		Current:       w.currentFor(tip, attempt.lag),
 		Report:        w.reportApplyResult,
 		Abandoned:     abandoned.Done(),
-		Reports:       state.applyReports(),
 		Files:         l.requestFiles(state, tip),
 	})
-}
-
-// applyReports is what a request to the applier carries for its report: nil for an applier that
-// does not report its writes.
-func (s *applierState) applyReports() *ApplyReports {
-	if s.reports == nil {
-		return nil
-	}
-	return s.reports.reports()
 }
 
 // settleApplyResults reads the reports that came back. A report of an operation still out records
@@ -1179,6 +1178,9 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 			l.advanceOperation(state, attempt, res.Outcome)
 			continue
 		}
+		// While the attempt is still in flight: its own write over an edit its commit holds is no reason for
+		// a Repair.
+		l.takeAnswer(state, res)
 		state.inflight = nil
 		attempt.abandon()
 		l.attemptEnded(attempt.id)

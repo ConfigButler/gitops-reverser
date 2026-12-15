@@ -18,11 +18,11 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// refusingStore refuses to store a run's plan.
+// refusingStore refuses to store a run's inventory.
 type refusingStore struct{ *MemoryStore }
 
 func (s refusingStore) Save(ctx context.Context, st State) error {
-	if st.Operation != nil && st.Operation.Phase == protocol.PhaseRunning && len(st.Plan) > 0 {
+	if st.Operation != nil && st.Operation.Phase == protocol.PhaseRunning && len(st.Inventory) > 0 {
 		return errors.New("etcdserver: request is too large")
 	}
 	return s.MemoryStore.Save(ctx, st)
@@ -31,9 +31,9 @@ func (s refusingStore) Save(ctx context.Context, st State) error {
 // holdMany has the inventory hold more objects than fit the status, whatever the next folder adds.
 func (fx *fixture) holdMany() {
 	st := State{}
-	for i := range 6000 {
+	for i := range 12000 {
 		st.Inventory = append(st.Inventory, InventoryEntry{
-			APIVersion: "v1", Kind: "ConfigMap", Namespace: fx.ns, Name: fmt.Sprintf("cm-%04d", i),
+			APIVersion: "v1", Kind: "ConfigMap", Namespace: fx.ns, Name: fmt.Sprintf("cm-%05d", i),
 		})
 	}
 	require.NoError(fx.t, fx.store.Save(context.Background(), st))
@@ -66,8 +66,8 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 		}},
 		{cause: protocol.CausePruneFailed, before: func(fx *fixture, f *faults) {
 			require.Equal(fx.t, protocol.PhaseSucceeded,
-				endOf(fx.t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha"))).Phase)
-			f.addDelete("configmaps", "flag-alpha", forbidden)
+				fx.run(webFolder(fx.ns, 1, "alpha")).Phase)
+			f.addDelete("flag-alpha", forbidden)
 		}},
 		{cause: protocol.CauseTimedOut, before: func(fx *fixture, f *faults) {
 			cfg, c, _ := fx.applier.settings()
@@ -93,11 +93,11 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 			if tc.files != nil {
 				files = tc.files(fx.ns)
 			}
-			end := endOf(t, fx.run(protocol.ModeApply, files))
-			require.Equal(t, protocol.PhaseFailed, end.Phase)
-			require.Equal(t, tc.cause, end.Cause, end.Reason)
-			require.NotEmpty(t, end.Reason)
-			require.Equal(t, tc.cause == protocol.CauseOwnedByAnother, len(end.OwnedByAnother) > 0)
+			run := fx.run(files)
+			require.Equal(t, protocol.PhaseFailed, run.Phase)
+			require.Equal(t, tc.cause, run.Cause, run.Reason)
+			require.NotEmpty(t, run.Reason)
+			require.Equal(t, tc.cause == protocol.CauseOwnedByAnother, len(run.OwnedByAnother) > 0)
 
 			d, err := fx.applier.Describe(ctx)
 			require.NoError(t, err)
@@ -108,9 +108,9 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 			for where, op := range map[string]*protocol.Operation{
 				"describe": d.Operation, "the state": st.Operation, "the status": stateOf(status).Operation,
 			} {
-				require.Equal(t, end.Cause, op.Cause, where)
-				require.Equal(t, end.Reason, op.Reason, where)
-				require.Equal(t, end.OwnedByAnother, op.OwnedByAnother, where)
+				require.Equal(t, run.Cause, op.Cause, where)
+				require.Equal(t, run.Reason, op.Reason, where)
+				require.Equal(t, run.OwnedByAnother, op.OwnedByAnother, where)
 			}
 		})
 	}
@@ -144,9 +144,9 @@ func TestScenario_ARunThatCannotBeRecordedOrReadWritesNothing(t *testing.T) {
 				}))
 			}
 			fx.restart(true)
-			events := fx.run(protocol.ModeApply, files)
-			require.Equal(t, protocol.PhaseFailed, endOf(t, events).Phase)
-			require.Len(t, events, 1, "nothing is even planned")
+			run := fx.run(files)
+			require.Equal(t, protocol.PhaseFailed, run.Phase)
+			require.Empty(t, run.Written)
 			require.Zero(t, writes)
 		})
 	}

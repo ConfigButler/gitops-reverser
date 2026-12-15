@@ -184,7 +184,7 @@ linters:
             - "!**/cmd/folder-apply/*.go"
           deny:
             - pkg: github.com/ConfigButler/gitops-reverser/internal/folderapply$
-              desc: Only the protocol (internal/folderapply/protocol) and the judge cross to the operator
+              desc: Only the protocol (internal/folderapply/protocol) crosses to the operator
 
     embeddedstructfieldcheck:
       # Checks that sync.Mutex and sync.RWMutex are not used as embedded fields.

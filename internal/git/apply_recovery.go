@@ -99,7 +99,6 @@ func (l *branchWorkerEventLoop) followRecorded(state *applierState, recorded *v1
 	}
 	// Nothing is pushed while it runs, as for an apply this worker asked for (apply_hold.go).
 	l.startHold([]uint64{attempt.id}, recorded.Commit, time.Now())
-	l.resumeReport(state, recorded)
 	w.Log.Info("Following an apply recorded on the applier claim",
 		"branch", w.Branch, "applier", state.ref.String(), "phase", string(recorded.Phase),
 		"reason", string(recorded.Reason), "commit", recorded.Commit, "startedElsewhere", recorded.Token == "")
@@ -116,23 +115,5 @@ func (l *branchWorkerEventLoop) followRecorded(state *applierState, recorded *v1
 		Recovered: recorded.DeepCopy(),
 		Report:    w.reportApplyResult,
 		Abandoned: abandoned.Done(),
-		Reports:   state.applyReports(),
-		Files:     l.requestFiles(state, recorded.Commit),
 	})
-}
-
-// resumeReport makes the judge of an applier that reports its writes hold every object of its
-// folders from now on, for a recorded operation an earlier process asked for: the run may have
-// written, or still be writing, and its writes are the applier's, never edits. Called on the loop
-// before the next live event is judged, so none of the run's writes is judged before its record
-// is read. The requester follows the run by its record (judge.Dispatcher.FollowResumed). An
-// operation started elsewhere, with no token, has no record to follow.
-func (l *branchWorkerEventLoop) resumeReport(state *applierState, recorded *v1alpha3.ApplyOperation) {
-	if state.reports == nil || recorded.Token == "" {
-		return
-	}
-	if err := state.reports.dispatcher.Resume(recorded.Token); err != nil {
-		l.w.Log.Error(err, "Cannot follow the report of a recorded apply; its writes are judged as edits",
-			"branch", l.w.Branch, "applier", state.ref.String())
-	}
 }

@@ -75,7 +75,7 @@ func follow(t *testing.T, flux *Flux, s *Started) []Progress {
 	for time.Now().Before(deadline) {
 		progress, err := flux.Progress(context.Background(), checkoutKey, s)
 		require.NoError(t, err)
-		if len(steps) == 0 || steps[len(steps)-1] != progress {
+		if len(steps) == 0 || !assert.ObjectsAreEqual(steps[len(steps)-1], progress) {
 			steps = append(steps, progress)
 		}
 		if progress.Outcome.Ends() {

@@ -22,13 +22,13 @@ type FolderApplyClaimSpec struct {
 	// Why a KubeProvider for an applier reached over HTTP: the FolderApplier
 	// writes the cluster it applies to, and that cluster's KubeProvider decides
 	// who may have an applier write it (allowedApplierClaims). No audit route is
-	// needed: the FolderApplier reports each write it makes, and that report tells
-	// its writes from edits.
+	// needed: the FolderApplier lists what an apply wrote, and that list tells its
+	// writes from edits.
 
 	// KubeProviderRef names the KubeProvider of the cluster the FolderApplier
 	// applies to. An omitted namespace means this FolderApplyClaim's namespace.
 	// The KubeProvider's spec.allowedApplierClaims must admit this namespace. It
-	// needs no audit route: the FolderApplier reports each write it makes, and an
+	// needs no audit route: the FolderApplier says what each apply wrote, and an
 	// edit is mirrored without its author when audit is off. Immutable: delete and
 	// recreate the FolderApplyClaim to change it.
 	// +required
@@ -50,9 +50,9 @@ type FolderApplyClaimSpec struct {
 	// FolderApplierRef names the FolderApplier to ask, in this
 	// FolderApplyClaim's namespace. The KubeProvider's
 	// spec.allowedApplierClaims must list this namespace in applierNamespaces,
-	// and RBAC must grant GitOps Reverser's ServiceAccount the verbs "describe",
-	// "apply" and "plan" on it; the chart grants them. Immutable: delete and
-	// recreate the FolderApplyClaim to change it.
+	// and RBAC must grant GitOps Reverser's ServiceAccount the verbs "describe"
+	// and "apply" on it; the chart grants them. Immutable: delete and recreate
+	// the FolderApplyClaim to change it.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.folderApplierRef.name must not be empty"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.folderApplierRef is immutable; delete and recreate the FolderApplyClaim to ask another FolderApplier"
