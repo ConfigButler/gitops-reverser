@@ -41,7 +41,7 @@ func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstruc
 			rest = append(rest, o)
 		}
 	}
-	rm := ssa.NewResourceManager(r.client, r.poller, ssa.Owner{Field: r.cfg.FieldManager, Group: "configbutler.ai"})
+	rm := ssa.NewResourceManager(r.client, r.poller, ssa.Owner{Field: rec.manager, Group: "configbutler.ai"})
 	for _, stage := range []struct {
 		objects []*unstructured.Unstructured
 		wait    bool
@@ -57,7 +57,7 @@ func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstruc
 			if err := rm.WaitForSetWithContext(ctx, set, ssa.WaitOptions{
 				Interval: waitInterval, Timeout: r.cfg.WaitTimeout,
 			}); err != nil {
-				return err
+				return failed(protocol.CauseTimedOut, err)
 			}
 		}
 	}
@@ -71,33 +71,40 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	if err := rec.refuseAny(stage); err != nil {
 		return err
 	}
+	if err := r.takeFields(ctx, rec, stage); err != nil {
+		return err
+	}
 	for _, obj := range stage {
-		utils.RemoveCABundleFromCRD(obj)
 		r.send(rec.planApply(obj))
 	}
 	// One store of the plan, before any write of the stage: the writes then run side by side.
 	if err := r.storePlan(ctx); err != nil {
 		return err
 	}
-	return r.writeAll(ctx, rec, stage)
+	return each(stage, r.cfg.Concurrency, func(obj *unstructured.Unstructured) error {
+		if err := rec.write(ctx, obj); err != nil {
+			return fmt.Errorf("%s apply failed: %w", refOf(obj), err)
+		}
+		return nil
+	})
 }
 
-// writeAll sends the stage's writes, cfg.Concurrency at once: within a stage no write waits for
-// another. After the first failure no write is started, and those in flight are answered and
-// reported. None is canceled: a canceled write is one whose answer is lost.
-func (r *run) writeAll(ctx context.Context, rec *recorder, stage []*unstructured.Unstructured) error {
+// each calls do for every item, atOnce at a time: within a stage no request waits for another. After the
+// first failure no call is started, and those in flight end and are reported. None is canceled: a
+// canceled write is one whose answer is lost.
+func each[T any](items []T, atOnce int, do func(T) error) error {
 	var (
 		wg    sync.WaitGroup
 		mu    sync.Mutex
 		first error
 	)
-	slots := make(chan struct{}, r.cfg.Concurrency)
-	for _, obj := range stage {
+	slots := make(chan struct{}, atOnce)
+	for _, item := range items {
 		slots <- struct{}{}
 		mu.Lock()
-		failed := first != nil
+		stop := first != nil
 		mu.Unlock()
-		if failed {
+		if stop {
 			<-slots
 			break
 		}
@@ -107,10 +114,10 @@ func (r *run) writeAll(ctx context.Context, rec *recorder, stage []*unstructured
 				<-slots
 				wg.Done()
 			}()
-			if err := rec.write(ctx, obj); err != nil {
+			if err := do(item); err != nil {
 				mu.Lock()
 				if first == nil {
-					first = fmt.Errorf("%s apply failed: %w", refOf(obj), err)
+					first = err
 				}
 				mu.Unlock()
 			}

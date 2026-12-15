@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"strconv"
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -29,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
@@ -44,9 +47,14 @@ type config struct {
 	keyName         string
 	audience        string
 	shutdownTimeout time.Duration
-	concurrency     int
-	qps             float64
-	burst           int
+	// metricsAddress serves the metrics; "0" serves none.
+	metricsAddress string
+	concurrent     int
+	concurrentSSA  int
+	// overrideManagers are the --override-manager flags.
+	overrideManagers []string
+	qps              float64
+	burst            int
 }
 
 const (
@@ -73,7 +81,21 @@ func parseFlags(fs *flag.FlagSet, args []string) (config, *zap.Options, error) {
 		"The only audience a caller's ServiceAccount token is taken for.")
 	fs.DurationVar(&cfg.shutdownTimeout, "shutdown-timeout", defaultShutdownTimeout,
 		"How long a stop waits for a running apply to end.")
-	fs.IntVar(&cfg.concurrency, "concurrency", 0, "Writes of one stage sent at once. Defaults to 4.")
+	fs.StringVar(&cfg.metricsAddress, "metrics-bind-address", "0",
+		"The address the metrics are served at, over plain HTTP. 0 serves none.")
+	fs.IntVar(&cfg.concurrent, "concurrent", folderapply.DefaultConcurrent,
+		"How many applies run at once. A request beyond it is answered 429, and GitOps Reverser asks again.")
+	fs.IntVar(&cfg.concurrentSSA, "concurrent-ssa", folderapply.DefaultConcurrentSSA,
+		"How many writes one apply sends at once.")
+	fs.Func("override-manager", "A field manager, by the start of its name, whose fields an apply takes over, so that "+
+		"one the folder no longer holds is removed. Can be given more than once; kubectl's are always taken over.",
+		func(name string) error {
+			if name == "" {
+				return errors.New("a field manager needs a name")
+			}
+			cfg.overrideManagers = append(cfg.overrideManagers, name)
+			return nil
+		})
 	fs.Float64Var(&cfg.qps, "kube-api-qps", defaultQPS, "Requests a second to the API server it applies to.")
 	fs.IntVar(&cfg.burst, "kube-api-burst", defaultBurst, "Requests in a burst to the API server it applies to.")
 	opts := &zap.Options{}
@@ -81,7 +103,29 @@ func parseFlags(fs *flag.FlagSet, args []string) (config, *zap.Options, error) {
 	if err := fs.Parse(args); err != nil {
 		return config{}, nil, err
 	}
+	if cfg.concurrent < 1 || cfg.concurrentSSA < 1 {
+		return config{}, nil, errors.New("--concurrent and --concurrent-ssa must be at least 1")
+	}
 	return cfg, opts, nil
+}
+
+// memoryLimitEnv holds the container's memory limit in bytes (the chart sets it from
+// folderApply.resources).
+const memoryLimitEnv = "MEMORY_LIMIT"
+
+// limitMemory has Go collect garbage harder before its memory passes four fifths of limit, the container's
+// in bytes: left alone it lets the heap double, and building a large folder would get the process killed.
+// It does nothing for an empty limit, or when GOMEMLIMIT already says one.
+func limitMemory(limit string) error {
+	if limit == "" || os.Getenv("GOMEMLIMIT") != "" {
+		return nil
+	}
+	bytes, err := strconv.ParseInt(limit, 10, 64)
+	if err != nil || bytes <= 0 {
+		return fmt.Errorf("%s %q is no number of bytes", memoryLimitEnv, limit)
+	}
+	debug.SetMemoryLimit(bytes / 5 * 4) //nolint:mnd // four fifths, as above
+	return nil
 }
 
 func main() {
@@ -91,7 +135,11 @@ func main() {
 	}
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(opts)))
 	log := ctrl.Log.WithName("folder-apply")
-	if err := run(ctrl.SetupSignalHandler(), cfg); err != nil {
+	err = limitMemory(os.Getenv(memoryLimitEnv))
+	if err == nil {
+		err = run(ctrl.SetupSignalHandler(), cfg)
+	}
+	if err != nil {
 		log.Error(err, "the applier stopped")
 		os.Exit(1)
 	}
@@ -107,7 +155,7 @@ func run(ctx context.Context, cfg config) error {
 	restCfg.QPS, restCfg.Burst = float32(cfg.qps), cfg.burst
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme:                  scheme,
-		Metrics:                 metricsserver.Options{BindAddress: "0"},
+		Metrics:                 metricsserver.Options{BindAddress: cfg.metricsAddress},
 		HealthProbeBindAddress:  cfg.probeAddress,
 		GracefulShutdownTimeout: ptrTo(cfg.shutdownTimeout + readHeaderTimeout),
 	})
@@ -120,10 +168,15 @@ func run(ctx context.Context, cfg config) error {
 	}
 	host := &folderapply.Host{
 		Authorizer: &folderapply.KubeAuthorizer{Client: clientset, Audience: cfg.audience},
+		Concurrent: cfg.concurrent,
+	}
+	runs, err := folderapply.NewMetrics(metrics.Registry)
+	if err != nil {
+		return fmt.Errorf("register the metrics: %w", err)
 	}
 	if err := (&folderapply.Reconciler{
 		Client: mgr.GetClient(), REST: restCfg, Scheme: scheme, Mapper: mgr.GetRESTMapper(), Host: host,
-		Concurrency: cfg.concurrency,
+		Concurrency: cfg.concurrentSSA, OverrideManagers: cfg.overrideManagers, Metrics: runs,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the FolderApplier reconciler: %w", err)
 	}

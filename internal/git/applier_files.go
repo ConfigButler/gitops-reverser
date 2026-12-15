@@ -15,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/object"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
 // An applier that builds from the request (docs/future/folder-apply-plan.md, decision 3): the
@@ -35,9 +36,9 @@ type RequestFiles struct {
 	Err error
 }
 
-// maxRequestFileBytes bounds the files one request carries: the applier refuses a request of more
-// than 64 MiB, and base64 adds a third.
-const maxRequestFileBytes = 40 << 20
+// maxRequestFileBytes bounds the files one request carries: base64 adds a third to them, and their paths and
+// the rest of the request take a little of protocol.MaxRequestBytes too.
+const maxRequestFileBytes = protocol.MaxRequestBytes / 4 * 3 / 10 * 9
 
 // errFolderNotPublished is a FolderApplyClaim whose reconciler has not published the folder its
 // FolderApplier applies yet.

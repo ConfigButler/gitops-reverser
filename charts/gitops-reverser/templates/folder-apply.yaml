@@ -171,6 +171,39 @@ spec:
     - name: https
       port: {{ .Values.folderApply.port }}
       targetPort: protocol
+    {{- if .Values.folderApply.metrics.enabled }}
+    # Not "metrics": the operator's ServiceMonitor selects this Service's labels too, and scrapes that name.
+    - name: applier-metrics
+      port: {{ .Values.folderApply.metrics.port }}
+      targetPort: metrics
+    {{- end }}
+{{- if and .Values.folderApply.metrics.enabled .Values.monitoring.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}-metrics
+  namespace: {{ .Values.monitoring.serviceMonitor.namespace | default .Release.Namespace }}
+  labels:
+    {{- include "gitops-reverser.labels" . | nindent 4 }}
+    app.kubernetes.io/component: folder-apply
+    {{- with .Values.monitoring.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with .Values.monitoring.serviceMonitor.namespace }}
+  namespaceSelector:
+    matchNames: [{{ $.Release.Namespace }}]
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: folder-apply
+  endpoints:
+    - port: applier-metrics
+      interval: {{ .Values.monitoring.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.monitoring.serviceMonitor.scrapeTimeout }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -213,12 +246,30 @@ spec:
             - --bind-address=:{{ .Values.folderApply.port }}
             - --health-probe-bind-address=:8081
             - --shutdown-timeout={{ int .Values.folderApply.shutdownTimeoutSeconds }}s
+            - --concurrent={{ int .Values.folderApply.concurrent }}
+            - --concurrent-ssa={{ int .Values.folderApply.concurrentSSA }}
+            {{- range .Values.folderApply.overrideManagers }}
+            - {{ printf "--override-manager=%s" . | quote }}
+            {{- end }}
+            {{- if .Values.folderApply.metrics.enabled }}
+            - --metrics-bind-address=:{{ .Values.folderApply.metrics.port }}
+            {{- end }}
             {{- if .Values.folderApply.tls.enabled }}
             - --cert-dir=/var/run/secrets/gitops-reverser/folder-apply-cert
             {{- end }}
+          env:
+            # What the process holds its own memory under.
+            - name: MEMORY_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
           ports:
             - name: protocol
               containerPort: {{ .Values.folderApply.port }}
+            {{- if .Values.folderApply.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.folderApply.metrics.port }}
+            {{- end }}
             - name: probes
               containerPort: 8081
           livenessProbe:

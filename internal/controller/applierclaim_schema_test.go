@@ -157,6 +157,7 @@ var _ = Describe("Applier claim schema", func() {
 		}
 		Expect(create(applier)).To(Succeed())
 		Expect(applier.Spec.Timeout).To(HaveValue(Equal(metav1.Duration{Duration: 5 * time.Minute})))
+		Expect(applier.Spec.Prune).To(HaveValue(BeTrue()), "an object that left the folder is deleted")
 		Expect(update(applier, func() { applier.Spec.Path = "other" })).
 			To(MatchError(ContainSubstring("spec.path is immutable")))
 		Expect(update(applier, func() { applier.Spec.Branch = "other" })).
@@ -167,9 +168,14 @@ var _ = Describe("Applier claim schema", func() {
 			To(MatchError(ContainSubstring("spec.timeout must be a Go duration from 10s to 1h")))
 		Expect(update(applier, func() {
 			applier.Spec.Timeout = &metav1.Duration{Duration: 10 * time.Minute}
-			applier.Spec.Prune = true
+			applier.Spec.Prune = new(false)
 			applier.Spec.ServiceAccountName = "deployer"
+			applier.Spec.TakeOverFrom = []string{"team-a/web", "team-b/web.v2"}
 		})).To(Succeed())
+		Expect(applier.Spec.Prune).To(HaveValue(BeFalse()), "the default does not overrule it")
+		for _, bad := range []string{"web", "team-a/", "/web", "team-a/Web", "team-a/web/x"} {
+			Expect(update(applier, func() { applier.Spec.TakeOverFrom = []string{bad} })).NotTo(Succeed(), bad)
+		}
 	})
 
 	// A rule on an optional field is not asked when the field is added or removed, so the folder could

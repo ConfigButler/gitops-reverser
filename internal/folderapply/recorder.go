@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,16 +40,18 @@ type recorder struct {
 	key []byte
 	// retries bounds how often one write is sent again after a conflict or a lost answer.
 	retries int
-	// owner is the FolderApplier applying, and takeOver lets it write the objects another one applies
-	// (protocol.OwnerAnnotation).
-	owner    string
-	takeOver bool
+	// owner is the FolderApplier applying. It writes an object another one applies
+	// (protocol.OwnerAnnotation) only when that one is in takeOverFrom, or handed names it as the one the
+	// object is taken from.
+	owner        string
+	takeOverFrom []string
+	handed       map[objectKey]string
 	// beforeWrite runs before a write is sent again changed: the run stores the plan announced so far
 	// there, so no write lands that the stored plan does not announce.
 	beforeWrite func() error
-	// afterAnswer runs after a write of obj is answered and before its event is sent: a crash injected
-	// there lands the write and loses its answer, as a process dying at that moment does.
-	afterAnswer func(obj *unstructured.Unstructured) error
+	// afterAnswer runs after a write of obj is answered, what naming it, and before its event is sent: a
+	// crash injected there lands the write and loses its answer, as a process dying at that moment does.
+	afterAnswer func(what string, obj *unstructured.Unstructured) error
 
 	mu      sync.Mutex
 	objects map[objectKey]*objectState
@@ -77,6 +80,11 @@ type objectState struct {
 	readVersion string
 	// uid is the object's uid as last read or answered; empty while it does not exist.
 	uid string
+	// appliedUID is the uid an apply of the object was answered with. One that was only read is no object
+	// of this FolderApplier's.
+	appliedUID string
+	// managed is who holds which field, as last read.
+	managed []metav1.ManagedFieldsEntry
 	// live is the object as last read. Nil when only its metadata was read, as before an apply.
 	live *unstructured.Unstructured
 	// owner is the FolderApplier the object named as applying it when last read; empty for none.
@@ -95,13 +103,14 @@ func (s *objectState) see(obj *unstructured.Unstructured) {
 // seeMetadata records a read of the object's metadata alone. Call with the recorder's lock held.
 func (s *objectState) seeMetadata(m *metav1.PartialObjectMetadata) {
 	s.readVersion, s.uid, s.live = m.GetResourceVersion(), string(m.GetUID()), nil
+	s.managed = m.GetManagedFields()
 	s.terminating = m.GetDeletionTimestamp() != nil
 	s.owner = m.GetAnnotations()[protocol.OwnerAnnotation]
 }
 
 // absent records that the object does not exist. Call with the recorder's lock held.
 func (s *objectState) absent() {
-	s.readVersion, s.uid, s.live, s.terminating, s.owner = "", "", nil, false, ""
+	s.readVersion, s.uid, s.live, s.managed, s.terminating, s.owner = "", "", nil, nil, false, ""
 }
 
 // writeRetries bounds how often one write is sent again.
@@ -205,7 +214,10 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured) erro
 		// version read. A create has no version to send.
 		u.SetResourceVersion(sent)
 		answer := u.DeepCopy()
-		err := r.patch(ctx, answer, r.force, false)
+		// A create has none, and is sent without force: an object somebody made since the read is then a
+		// conflict wherever it differs, and always when another FolderApplier made it, whose annotation
+		// is held by a field manager of its own.
+		err := r.patch(ctx, answer, r.force && sent != "", false)
 		if err == nil {
 			return r.answered(answer, s, sent)
 		}
@@ -232,9 +244,9 @@ func (r *recorder) again(ctx context.Context, u *unstructured.Unstructured, s *o
 			return false, errors.Join(err, rerr)
 		}
 		return r.replan(u, s)
-	case sent != "" && apierrors.IsConflict(err):
-		// Written after the version read: read again, and send at the new version. The version in
-		// between is not the applier's.
+	case apierrors.IsConflict(err):
+		// Written after the version read, or made after it was read as absent: read again, and send at
+		// the new version. The version in between is not the applier's.
 		if rerr := r.reread(ctx, u, s); rerr != nil {
 			return false, errors.Join(err, rerr)
 		}
@@ -279,44 +291,59 @@ var errTerminating = errors.New("terminating: written again once it is gone")
 var errOwnedByAnother = errors.New("applied by another")
 
 // refuse refuses u as the object was last read: with a deletionTimestamp, or applied by another
-// FolderApplier while the request does not take over.
+// FolderApplier it may not be taken from.
 func (r *recorder) refuse(u *unstructured.Unstructured) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	s, ok := r.objects[keyOf(u)]
+	key := keyOf(u)
+	s, ok := r.objects[key]
 	switch {
 	case !ok:
 		return nil
 	case s.terminating:
-		return fmt.Errorf("%s: %w", refOf(u), errTerminating)
-	case s.owner != "" && s.owner != r.owner && !r.takeOver:
-		return fmt.Errorf("%s: %w: FolderApplier %s applies it. Ask with takeOver, or remove its annotation %s",
-			refOf(u), errOwnedByAnother, s.owner, protocol.OwnerAnnotation)
+		return failed(protocol.CauseWriteRefused, fmt.Errorf("%s: %w", refOf(u), errTerminating))
+	case s.owner == "" || s.owner == r.owner || s.owner == r.handed[key] || slices.Contains(r.takeOverFrom, s.owner):
+		return nil
 	}
-	return nil
+	return &failure{
+		cause: protocol.CauseOwnedByAnother,
+		err: fmt.Errorf("%s: %w: FolderApplier %s applies it. Drop it from one of the two folders, or name that "+
+			"FolderApplier in spec.takeOverFrom", refOf(u), errOwnedByAnother, s.owner),
+		owned: []protocol.OwnedObject{{Object: *refOf(u), Owner: s.owner}},
+	}
 }
 
 // refuseAny refuses every object of a stage that refuse does, at once: nothing of the stage is written, and
 // the error names them all.
 func (r *recorder) refuseAny(stage []*unstructured.Unstructured) error {
 	errs := make([]error, 0, len(stage))
+	var owned []protocol.OwnedObject
 	for _, obj := range stage {
-		errs = append(errs, r.refuse(obj))
+		err := r.refuse(obj)
+		var f *failure
+		if errors.As(err, &f) {
+			owned = append(owned, f.owned...)
+		}
+		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	err := errors.Join(errs...)
+	if len(owned) > 0 {
+		return &failure{cause: protocol.CauseOwnedByAnother, err: err, owned: owned}
+	}
+	return err
 }
 
 // answered records a write's answer. An answer at the version it was sent at changed nothing, and
 // makes no version: it is left out.
 func (r *recorder) answered(u *unstructured.Unstructured, s *objectState, sent string) error {
 	if r.afterAnswer != nil {
-		if err := r.afterAnswer(u); err != nil {
+		if err := r.afterAnswer("answered", u); err != nil {
 			return err
 		}
 	}
 	r.mu.Lock()
 	s.see(u)
-	s.live = nil // a folder's answers are not kept
+	s.live, s.appliedUID = nil, s.uid // a folder's answers are not kept
 	r.mu.Unlock()
 	if u.GetResourceVersion() == sent {
 		return nil
@@ -420,12 +447,12 @@ func (r *recorder) dropConflicts(ctx context.Context, u *unstructured.Unstructur
 	return removed, nil
 }
 
-// uidOf is the uid the recorder last saw for an object, empty if it never saw one.
-func (r *recorder) uidOf(obj client.Object) string {
+// appliedUID is the uid an apply of the object was answered with, empty for one that was not.
+func (r *recorder) appliedUID(obj client.Object) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if s, ok := r.objects[keyOf(obj)]; ok {
-		return s.uid
+		return s.appliedUID
 	}
 	return ""
 }

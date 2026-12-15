@@ -6,16 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// maxRequestBytes caps an apply request: the files of one folder and what its build reads.
-const maxRequestBytes = 64 << 20
+// bodyTimeout bounds how long a caller may take to send a request's body: it holds a place meanwhile.
+const bodyTimeout = time.Minute
 
 // Verb is what a caller asks of the applier, as a SubjectAccessReview would name it.
 type Verb string
@@ -39,6 +41,9 @@ type Server struct {
 	// deployment checks a ServiceAccount token with a TokenReview and the verb with a
 	// SubjectAccessReview.
 	Authorize func(r *http.Request, verb Verb) bool
+	// Place, when set, takes one of the places the process has for runs, until release; false when all are
+	// taken.
+	Place func() (release func(), ok bool)
 }
 
 // NewServer serves a.
@@ -91,12 +96,29 @@ func (s *Server) allowed(r *http.Request, verb Verb) bool {
 	return s.Authorize == nil || s.Authorize(r, verb)
 }
 
+// apply serves one run. It takes the run's place before it reads the request, whose files are most of what a
+// run holds in memory, and only for a caller that may ask this applier for something.
 func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
-	var req protocol.Request
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxRequestBytes)).Decode(&req); err != nil {
-		http.Error(w, "a request the applier cannot read", http.StatusBadRequest)
+	if !s.allowed(r, VerbApply) && !s.allowed(r, VerbPlan) {
+		http.NotFound(w, r)
 		return
 	}
+	body := http.MaxBytesReader(w, r.Body, protocol.MaxRequestBytes)
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyTimeout))
+	release, refused, code := s.reserve(a)
+	if release == nil {
+		// Read to its end first: a caller still sending would see a broken connection, not the answer.
+		_, _ = io.Copy(io.Discard, body)
+		http.Error(w, refused, code)
+		return
+	}
+	defer release()
+	req, err := readRequest(body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	verb := VerbApply
 	if req.Mode == protocol.ModePlan {
 		verb = VerbPlan
@@ -111,7 +133,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
 	ctx := context.WithoutCancel(r.Context())
 	started := false
 	var out *protocol.EventWriter
-	_, err := a.Run(ctx, req, func(ev protocol.Event) {
+	_, err = a.RunReserved(ctx, req, func(ev protocol.Event) {
 		if !started {
 			started = true
 			w.Header().Set("Content-Type", protocol.ContentType)
@@ -124,13 +146,45 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, a *Applier) {
 	switch {
 	case started:
 		// The report has been sent, or broke off where the run died.
-	case errors.Is(err, ErrBusy):
-		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, ErrRefused):
 		http.NotFound(w, r)
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+// reserve takes the applier's turn and a place for a run, until release. Without one it says why not.
+func (s *Server) reserve(a *Applier) (func(), string, int) {
+	turn, err := a.Reserve()
+	if err != nil {
+		return nil, err.Error(), http.StatusConflict
+	}
+	if s.Place == nil {
+		return turn, "", 0
+	}
+	place, ok := s.Place()
+	if !ok {
+		turn()
+		return nil, "as many runs are in progress as this process takes", http.StatusTooManyRequests
+	}
+	return func() {
+		place()
+		turn()
+	}, "", 0
+}
+
+// readRequest decodes an apply request.
+func readRequest(body io.Reader) (protocol.Request, error) {
+	var req protocol.Request
+	err := json.NewDecoder(body).Decode(&req)
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return req, fmt.Errorf("a request may be %d bytes, its files in base64", tooLarge.Limit)
+	case err != nil:
+		return req, errors.New("a request the applier cannot read")
+	}
+	return req, nil
 }
 
 func writeJSON(w http.ResponseWriter, v any, err error) {

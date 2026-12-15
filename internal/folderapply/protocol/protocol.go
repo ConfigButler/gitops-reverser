@@ -3,9 +3,7 @@
 // Package protocol holds what the operator and folder-apply say to each other: the apply
 // request, the describe answer and the report events, and the newline-delimited JSON that carries
 // the report. Both sides import it, and nothing else in either does, so the two can move apart
-// without a refactor.
-//
-// It is the spike's protocol (docs/future/folder-apply-plan.md, step 2): no API kind reads it yet.
+// without a refactor. docs/future/folder-apply-protocol.md describes it.
 package protocol
 
 import (
@@ -23,6 +21,12 @@ import (
 // operator beside a new applier, so each side refuses a version it does not speak.
 const Version = 1
 
+// MaxRequestBytes is the longest apply request the applier reads. The content of the files it carries is
+// base64, so they hold three quarters of it at most. Building a folder of many small values takes about
+// fifty times its size in memory, and the applier builds for several requests in the memory its chart
+// gives it (TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit).
+const MaxRequestBytes = 8 << 20
+
 // PathPrefix is where the applier process serves each FolderApplier's calls:
 // {PathPrefix}{namespace}/{name}.
 const PathPrefix = "/appliers/"
@@ -34,8 +38,8 @@ func ApplierURL(base, namespace, name string) string {
 }
 
 // OwnerAnnotation names, on every object folder-apply writes, the FolderApplier that applies it, as
-// <namespace>/<name>. A FolderApplier changes and deletes no object that carries another one's, unless its
-// request says TakeOver. An object without it is anyone's to apply. It says who applies the object, which is
+// <namespace>/<name>. A FolderApplier changes no object that carries another one's, unless its request hands
+// that object over (Handover) or its spec.takeOverFrom names the owner. An object without it is anyone's to apply. It says who applies the object, which is
 // no part of what the object should be: the operator keeps it out of Git, and Expected leaves it out, since
 // the operator judges versions that no longer carry it.
 const OwnerAnnotation = "configbutler.ai/folder-applier"
@@ -44,7 +48,7 @@ const OwnerAnnotation = "configbutler.ai/folder-applier"
 type Mode string
 
 const (
-	// ModeApply dry-runs, applies and prunes.
+	// ModeApply applies and prunes.
 	ModeApply Mode = "apply"
 	// ModePlan dry-runs every object and every prune, and writes nothing.
 	ModePlan Mode = "plan"
@@ -68,13 +72,28 @@ type Request struct {
 	// ModeRecover they drop every field another manager owns with another value, as a recovery's
 	// writes do, and expect only the fields those writes send. Empty plans an apply.
 	PlanOf Mode `json:"planOf,omitempty"`
-	// TakeOver makes the objects of the folder this FolderApplier's where another one applies them
-	// (OwnerAnnotation). Without it such an object fails the run.
-	TakeOver bool `json:"takeOver,omitempty"`
+	// TakeOver hands objects over to this FolderApplier from the ones that apply them now: those the
+	// operator knows to have moved, since the owner's folder no longer holds them in Git.
+	TakeOver []Handover `json:"takeOver,omitempty"`
 	// ExpectKey keys the hashes of the run's expected values: KeyBytes random bytes the operator
 	// makes for each request and keeps. The applier uses it for the run and never stores it.
 	ExpectKey []byte            `json:"expectKey"`
 	Files     map[string][]byte `json:"files,omitempty"`
+}
+
+// Handover lets a run take one object from the FolderApplier that applies it.
+type Handover struct {
+	Object ObjectRef `json:"object"`
+	// From is the owner it is taken from, as <namespace>/<name>. An object that names another by then is
+	// refused.
+	From string `json:"from"`
+}
+
+// OwnedObject is an object a run refused, since another FolderApplier applies it.
+type OwnedObject struct {
+	Object ObjectRef `json:"object"`
+	// Owner is that FolderApplier, as <namespace>/<name>.
+	Owner string `json:"owner"`
 }
 
 // ObjectRef names one object of an apply.
@@ -95,9 +114,13 @@ func (r ObjectRef) String() string {
 type EventType string
 
 const (
-	// EventPlan follows each object's dry run: the action, the version read, the changed paths and
-	// the values the write is expected to leave.
+	// EventPlan comes before each object's write or delete: the action and the version read. In plan mode
+	// it also carries the changed paths and the values a write is expected to leave.
 	EventPlan EventType = "plan"
+	// EventTake follows the write that took the fields of another manager over, before the object's own
+	// write. That version is the applier's too, and it changes no value. The object's write is still to
+	// come, so its versions stay held.
+	EventTake EventType = "take"
 	// EventWrite follows each write the API server answered: that version is the applier's.
 	EventWrite EventType = "write"
 	// EventUnknown names an object whose write got no answer and may have landed.
@@ -113,6 +136,9 @@ type Action string
 
 const (
 	ActionCreate Action = "create"
+	// ActionTake is an object whose fields another manager holds and the folder dropped: they are taken
+	// over first, so the apply removes them.
+	ActionTake Action = "take"
 	// ActionApply is an object applied with no dry run first: the write's answer says whether it
 	// changed anything.
 	ActionApply     Action = "apply"
@@ -132,6 +158,32 @@ const (
 	// PhaseInterrupted marks a run the applier found unfinished when it started: the process that
 	// ran it died.
 	PhaseInterrupted Phase = "Interrupted"
+)
+
+// Cause is the code of a run that did not succeed: what a program acts on, beside the reason in words.
+type Cause string
+
+const (
+	// CauseBuildFailed says the folder does not build, or holds an object that is still encrypted.
+	CauseBuildFailed Cause = "BuildFailed"
+	// CauseTooLarge says the run's inventory and plan do not fit the FolderApplier's status.
+	CauseTooLarge Cause = "TooLarge"
+	// CauseOwnedByAnother says objects name another FolderApplier: the end lists them.
+	CauseOwnedByAnother Cause = "OwnedByAnother"
+	// CauseWriteRefused says the API server refused a write, or a read a write needs, or that an object
+	// is being deleted and cannot be written yet.
+	CauseWriteRefused Cause = "WriteRefused"
+	// CauseNoAnswer says the API server did not answer a read or a write.
+	CauseNoAnswer Cause = "NoAnswer"
+	// CausePruneFailed says every write succeeded, and a delete did not.
+	CausePruneFailed Cause = "PruneFailed"
+	// CauseTimedOut says spec.timeout ran out, or a Namespace or CustomResourceDefinition of the folder
+	// was not ready in time for the objects that need it.
+	CauseTimedOut Cause = "TimedOut"
+	// CauseStateNotStored says the plan or the inventory could not be stored before a write.
+	CauseStateNotStored Cause = "StateNotStored"
+	// CauseInterrupted says the applier stopped in the run.
+	CauseInterrupted Cause = "Interrupted"
 )
 
 // DeleteResult says what a delete found.
@@ -154,9 +206,9 @@ type Event struct {
 	UID    string `json:"uid,omitempty"`
 	// ReadVersion is the resourceVersion the applier read and sent its write at; empty for a create.
 	ReadVersion string `json:"readVersion,omitempty"`
-	// Version is the resourceVersion the API server answered a write with.
+	// Version is the resourceVersion the API server answered a write or a take with.
 	Version string `json:"version,omitempty"`
-	// Paths are the field paths the dry run changes.
+	// Paths are the field paths a plan's dry run changes.
 	Paths []string `json:"paths,omitempty"`
 	// Expect maps each field path the folder sets to the value the dry run left there, as JSON: the
 	// values a write of the applier's leaves, defaulting and normalizing included. The operator
@@ -165,6 +217,10 @@ type Event struct {
 	Expect map[string]string `json:"expect,omitempty"`
 	Result DeleteResult      `json:"result,omitempty"`
 	Phase  Phase             `json:"phase,omitempty"`
+	// Cause is the code of an end that is no success, and OwnedByAnother the objects of a
+	// CauseOwnedByAnother.
+	Cause          Cause         `json:"cause,omitempty"`
+	OwnedByAnother []OwnedObject `json:"ownedByAnother,omitempty"`
 }
 
 // Operation is the applier's record of one run, as describe reports it.
@@ -173,17 +229,22 @@ type Operation struct {
 	Commit string `json:"commit"`
 	Mode   Mode   `json:"mode"`
 	Phase  Phase  `json:"phase"`
-	Reason string `json:"reason,omitempty"`
+	// Cause and OwnedByAnother are the end event's, and Reason says the same in words.
+	Cause          Cause         `json:"cause,omitempty"`
+	OwnedByAnother []OwnedObject `json:"ownedByAnother,omitempty"`
+	Reason         string        `json:"reason,omitempty"`
 }
 
 // Describe is the answer to GET {url}: what the applier applies and where it stands.
 type Describe struct {
-	Protocol   int        `json:"protocol"`
-	Repository string     `json:"repository"`
-	Branch     string     `json:"branch"`
-	Path       string     `json:"path"`
-	Reports    bool       `json:"reports"`
-	Operation  *Operation `json:"operation,omitempty"`
+	Protocol   int    `json:"protocol"`
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	Path       string `json:"path"`
+	// Prune says whether an apply deletes the objects that left the folder.
+	Prune     bool       `json:"prune"`
+	Reports   bool       `json:"reports"`
+	Operation *Operation `json:"operation,omitempty"`
 }
 
 // Run is the answer to GET {url}/runs/{id}: the run as the applier recorded it.

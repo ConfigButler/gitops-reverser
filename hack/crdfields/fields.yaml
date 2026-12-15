@@ -368,10 +368,15 @@ kinds:
         doc: >-
           How long one apply may take before it fails: `10s` to `1h`
       - path: prune
-        default: "`false`"
         doc: >-
           Delete the objects an earlier apply applied that the folder no longer holds, once every
-          write succeeded; never a `Namespace` or a CRD
+          write succeeded; never a `Namespace` or a CRD, and nothing when the folder is empty
+      - path: takeOverFrom
+        default: an object of another `FolderApplier` fails the apply
+        doc: >-
+          Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an
+          object that comes from another branch or repository, or from a `FolderApplier` with another
+          name
 
   - kind: CommitRequest
     title: "`CommitRequest` (namespaced, here or on a source cluster): save now"

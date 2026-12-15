@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package judge is the operator's side of folder-apply's report, as the spike builds it
-// (docs/future/folder-apply-plan.md, step 2): it decides, for each version of an object the
+// Package judge is the caller's side of folder-apply's report (docs/future/folder-apply-plan.md, "Telling
+// the applier's writes from edits"): it decides, for each version of an object the
 // watch delivers, whether it is the applier's write or an edit. It knows the protocol and nothing
 // of the applier's code.
 //
@@ -267,6 +267,10 @@ func (j *Judge) reportLocked(ev protocol.Event) {
 	case protocol.EventWrite:
 		j.set[uidVersion{ev.UID, ev.Version}] = refKey(ev.Object)
 		j.reported(ev.Object)
+	case protocol.EventTake:
+		// The applier's version, and not its last of the object: the object's write follows, so its
+		// versions stay held.
+		j.set[uidVersion{ev.UID, ev.Version}] = refKey(ev.Object)
 	case protocol.EventUnknown:
 		j.lostAnswer(ev)
 	case protocol.EventDelete:

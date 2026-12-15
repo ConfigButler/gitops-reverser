@@ -162,6 +162,20 @@ folderApply:
   # How long a stop waits for a running apply to end, in seconds: a FolderApplier's spec.timeout and a
   # margin. The pod's termination grace period is this plus 30 seconds.
   shutdownTimeoutSeconds: 330
+  # How many applies run at once, over every FolderApplier. One more is told to come back, and GitOps
+  # Reverser asks again. Each may hold a request of 8 MiB and what it builds: four fit the memory below.
+  concurrent: 4
+  # How many writes one apply sends at once.
+  concurrentSSA: 4
+  # Field managers, by the start of their name, whose fields an apply takes over, so that a field they set
+  # and the folder no longer holds is removed from the cluster. kubectl's are always taken over. Name the one
+  # your own UI writes as, for instance. As Flux's --override-manager.
+  overrideManagers: []
+  # Serves folder_apply_runs_total and folder_apply_run_duration_seconds, over plain HTTP, at the port
+  # "applier-metrics" of the applier's Service. With monitoring.serviceMonitor.enabled, a ServiceMonitor of its own.
+  metrics:
+    enabled: true
+    port: 8080
   resources:
     limits:
       memory: 512Mi

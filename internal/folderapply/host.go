@@ -35,9 +35,17 @@ type Authorizer interface {
 type Host struct {
 	// Authorizer, when set, decides who may call. Nil lets anyone call: for tests only.
 	Authorizer Authorizer
+	// Concurrent is how many runs go at once, whatever FolderAppliers they are of: a request beyond it is
+	// answered 429. Defaults to DefaultConcurrent.
+	Concurrent int
 
 	mu      sync.RWMutex
 	servers map[types.NamespacedName]*Server
+	// turns are the locks that let one run of a FolderApplier go at a time, by its name: one deleted and
+	// created again waits for the run of the one before.
+	turns map[types.NamespacedName]*sync.Mutex
+	// going counts the runs that hold a place.
+	going int
 }
 
 // callerKey carries the authenticated caller of a request in its context.
@@ -57,6 +65,7 @@ func (h *Host) Applier(key types.NamespacedName) *Applier {
 func (h *Host) Serve(key types.NamespacedName, a *Applier) {
 	s := NewServer(a)
 	s.Authorize = func(r *http.Request, verb Verb) bool { return h.allowed(r, key, verb) }
+	s.Place = h.place
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.servers == nil {
@@ -70,6 +79,44 @@ func (h *Host) Remove(key types.NamespacedName) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.servers, key)
+	if turn := h.turns[key]; turn != nil && turn.TryLock() {
+		// No run holds it. A request already on its way to the applier removed still takes this lock, not
+		// the one a new FolderApplier gets: its store refuses it, since that object is not its own.
+		delete(h.turns, key)
+		turn.Unlock()
+	}
+}
+
+// turnOf is the lock a run of key's FolderApplier holds.
+func (h *Host) turnOf(key types.NamespacedName) *sync.Mutex {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.turns == nil {
+		h.turns = map[types.NamespacedName]*sync.Mutex{}
+	}
+	if h.turns[key] == nil {
+		h.turns[key] = &sync.Mutex{}
+	}
+	return h.turns[key]
+}
+
+// place takes one of the places for a run, until release; false when every one is taken.
+func (h *Host) place() (func(), bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	places := h.Concurrent
+	if places <= 0 {
+		places = DefaultConcurrent
+	}
+	if h.going >= places {
+		return nil, false
+	}
+	h.going++
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.going--
+	}, true
 }
 
 func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {

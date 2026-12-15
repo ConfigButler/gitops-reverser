@@ -1361,6 +1361,22 @@ aggregated, or metadata-only `deletecollection`) produces no fact-level degradat
 because there was never a set to drop; it resolves through the scope tier. A production
 cluster running `--audit-webhook-truncate-enabled` is the one most likely to be in that case.
 
+### folder-apply
+
+folder-apply is a process of its own and serves its own metrics, at the port `applier-metrics` of its
+Service (the chart's `folderApply.metrics`). They have no `gitopsreverser_` prefix.
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `folder_apply_runs_total` | counter | `applier_namespace`, `applier_name`, `mode`, `phase`, `cause` | Runs that ended, by `FolderApplier`. `mode` is `apply`, `plan` (a dry run GitOps Reverser asks for after a lost answer) or `recover`; `phase` is `Succeeded`, `Failed` or `Interrupted`; `cause` is [the code](future/folder-apply-protocol.md#why-a-run-failed) of a run that did not succeed, empty otherwise. A request that was refused, or answered `409` or `429`, is no run |
+| `folder_apply_run_duration_seconds` | histogram | the same | How long a run took, from its start to its end. `apply_duration_seconds` measures the same apply from the operator's side. An `Interrupted` run is not in it |
+
+```promql
+# FolderAppliers whose applies fail, by cause.
+sum by (applier_namespace, applier_name, cause) (
+  increase(folder_apply_runs_total{mode="apply",phase!="Succeeded"}[15m])) > 0
+```
+
 ---
 
 ## API resource catalog

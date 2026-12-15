@@ -36,9 +36,11 @@ type Reconciler struct {
 	Scheme *runtime.Scheme
 	Mapper meta.RESTMapper
 	Host   *Host
-	// FieldManager and Concurrency are every applier's; zero takes Config's defaults.
-	FieldManager string
-	Concurrency  int
+	// Concurrency and OverrideManagers are every applier's, as Config has them.
+	Concurrency      int
+	OverrideManagers []string
+	// Metrics counts the runs; nil counts none.
+	Metrics *Metrics
 
 	mu sync.Mutex
 	// clients are the clients applies are made with, by the ServiceAccount impersonated ("" for the
@@ -62,6 +64,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, &da); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.Host.Remove(req.NamespacedName)
+			r.Metrics.forget(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -71,7 +74,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
-	cfg := ConfigOf(&da, r.FieldManager, r.Concurrency)
+	cfg := ConfigOf(&da)
+	cfg.Concurrency, cfg.OverrideManagers = r.Concurrency, r.OverrideManagers
 	c, err := r.clientFor(req.Namespace, da.Spec.ServiceAccountName)
 	if err != nil {
 		return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse,
@@ -89,6 +93,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		a.Update(cfg, c, r.Mapper)
 	} else {
 		a = New(cfg, c, r.Mapper, store)
+		a.running, a.metrics = r.Host.turnOf(req.NamespacedName), r.Metrics.of(req.NamespacedName)
 		// A run the stored state calls Running died with the process before this one.
 		if err := a.Start(ctx); err != nil {
 			_ = r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse, ReasonStateNotReadable,
@@ -102,11 +107,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // ConfigOf is the Config a FolderApplier's spec says.
-func ConfigOf(da *v1alpha3.FolderApplier, fieldManager string, concurrency int) Config {
+func ConfigOf(da *v1alpha3.FolderApplier) Config {
 	cfg := Config{
 		Owner:      da.Namespace + "/" + da.Name,
-		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Path: da.Spec.Path, Prune: da.Spec.Prune,
-		FieldManager: fieldManager, Concurrency: concurrency,
+		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Path: da.Spec.Path, Prune: da.Prunes(),
+		TakeOverFrom: da.Spec.TakeOverFrom,
 	}
 	if da.Spec.Timeout != nil {
 		cfg.Timeout = da.Spec.Timeout.Duration

@@ -34,6 +34,12 @@ type renderedObject struct {
 	} `json:"metadata"`
 	Spec struct {
 		Selector map[string]any `json:"selector"`
+		Ports    []struct {
+			Name string `json:"name"`
+		} `json:"ports"`
+		Endpoints []struct {
+			Port string `json:"port"`
+		} `json:"endpoints"`
 		Template struct {
 			Metadata struct {
 				Labels map[string]string `json:"labels"`
@@ -163,6 +169,47 @@ func TestChartFolderApply_RendersTheApplierBesideTheOperator(t *testing.T) {
 			require.False(t, slices.Contains(rule.Verbs, verb), "the default rules grant %q", verb)
 		}
 	}
+}
+
+// What values say of the applies reaches the process as flags it knows, and its memory limit with them.
+func TestChartFolderApply_ValuesReachTheProcess(t *testing.T) {
+	applier, ok := named(renderChart(
+		t,
+		"folderApply.enabled=true",
+		"folderApply.concurrent=2",
+		"folderApply.concurrentSSA=8",
+		"folderApply.overrideManagers={team-ui,console}",
+		"folderApply.metrics.port=9090",
+	),
+		"Deployment", "gitops-reverser-folder-apply")
+	require.True(t, ok)
+	args := applier.Spec.Template.Spec.Containers[0].Args
+	for _, arg := range []string{"--concurrent=2", "--concurrent-ssa=8", "--override-manager=team-ui",
+		"--override-manager=console", "--metrics-bind-address=:9090"} {
+		require.Contains(t, args, arg)
+	}
+	applier, ok = named(renderChart(t, "folderApply.enabled=true", "folderApply.metrics.enabled=false"),
+		"Deployment", "gitops-reverser-folder-apply")
+	require.True(t, ok)
+	require.NotContains(t, strings.Join(applier.Spec.Template.Spec.Containers[0].Args, " "), "--metrics-bind-address")
+}
+
+// Each ServiceMonitor scrapes its own Service: the operator's selects the applier's Service by its labels too,
+// and finds none of its ports there.
+func TestChartFolderApply_TheOperatorsMonitorDoesNotScrapeTheApplier(t *testing.T) {
+	objects := renderChart(t, "folderApply.enabled=true", "monitoring.serviceMonitor.enabled=true")
+	service, ok := named(objects, "Service", "gitops-reverser-folder-apply")
+	require.True(t, ok)
+	ports := map[string]bool{}
+	for _, p := range service.Spec.Ports {
+		ports[p.Name] = true
+	}
+	operator, ok := named(objects, "ServiceMonitor", "gitops-reverser-metrics")
+	require.True(t, ok)
+	require.False(t, ports[operator.Spec.Endpoints[0].Port])
+	applier, ok := named(objects, "ServiceMonitor", "gitops-reverser-folder-apply-metrics")
+	require.True(t, ok)
+	require.True(t, ports[applier.Spec.Endpoints[0].Port])
 }
 
 // A long name keeps the applier apart from the operator: its suffix survives the 63 characters a Service

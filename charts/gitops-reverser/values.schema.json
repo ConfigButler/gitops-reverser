@@ -182,6 +182,30 @@
           "minimum": 10,
           "description": "How long a stop waits for a running apply to end, in seconds."
         },
+        "concurrent": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many applies run at once (--concurrent). Raise folderApply.resources with it."
+        },
+        "concurrentSSA": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many writes one apply sends at once (--concurrent-ssa)."
+        },
+        "overrideManagers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Field managers whose fields an apply takes over, beside kubectl's (--override-manager)."
+        },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Prometheus metrics of the applies, over plain HTTP.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "port": { "$ref": "#/$defs/port" }
+          }
+        },
         "resources": { "type": "object" },
         "allowOperator": {
           "type": "boolean",

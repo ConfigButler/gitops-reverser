@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -33,16 +34,37 @@ func TestParseFlags_DefaultsAndValues(t *testing.T) {
 	require.Empty(t, cfg.certDir)
 
 	cfg, _, err = parseFlags(flag.NewFlagSet("applier", flag.ContinueOnError), []string{
-		"--bind-address=:8080", "--cert-dir=/certs", "--shutdown-timeout=90s", "--concurrency=8",
+		"--bind-address=:8080", "--cert-dir=/certs", "--shutdown-timeout=90s", "--concurrent=2", "--concurrent-ssa=8",
+		"--override-manager=team-ui", "--override-manager=console", "--metrics-bind-address=:9090",
 	})
 	require.NoError(t, err)
 	require.Equal(t, ":8080", cfg.bindAddress)
 	require.Equal(t, "/certs", cfg.certDir)
 	require.Equal(t, 90*time.Second, cfg.shutdownTimeout)
-	require.Equal(t, 8, cfg.concurrency)
+	require.Equal(t, 2, cfg.concurrent)
+	require.Equal(t, 8, cfg.concurrentSSA)
+	require.Equal(t, []string{"team-ui", "console"}, cfg.overrideManagers)
+	require.Equal(t, ":9090", cfg.metricsAddress)
 
-	_, _, err = parseFlags(flag.NewFlagSet("applier", flag.ContinueOnError), []string{"--no-such-flag"})
-	require.Error(t, err)
+	for _, bad := range []string{"--no-such-flag", "--override-manager=", "--concurrent=0", "--concurrent-ssa=-1"} {
+		_, _, err = parseFlags(flag.NewFlagSet("applier", flag.ContinueOnError), []string{bad})
+		require.Error(t, err, bad)
+	}
+}
+
+// The process holds its memory under four fifths of the container's, unless GOMEMLIMIT says what it may take.
+func TestLimitMemory_FollowsTheContainersLimit(t *testing.T) {
+	before := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	t.Setenv("GOMEMLIMIT", "")
+	require.NoError(t, limitMemory(""))
+	require.Equal(t, before, debug.SetMemoryLimit(-1))
+	require.Error(t, limitMemory("512Mi"))
+	require.NoError(t, limitMemory("1000000000"))
+	require.EqualValues(t, 800000000, debug.SetMemoryLimit(-1))
+	t.Setenv("GOMEMLIMIT", "1GiB")
+	require.NoError(t, limitMemory("2000000000"))
+	require.EqualValues(t, 800000000, debug.SetMemoryLimit(-1))
 }
 
 // freeAddress is a loopback address nothing listens on.

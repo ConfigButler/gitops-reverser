@@ -72,7 +72,7 @@ func applyUnderLatency(t *testing.T, concurrency int, latency time.Duration) (ti
 	objects, err := buildFolder(files(strings.Repeat("a", 16)), "apps/web")
 	require.NoError(t, err)
 	for _, obj := range objects {
-		applyAs(t, obj, DefaultFieldManager)
+		applyAs(t, obj, fieldManagerOf("test/web"))
 	}
 
 	cfg := rest.CopyConfig(shared.config)

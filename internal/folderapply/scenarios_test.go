@@ -21,7 +21,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -273,7 +272,7 @@ func TestScenario_APartialFailurePrunesNothing(t *testing.T) {
 	o := newOperatorSide(t, fx)
 	require.Equal(t, protocol.PhaseSucceeded, o.apply(fx, webFolder(fx.ns, 1, "alpha")).Phase)
 
-	f.add("deployments", "web", refusedWith(403, metav1.StatusReasonForbidden))
+	f.add("deployments", "web", forbidden)
 	out := o.apply(fx, greenFolder(fx.ns, 2, "beta"))
 	require.Equal(t, protocol.PhaseFailed, out.Phase)
 
@@ -834,8 +833,8 @@ func TestScenario_ARefusedPruneKeepsWhatIsLeftOnce(t *testing.T) {
 		endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1, "alpha", "beta"))).Phase)
 
 	// Whichever is pruned first is refused; the other is not tried.
-	f.addDelete("configmaps", "flag-alpha", refusedWith(403, metav1.StatusReasonForbidden))
-	f.addDelete("configmaps", "flag-beta", refusedWith(403, metav1.StatusReasonForbidden))
+	f.addDelete("configmaps", "flag-alpha", forbidden)
+	f.addDelete("configmaps", "flag-beta", forbidden)
 	require.Equal(t, protocol.PhaseFailed, endOf(t, fx.run(protocol.ModeApply, webFolder(fx.ns, 1))).Phase)
 
 	st, err := fx.store.Load(context.Background())

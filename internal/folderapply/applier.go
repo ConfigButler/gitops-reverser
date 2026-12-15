@@ -22,9 +22,6 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// DefaultFieldManager is the field manager every write of the applier carries.
-const DefaultFieldManager = "folder-apply"
-
 // Config is what a FolderApplier's spec says: what it applies, and how.
 type Config struct {
 	Repository string
@@ -32,18 +29,20 @@ type Config struct {
 	// Path is the folder applied, slash-relative to the repository root.
 	Path string
 	// Owner is the FolderApplier, as <namespace>/<name>: what its objects carry as
-	// protocol.OwnerAnnotation.
+	// protocol.OwnerAnnotation, and what its field manager is named after.
 	Owner string
-	// FieldManager defaults to DefaultFieldManager.
-	FieldManager string
+	// TakeOverFrom are other FolderAppliers whose objects this one may take, as <namespace>/<name>.
+	TakeOverFrom []string
+	// OverrideManagers are field managers whose fields the applier takes over, matched by prefix, beside
+	// those it always does (takenManagers).
+	OverrideManagers []string
 	// Prune deletes the objects that left the folder.
 	Prune bool
 	// Timeout bounds one run. Defaults to five minutes.
 	Timeout time.Duration
 	// WaitTimeout bounds the wait for CRDs and Namespaces between stages. Defaults to a minute.
 	WaitTimeout time.Duration
-	// Concurrency is how many writes of a stage are sent at once. Defaults to 4, as
-	// kustomize-controller's --concurrent-ssa does.
+	// Concurrency is how many writes of a stage are sent at once. Defaults to DefaultConcurrentSSA.
 	Concurrency int
 }
 
@@ -51,7 +50,7 @@ var (
 	// ErrRefused is a request this applier does not take: another repository or branch, or a
 	// protocol it does not speak.
 	ErrRefused = errors.New("request refused")
-	// ErrBusy is a request while another run is in progress.
+	// ErrBusy is a request while another run of the same FolderApplier is in progress.
 	ErrBusy = errors.New("another run is in progress")
 	// errKilled ends a run as if its process died: nothing more is stored, and no end is sent.
 	errKilled = errors.New("killed")
@@ -68,10 +67,14 @@ type Applier struct {
 	store      StateStore
 
 	// fault, when set, is called at each stage of a run. Returning errKilled ends the run there as
-	// if the process died. The spike injects crashes with it.
+	// if the process died. The tests inject crashes with it.
 	fault func(stage string) error
 
-	running sync.Mutex
+	// running is held by a run. It belongs to the FolderApplier's name (Host.lockOf): one created again
+	// under it does not write beside a run of the one before.
+	running *sync.Mutex
+	// metrics counts the runs; nil counts none.
+	metrics *applierMetrics
 
 	// unsaved is the state of a run whose end could not be stored. It stands in for the stored state,
 	// which still calls the run Running, and every load tries to store it again. Without it one failed
@@ -82,17 +85,18 @@ type Applier struct {
 	stateMu sync.Mutex
 	unsaved *State
 
-	// records holds the last runs as they were reported, for GET {url}/runs/{id}.
-	recordsMu sync.Mutex
-	records   []*protocol.Run
+	// record is the last run that applied anything, as it was reported, for GET {url}/runs/{id}. A plan's
+	// is not kept: nobody asks for it, and it holds every value the folder sets.
+	recordMu sync.Mutex
+	record   *protocol.Run
 }
 
 const (
-	// keptRecords is how many runs the applier keeps in memory.
-	keptRecords        = 16
 	defaultTimeout     = 5 * time.Minute
 	defaultWaitTimeout = time.Minute
-	defaultConcurrency = 4
+	// DefaultConcurrentSSA is how many writes a run sends at once, as kustomize-controller's
+	// --concurrent-ssa.
+	DefaultConcurrentSSA = 4
 	// endSaveTimeout bounds storing a run's end, which the run's own timeout does not.
 	endSaveTimeout = 30 * time.Second
 	// waitInterval is how often an apply polls for its CRDs and Namespaces to be ready.
@@ -101,7 +105,7 @@ const (
 
 // New makes an applier that applies as c.
 func New(cfg Config, c client.Client, mapper meta.RESTMapper, store StateStore) *Applier {
-	a := &Applier{store: store}
+	a := &Applier{store: store, running: &sync.Mutex{}}
 	a.Update(cfg, c, mapper)
 	return a
 }
@@ -109,9 +113,6 @@ func New(cfg Config, c client.Client, mapper meta.RESTMapper, store StateStore) 
 // Update replaces what the applier applies, and as whom, for every run that starts from now on. A
 // run in progress keeps what it started with.
 func (a *Applier) Update(cfg Config, c client.Client, mapper meta.RESTMapper) {
-	if cfg.FieldManager == "" {
-		cfg.FieldManager = DefaultFieldManager
-	}
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultTimeout
 	}
@@ -119,7 +120,7 @@ func (a *Applier) Update(cfg Config, c client.Client, mapper meta.RESTMapper) {
 		cfg.WaitTimeout = defaultWaitTimeout
 	}
 	if cfg.Concurrency == 0 {
-		cfg.Concurrency = defaultConcurrency
+		cfg.Concurrency = DefaultConcurrentSSA
 	}
 	poller := polling.NewStatusPoller(c, mapper, polling.Options{})
 	a.settingsMu.Lock()
@@ -150,8 +151,9 @@ func (a *Applier) Start(ctx context.Context) error {
 	if st.Operation == nil || st.Operation.Phase != protocol.PhaseRunning {
 		return nil
 	}
-	st.Operation.Phase = protocol.PhaseInterrupted
+	st.Operation.Phase, st.Operation.Cause = protocol.PhaseInterrupted, protocol.CauseInterrupted
 	st.Operation.Reason = "the applier restarted before the run ended"
+	a.metrics.interrupted(*st.Operation)
 	return a.store.Save(ctx, st)
 }
 
@@ -205,22 +207,37 @@ func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
 	cfg, _, _ := a.settings()
 	return protocol.Describe{
 		Protocol: protocol.Version, Repository: cfg.Repository, Branch: cfg.Branch, Path: cfg.Path,
-		Reports: true, Operation: st.Operation,
+		Prune: cfg.Prune, Reports: true, Operation: st.Operation,
 	}, nil
+}
+
+// Reserve takes the FolderApplier's turn for one run, until release, or returns ErrBusy.
+func (a *Applier) Reserve() (func(), error) {
+	if !a.running.TryLock() {
+		return nil, ErrBusy
+	}
+	return a.running.Unlock, nil
 }
 
 // Run serves one request, sending each event to emit as it happens, and returns the end event.
 // It returns an error before sending anything when it starts no run: ErrRefused, ErrBusy, or a stored
 // state it cannot read. A run killed by a fault returns errKilled with no end event sent.
 func (a *Applier) Run(ctx context.Context, req protocol.Request, emit func(protocol.Event)) (protocol.Event, error) {
+	release, err := a.Reserve()
+	if err != nil {
+		return protocol.Event{}, err
+	}
+	defer release()
+	return a.RunReserved(ctx, req, emit)
+}
+
+// RunReserved is Run for a caller that holds the FolderApplier's turn.
+func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, emit func(protocol.Event)) (protocol.Event,
+	error) {
 	cfg, c, poller := a.settings()
 	if err := check(cfg, req); err != nil {
 		return protocol.Event{}, err
 	}
-	if !a.running.TryLock() {
-		return protocol.Event{}, ErrBusy
-	}
-	defer a.running.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	st, err := a.load(ctx)
@@ -232,52 +249,54 @@ func (a *Applier) Run(ctx context.Context, req protocol.Request, emit func(proto
 	if r.mode == "" {
 		r.mode = protocol.ModeApply
 	}
-	r.record = &protocol.Run{Operation: protocol.Operation{
+	rec := &protocol.Run{Operation: protocol.Operation{
 		ID: req.ID, Commit: req.Commit, Mode: r.mode, Phase: protocol.PhaseRunning,
 	}}
-	a.keepRecord(r.record)
+	if r.mode != protocol.ModePlan {
+		a.recordMu.Lock()
+		a.record = rec
+		a.recordMu.Unlock()
+	}
 	r.send = func(ev protocol.Event) {
 		if r.dead.Load() {
 			return
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		a.recordsMu.Lock()
-		r.record.Events = append(r.record.Events, ev)
+		a.recordMu.Lock()
+		rec.Events = append(rec.Events, ev)
 		if ev.Event == protocol.EventEnd {
-			r.record.Operation.Phase, r.record.Operation.Reason = ev.Phase, ev.Reason
+			rec.Operation = ended(rec.Operation, ev)
 		}
-		a.recordsMu.Unlock()
-		if ev.Event == protocol.EventPlan {
-			r.planLog = append(r.planLog, ev)
-		}
+		a.recordMu.Unlock()
+		r.plans.add(ev)
 		emit(ev)
 	}
-	return r.do(ctx)
-}
-
-func (a *Applier) keepRecord(rec *protocol.Run) {
-	a.recordsMu.Lock()
-	defer a.recordsMu.Unlock()
-	a.records = append(a.records, rec)
-	if len(a.records) > keptRecords {
-		a.records = a.records[len(a.records)-keptRecords:]
+	started := time.Now()
+	end, err := r.do(ctx)
+	if err == nil {
+		a.metrics.ended(r.mode, end, time.Since(started))
 	}
+	return end, err
 }
 
-// Record returns the run with this id as it was reported. A run from before a restart is the
-// stored operation and the plan stored before its writes: what the operator needs to decide
-// writes whose answers it never got.
+// ended is op with what its end event says.
+func ended(op protocol.Operation, end protocol.Event) protocol.Operation {
+	op.Phase, op.Reason, op.Cause, op.OwnedByAnother = end.Phase, end.Reason, end.Cause, end.OwnedByAnother
+	return op
+}
+
+// Record returns the run with this id as it was reported: the last one that applied anything. A run from
+// before a restart is the stored operation and the plan stored before its writes: what the operator
+// needs to decide writes whose answers it never got.
 func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, error) {
-	a.recordsMu.Lock()
-	for _, rec := range a.records {
-		if rec.Operation.ID == id {
-			out := protocol.Run{Operation: rec.Operation, Events: append([]protocol.Event(nil), rec.Events...)}
-			a.recordsMu.Unlock()
-			return out, true, nil
-		}
+	a.recordMu.Lock()
+	if rec := a.record; rec != nil && rec.Operation.ID == id {
+		out := protocol.Run{Operation: rec.Operation, Events: append([]protocol.Event(nil), rec.Events...)}
+		a.recordMu.Unlock()
+		return out, true, nil
 	}
-	a.recordsMu.Unlock()
+	a.recordMu.Unlock()
 	st, err := a.load(ctx)
 	if err != nil {
 		return protocol.Run{}, false, err
@@ -330,12 +349,11 @@ type run struct {
 	st   State
 	op   protocol.Operation
 
-	dead   atomic.Bool
-	mu     sync.Mutex
-	record *protocol.Run
-	// planLog is every plan event sent; stored is how many of them the state holds. storeMu
-	// serializes storing the plan: writes sent side by side each store it first.
-	planLog []protocol.Event
+	dead atomic.Bool
+	mu   sync.Mutex
+	// plans is the plan to store; stored is how many of its changes the state holds. storeMu serializes
+	// storing it: writes sent again side by side each store it first.
+	plans   planLog
 	stored  int
 	storeMu sync.Mutex
 	// faultMu serializes calls to the fault hook.
@@ -347,15 +365,15 @@ func (r *run) storePlan(ctx context.Context) error {
 	r.storeMu.Lock()
 	defer r.storeMu.Unlock()
 	r.mu.Lock()
-	if len(r.planLog) == r.stored {
+	if r.plans.changes == r.stored {
 		r.mu.Unlock()
 		return nil
 	}
-	r.st.Plan = append([]protocol.Event(nil), r.planLog...)
-	n := len(r.planLog)
+	r.st.Plan = r.plans.events()
+	n := r.plans.changes
 	r.mu.Unlock()
 	if err := r.save(ctx); err != nil {
-		return fmt.Errorf("store the plan before writing: %w", err)
+		return failed(protocol.CauseStateNotStored, fmt.Errorf("store the plan before writing: %w", err))
 	}
 	r.stored = n
 	return r.stage("plan-stored")
@@ -393,13 +411,38 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 		r.st.Operation = &r.op
 		r.st.Plan = nil
 		if err := r.save(ctx); err != nil {
-			return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("record operation: %v", err))
+			return r.finish(ctx, failed(protocol.CauseStateNotStored, fmt.Errorf("record operation: %w", err)))
 		}
 	}
 
-	objects, err := buildFolder(r.req.Files, r.cfg.Path)
+	objects, err := r.build()
 	if err != nil {
-		return r.finish(ctx, protocol.PhaseFailed, err.Error())
+		return r.finish(ctx, err)
+	}
+	recovering := r.mode == protocol.ModeRecover ||
+		(r.mode == protocol.ModePlan && r.req.PlanOf == protocol.ModeRecover)
+	rec := newRecorder(r.client, fieldManagerOf(r.cfg.Owner), r.send, !recovering, r.req.ExpectKey)
+	rec.owner, rec.takeOverFrom, rec.handed = r.cfg.Owner, r.cfg.TakeOverFrom, handedOver(r.req.TakeOver)
+	rec.beforeWrite = func() error { return r.storePlan(ctx) }
+	rec.afterAnswer = func(what string, obj *unstructured.Unstructured) error {
+		if err := r.stage(what); err != nil {
+			return err
+		}
+		return r.stage(what + " " + obj.GetKind() + "/" + obj.GetName())
+	}
+	if r.mode == protocol.ModePlan {
+		return r.finish(ctx, r.plan(ctx, rec, objects))
+	}
+	return r.finish(ctx, r.apply(ctx, rec, objects))
+}
+
+// build makes the folder's objects, as this FolderApplier's, and refuses a folder whose inventory and plan
+// would not fit the status: nothing is written yet.
+func (r *run) build() ([]*unstructured.Unstructured, error) {
+	objects, err := buildFolder(r.req.Files, r.cfg.Path)
+	r.req.Files = nil // a run holds its objects from here on, not their files too
+	if err != nil {
+		return nil, failed(protocol.CauseBuildFailed, err)
 	}
 	for _, obj := range objects {
 		annotations := obj.GetAnnotations()
@@ -409,96 +452,91 @@ func (r *run) do(ctx context.Context) (protocol.Event, error) {
 		annotations[protocol.OwnerAnnotation] = r.cfg.Owner
 		obj.SetAnnotations(annotations)
 	}
-	recovering := r.mode == protocol.ModeRecover ||
-		(r.mode == protocol.ModePlan && r.req.PlanOf == protocol.ModeRecover)
-	rec := newRecorder(r.client, r.cfg.FieldManager, r.send, !recovering, r.req.ExpectKey)
-	rec.owner, rec.takeOver = r.cfg.Owner, r.req.TakeOver
-	rec.beforeWrite = func() error { return r.storePlan(ctx) }
-	rec.afterAnswer = func(obj *unstructured.Unstructured) error {
-		if err := r.stage("answered"); err != nil {
-			return err
+	if err := fitsStatus(superset(r.st.Inventory, objects)); err != nil {
+		return nil, failed(protocol.CauseTooLarge, err)
+	}
+	return objects, nil
+}
+
+// handedOver is who each object a request hands over is taken from.
+func handedOver(handovers []protocol.Handover) map[objectKey]string {
+	out := make(map[objectKey]string, len(handovers))
+	for _, h := range handovers {
+		e := InventoryEntry{
+			APIVersion: h.Object.APIVersion, Kind: h.Object.Kind, Namespace: h.Object.Namespace, Name: h.Object.Name,
 		}
-		return r.stage("answered " + obj.GetKind() + "/" + obj.GetName())
+		out[e.id()] = h.From
 	}
-	if r.mode == protocol.ModePlan {
-		return r.plan(ctx, rec, objects)
-	}
-	return r.apply(ctx, rec, objects)
+	return out
 }
 
 // plan dry-runs every object and every prune, and writes nothing.
-func (r *run) plan(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) (protocol.Event, error) {
+func (r *run) plan(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	for _, obj := range objects {
 		if err := rec.plan(ctx, obj); err != nil {
-			return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("%s: dry run: %v", refOf(obj), err))
+			return fmt.Errorf("%s: dry run: %w", refOf(obj), err)
 		}
 	}
-	if r.cfg.Prune {
-		if _, err := r.prune(ctx, r.st.Inventory, objects, true); err != nil {
-			return r.finish(ctx, protocol.PhaseFailed, err.Error())
-		}
+	if !r.cfg.Prune {
+		return nil
 	}
-	return r.finish(ctx, protocol.PhaseSucceeded, "")
+	_, err := r.prune(ctx, r.st.Inventory, objects, true)
+	return failed(protocol.CausePruneFailed, err)
 }
 
-func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) (protocol.Event, error) {
+func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	old := r.st.Inventory
 	// The superset first: a crash from here on leaves every object the folder dropped in the
 	// inventory, so the next apply still prunes it.
-	r.st.Inventory = superset(old, objects)
-	if err := r.save(ctx); err != nil {
-		return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("record inventory: %v", err))
+	if err := r.saveInventory(ctx, superset(old, objects)); err != nil {
+		return err
 	}
 	if err := r.stage("superset-stored"); err != nil {
-		return protocol.Event{}, err
+		return err
 	}
 
 	applyErr := r.applyStaged(ctx, rec, objects)
 	if err := r.stage("applied"); err != nil {
-		return protocol.Event{}, err
+		return err
 	}
-	r.st.Inventory = withUIDs(r.st.Inventory, objects, rec)
-	if applyErr != nil {
-		// Nothing is pruned after a failed write. The superset, with the uids learned, stays.
-		if err := r.save(ctx); err != nil {
-			applyErr = errors.Join(applyErr, err)
-		}
-		return r.finish(ctx, protocol.PhaseFailed, applyErr.Error())
-	}
-	if err := r.save(ctx); err != nil {
-		return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("record inventory: %v", err))
+	// Nothing is pruned after a failed write. The superset, with the uids learned, stays.
+	saveErr := r.saveInventory(ctx, withUIDs(r.st.Inventory, objects, rec))
+	if applyErr != nil || saveErr != nil {
+		return errors.Join(applyErr, saveErr)
 	}
 
 	inventory := built(objects, rec)
-	if r.cfg.Prune {
-		kept, err := r.prune(ctx, old, objects, false)
-		inventory = append(inventory, kept...)
-		if err != nil {
-			if errors.Is(err, errKilled) {
-				return protocol.Event{}, err
-			}
-			r.st.Inventory = inventory
-			_ = r.save(ctx)
-			return r.finish(ctx, protocol.PhaseFailed, err.Error())
-		}
+	if !r.cfg.Prune {
+		return r.saveInventory(ctx, inventory)
 	}
-	r.st.Inventory = inventory
-	if err := r.save(ctx); err != nil {
-		return r.finish(ctx, protocol.PhaseFailed, fmt.Sprintf("record inventory: %v", err))
+	kept, pruneErr := r.prune(ctx, old, objects, false)
+	if errors.Is(pruneErr, errKilled) {
+		return pruneErr
 	}
-	return r.finish(ctx, protocol.PhaseSucceeded, "")
+	saveErr = r.saveInventory(ctx, append(inventory, kept...))
+	return errors.Join(failed(protocol.CausePruneFailed, pruneErr), saveErr)
 }
 
-func (r *run) finish(ctx context.Context, phase protocol.Phase, reason string) (protocol.Event, error) {
+// saveInventory stores the inventory.
+func (r *run) saveInventory(ctx context.Context, inventory []InventoryEntry) error {
+	r.st.Inventory = inventory
+	if err := r.save(ctx); err != nil {
+		return failed(protocol.CauseStateNotStored, fmt.Errorf("record inventory: %w", err))
+	}
+	return nil
+}
+
+// finish ends the run, a success when err is nil, and sends its end.
+func (r *run) finish(ctx context.Context, err error) (protocol.Event, error) {
 	if r.dead.Load() {
 		return protocol.Event{}, errKilled
 	}
+	end := endOfRun(ctx, err)
 	if r.mode != protocol.ModePlan {
-		r.op.Phase, r.op.Reason = phase, reason
+		r.op = ended(r.op, end)
 		r.st.Operation = &r.op
 		r.saveEnd(ctx, r.st)
 	}
-	end := protocol.Event{Event: protocol.EventEnd, Phase: phase, Reason: reason}
 	r.send(end)
 	return end, nil
 }
@@ -525,7 +563,7 @@ func superset(old []InventoryEntry, objects []*unstructured.Unstructured) []Inve
 func withUIDs(entries []InventoryEntry, objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
 	uids := map[objectKey]string{}
 	for _, obj := range objects {
-		if uid := rec.uidOf(obj); uid != "" {
+		if uid := rec.appliedUID(obj); uid != "" {
 			uids[keyOf(obj)] = uid
 		}
 	}
@@ -542,7 +580,7 @@ func withUIDs(entries []InventoryEntry, objects []*unstructured.Unstructured, re
 func built(objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
 	out := make([]InventoryEntry, 0, len(objects))
 	for _, obj := range objects {
-		out = append(out, entryOf(obj, rec.uidOf(obj)))
+		out = append(out, entryOf(obj, rec.appliedUID(obj)))
 	}
 	return out
 }

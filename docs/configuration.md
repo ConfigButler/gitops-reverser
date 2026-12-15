@@ -198,7 +198,8 @@ Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` i
 | `path` | the repository's root | The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable |
 | `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply |
 | `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
-| `prune` | `false` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded; never a `Namespace` or a CRD |
+| `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded; never a `Namespace` or a CRD, and nothing when the folder is empty |
+| `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that comes from another branch or repository, or from a `FolderApplier` with another name |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 
@@ -2118,7 +2119,7 @@ mirrors the cluster as it finds it once they are back, so the part of the commit
 applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
 
 - **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
-  `FolderApplier` applies, the `path` of its folder, and its last `operation`. The claim is
+  `FolderApplier` applies, the `path` of its folder, whether it prunes, and its last `operation`. The claim is
   `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
   `UnsupportedSource`, `TokenNotFound` or `FolderApplyNotInstalled` otherwise, and each `GitTarget`
   naming it must write that repository and branch, inside that folder.
@@ -2133,12 +2134,22 @@ applied yet can be reverted in Git ([recovery](future/folder-apply-plan.md#recov
 - **One `FolderApplier` applies an object.** Each object it writes names it in the annotation
   `configbutler.ai/folder-applier: <namespace>/<name>`, which never reaches Git. An object without it, one
   created through the API for instance, is taken at the next apply. One that names another
-  `FolderApplier` fails the apply before anything beside it is written, and the message names the
-  owner; a prune leaves it alone. So two folders cannot share an object, through a common kustomize
-  base for instance. To move one, apply it from the new folder first and then drop it from the old: the
-  [request](future/folder-apply-protocol.md#apply) takes it over with `takeOver`, which GitOps Reverser
-  does not send yet, or remove the annotation by hand before the new folder is applied. The object is
-  never deleted in between.
+  `FolderApplier` fails the apply before anything beside it is written, and `status.operation` lists the
+  objects and their owners; a prune leaves it alone. So two folders cannot share an object, through a
+  common kustomize base for instance. To move one, name the old `FolderApplier` in the new one's
+  `takeOverFrom`, apply the new folder first, and then drop the object from the old. It is never
+  deleted in between.
+- **A field that leaves Git leaves the cluster.** An apply first takes over the fields `kubectl` set on
+  an object, when one of them is not in the folder, so a field somebody added with `kubectl edit` and a
+  commit then dropped is removed. The fields of any other manager stay, unless the installation names it
+  in `folderApply.overrideManagers`. What was set through the `scale` subresource always stays, so
+  `replicas` can be handed to an autoscaler by removing it from Git. Flux does the same.
+- **An apply that fails says why as a code**, in `status.operation.cause`: `BuildFailed`, `TooLarge`,
+  `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`, `StateNotStored` or
+  `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
+  [counts its runs](interpreting-metrics.md#folder-apply) by it.
+- **One folder holds about 3,000 objects**, and the files of one request 5.4 MiB. A larger folder fails
+  before anything of it is applied: give each part a `FolderApplier` of its own.
 - **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
   token, issued for the audience `folder-apply` and renewed by the kubelet. The applier asks the API
   server whose token it is, and whether RBAC lets that ServiceAccount `describe`, `apply` or `plan` this

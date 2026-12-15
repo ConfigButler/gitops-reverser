@@ -3,7 +3,8 @@
 package folderapply
 
 import (
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -12,6 +13,10 @@ import (
 )
 
 // Field paths are JSON pointers, as in package protocol.
+
+func sortedKeys[V any](m map[string]V) []string {
+	return slices.Sorted(maps.Keys(m))
+}
 
 // leaves calls fn for every leaf of obj: every value that is not a map, lists included.
 func leaves(prefix string, obj any, fn func(path string, value any)) {
@@ -63,10 +68,5 @@ func changedPaths(before, after *unstructured.Unstructured) []string {
 	for path := range values {
 		changed[path] = true
 	}
-	out := make([]string, 0, len(changed))
-	for p := range changed {
-		out = append(out, p)
-	}
-	sort.Strings(out)
-	return out
+	return sortedKeys(changed)
 }

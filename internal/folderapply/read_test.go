@@ -97,7 +97,7 @@ func stageReadCosts(t *testing.T, stage []*unstructured.Unstructured) (*readCost
 	t.Helper()
 	ctx := context.Background()
 	c, built := countingClient(t)
-	rec := newRecorder(c, DefaultFieldManager, func(protocol.Event) {}, true, nil)
+	rec := newRecorder(c, fieldManagerOf("test/web"), func(protocol.Event) {}, true, nil)
 	require.NoError(t, rec.listFor(ctx, stage))
 	for _, obj := range stage {
 		require.NotEmpty(t, rec.state(keyOf(obj)).readVersion, "%s is read", refOf(obj))
@@ -164,7 +164,7 @@ func TestStageRead_OneCRDInAClusterThatHoldsManyReadsThatCRDAlone(t *testing.T) 
 		applyAs(t, other, "someone-else")
 	}
 	applied := crd("one."+group, "Applied", 60)
-	applyAs(t, applied.DeepCopy(), DefaultFieldManager)
+	applyAs(t, applied.DeepCopy(), fieldManagerOf("test/web"))
 
 	built, metadataList, wholeList := stageReadCosts(t, []*unstructured.Unstructured{applied})
 	t.Logf("one CRD among %d+ in the cluster:", 41)
@@ -189,7 +189,7 @@ func TestStageRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T)
 	objects, err := buildFolder(toBytes(sizedFolder(ns, 75, 64)), "apps/web")
 	require.NoError(t, err)
 	for _, obj := range objects {
-		applyAs(t, obj.DeepCopy(), DefaultFieldManager)
+		applyAs(t, obj.DeepCopy(), fieldManagerOf("test/web"))
 	}
 
 	built, metadataList, wholeList := stageReadCosts(t, objects)

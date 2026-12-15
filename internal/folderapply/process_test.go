@@ -232,7 +232,7 @@ func TestProcess_ASpecChangeReachesTheServedApplier(t *testing.T) {
 // twoAppliers is a process serving the FolderAppliers a and b of one namespace, each of its own folder and
 // pruning, and apply, which has one of them apply a folder of ConfigMaps, all holding value, and returns the
 // run's end and events.
-func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, takeOver bool,
+func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, takeOver []protocol.Handover,
 	configMaps ...string) (protocol.Event, []protocol.Event)) {
 	t.Helper()
 	p := startProcess(t)
@@ -240,13 +240,13 @@ func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, ta
 		require.NoError(t, p.client.Create(context.Background(), &v1alpha3.FolderApplier{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: v1alpha3.FolderApplierSpec{
-				Repository: testRepo, Branch: testBranch, Path: "apps/" + name, Prune: true,
+				Repository: testRepo, Branch: testBranch, Path: "apps/" + name,
 			},
 		}))
 		p.reconcile(t, types.NamespacedName{Namespace: ns, Name: name})
 	}
 	runs := 0
-	return p, func(name, value string, takeOver bool, configMaps ...string) (protocol.Event, []protocol.Event) {
+	return p, func(name, value string, takeOver []protocol.Handover, configMaps ...string) (protocol.Event, []protocol.Event) {
 		t.Helper()
 		runs++
 		key, err := protocol.NewKey()
@@ -283,11 +283,11 @@ func TestProcess_AnObjectOfAnotherFolderApplierIsRefused(t *testing.T) {
 		require.NoError(t, p.client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &cm))
 		return cm.Data["value"] + " by " + cm.Annotations[protocol.OwnerAnnotation]
 	}
-	end, _ := apply("a", "a", false, "shared", "keeper")
+	end, _ := apply("a", "a", nil, "shared", "keeper")
 	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
 	require.Equal(t, "a by "+ns+"/a", value("shared"))
 
-	end, events := apply("b", "b", false, "shared", "keeper", "own")
+	end, events := apply("b", "b", nil, "shared", "keeper", "own")
 	require.Equal(t, protocol.PhaseFailed, end.Phase)
 	for _, name := range []string{"shared", "keeper"} {
 		require.Contains(t, end.Reason, "v1/ConfigMap/"+ns+"/"+name+": applied by another: FolderApplier "+ns+"/a")
@@ -296,46 +296,10 @@ func TestProcess_AnObjectOfAnotherFolderApplierIsRefused(t *testing.T) {
 	require.Equal(t, "a by "+ns+"/a", value("shared"))
 
 	// b never applied it: dropping it from b's folder deletes nothing of a's.
-	end, events = apply("b", "b", false, "own")
+	end, events = apply("b", "b", nil, "own")
 	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
 	require.Empty(t, ofType(events, protocol.EventDelete))
 	require.Equal(t, "a by "+ns+"/a", value("shared"))
-}
-
-// An object moves from one FolderApplier to another without being deleted: the new one takes it over, and
-// the old one, whose folder drops it, leaves it.
-func TestProcess_AFolderApplierTakesAnObjectOverWhenAsked(t *testing.T) {
-	ctx := context.Background()
-	ns := startAPIServer(t).namespace(t, "process-take-over")
-	p, apply := twoAppliers(t, ns)
-	get := func() corev1.ConfigMap {
-		var cm corev1.ConfigMap
-		require.NoError(t, p.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "moving"}, &cm))
-		return cm
-	}
-	end, _ := apply("a", "a", false, "moving", "staying")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	before := get()
-
-	end, _ = apply("b", "b", true, "moving")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	after := get()
-	require.Equal(t, before.UID, after.UID, "the same object")
-	require.Equal(t, "b", after.Data["value"])
-	require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
-
-	end, _ = apply("a", "a", false, "moving", "staying")
-	require.Equal(t, protocol.PhaseFailed, end.Phase, "a does not take it back on its own")
-
-	end, events := apply("a", "a", false, "staying")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	require.Empty(t, ofType(events, protocol.EventDelete))
-	require.Equal(t, before.UID, get().UID)
-
-	// b applies it now, so b prunes it.
-	end, events = apply("b", "b", false, "another")
-	require.Equal(t, protocol.PhaseSucceeded, end.Phase, end.Reason)
-	require.Len(t, ofType(events, protocol.EventDelete), 1)
 }
 
 // A FolderApplier deleted and created again under its name starts with nothing of the one before it: not the

@@ -24,7 +24,6 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/judge"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
-	"github.com/ConfigButler/gitops-reverser/internal/sanitize"
 )
 
 // faults sits between the applier's client and the API server, and breaks the requests its rules
@@ -116,21 +115,16 @@ func neverLeavesWhile(then func()) func(http.RoundTripper, *http.Request) (*http
 	}
 }
 
-// refusedWith answers the write with an API status, storing nothing.
-func refusedWith(
-	code int32,
-	reason metav1.StatusReason,
-) func(http.RoundTripper, *http.Request) (*http.Response, error) {
-	return func(_ http.RoundTripper, req *http.Request) (*http.Response, error) {
-		body, _ := json.Marshal(metav1.Status{
-			TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
-			Status:   metav1.StatusFailure, Code: code, Reason: reason, Message: "refused by the test",
-		})
-		return &http.Response{
-			StatusCode: int(code), Header: http.Header{"Content-Type": []string{"application/json"}},
-			Body: io.NopCloser(bytes.NewReader(body)), Request: req,
-		}, nil
-	}
+// forbidden refuses the write, storing nothing.
+func forbidden(_ http.RoundTripper, req *http.Request) (*http.Response, error) {
+	body, _ := json.Marshal(metav1.Status{
+		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure,
+		Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "refused by the test",
+	})
+	return &http.Response{
+		StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": []string{"application/json"}},
+		Body: io.NopCloser(bytes.NewReader(body)), Request: req,
+	}, nil
 }
 
 // withFaults gives the fixture's applier a client that goes through f.
@@ -206,12 +200,19 @@ func (o *operatorSide) observe(ev watch.Event) {
 	o.judge.Observe(ev.Type, asMirrored(u))
 }
 
-// asMirrored is the object as the operator hands it to its judge: without what it keeps out of Git.
+// asMirrored is the object as the operator hands it to its judge: without what it keeps out of Git, and with
+// what names the version.
 func asMirrored(u *unstructured.Unstructured) *unstructured.Unstructured {
-	out := sanitize.Sanitize(u)
-	out.SetUID(u.GetUID())
-	out.SetResourceVersion(u.GetResourceVersion())
-	out.SetDeletionTimestamp(u.GetDeletionTimestamp())
+	out := u.DeepCopy()
+	out.SetManagedFields(nil)
+	out.SetOwnerReferences(nil)
+	annotations := out.GetAnnotations()
+	delete(annotations, protocol.OwnerAnnotation)
+	delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+	out.SetAnnotations(annotations)
+	for _, path := range [][]string{{"status"}, {"metadata", "generation"}, {"metadata", "creationTimestamp"}} {
+		unstructured.RemoveNestedField(out.Object, path...)
+	}
 	return out
 }
 

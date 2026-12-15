@@ -70,6 +70,34 @@ func TestJudge_AWatchEventThatOvertakesItsPlanIsHeld(t *testing.T) {
 	require.Equal(t, RuleInSet, v.Rule)
 }
 
+// The applier writes an object twice when it takes another manager's fields over first. The watch can deliver
+// both versions before the report has said a word: the take's line must not let the second one go as an edit.
+func TestJudge_ATakeHoldsTheObjectUntilItsWriteIsReported(t *testing.T) {
+	r := &recorded{}
+	j := New(r.add)
+	j.BeginAll("run-1", nil)
+	j.Observe(watch.Modified, version("11", "red"))
+	j.Observe(watch.Modified, version("12", "green"))
+	j.Report(
+		protocol.Event{Event: protocol.EventPlan, Object: &settings, Action: protocol.ActionTake, ReadVersion: "10"},
+	)
+	j.Report(
+		protocol.Event{Event: protocol.EventTake, Object: &settings, UID: "uid-1", ReadVersion: "10", Version: "11"},
+	)
+	require.Empty(t, r.verdicts, "held until the object's own write is reported")
+	j.Report(
+		protocol.Event{Event: protocol.EventPlan, Object: &settings, Action: protocol.ActionApply, ReadVersion: "11"},
+	)
+	j.Report(
+		protocol.Event{Event: protocol.EventWrite, Object: &settings, UID: "uid-1", ReadVersion: "11", Version: "12"},
+	)
+	require.Len(t, r.verdicts, 2)
+	for _, v := range r.verdicts {
+		require.Equal(t, AuthorApplier, v.Author, v.Version)
+		require.Equal(t, RuleInSet, v.Rule)
+	}
+}
+
 func TestJudge_AnAnswerKeptUntilItsEventArrives(t *testing.T) {
 	r := &recorded{}
 	j := New(r.add)

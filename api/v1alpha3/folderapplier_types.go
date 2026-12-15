@@ -13,6 +13,12 @@ import (
 // it applied, the operation it ran last, and the plan of that operation,
 // stored before any write the plan announces.
 
+// Prunes reports whether an apply deletes the objects that left the folder: spec.prune, true when
+// it is omitted.
+func (a *FolderApplier) Prunes() bool {
+	return a.Spec.Prune == nil || *a.Spec.Prune
+}
+
 // FolderApplierDefaultTimeout is how long one apply may take when spec.timeout
 // is omitted.
 const FolderApplierDefaultTimeout = "5m"
@@ -49,9 +55,10 @@ type FolderApplierSpec struct {
 	Branch string `json:"branch"`
 
 	// Path is the folder of the repository this applier applies, relative to
-	// its root, read as Flux reads a Kustomization's spec.path: a folder with
-	// a kustomization.yaml is built by kustomize, any other is every object
-	// of its YAML and JSON files, below it included. Omitted, the root.
+	// its root, read as Flux reads a Kustomization's spec.path: kustomize
+	// builds it, and for a folder without a kustomization.yaml one is
+	// generated that lists every YAML file below it, and every folder below
+	// it that has one. Omitted, the root.
 	// Immutable: delete and recreate the FolderApplier to change it.
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
@@ -78,10 +85,30 @@ type FolderApplierSpec struct {
 	// Prune deletes the objects an earlier apply applied that the folder no
 	// longer holds, once every write of an apply succeeded. An object that no
 	// longer names this FolderApplier in its configbutler.ai/folder-applier
-	// annotation is left alone. A Namespace and a CustomResourceDefinition are
-	// never deleted. Defaults to false.
+	// annotation is left alone, and so is one annotated
+	// configbutler.ai/prune: disabled, or one that Flux or Argo CD marks as its
+	// own. A Namespace and a CustomResourceDefinition are never deleted, and
+	// nothing is when the folder holds no object. Defaults to true.
 	// +optional
-	Prune bool `json:"prune,omitempty"`
+	// +kubebuilder:default=true
+	Prune *bool `json:"prune,omitempty"`
+
+	// Why a person names the owner: a conflict alone does not say whether the
+	// object moved or two folders hold it by mistake. GitOps Reverser hands over
+	// what its own branch proves; this is for what no branch shows.
+
+	// TakeOverFrom names other FolderAppliers whose objects this one may take,
+	// each as "<namespace>/<name>". An apply fails before it changes an object
+	// that another FolderApplier applies, unless that one is named here. Use it
+	// for an object that comes from another branch or repository, or from a
+	// FolderApplier that was renamed, and remove the name once the objects
+	// have moved. Omitted, none.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=317
+	// +kubebuilder:validation:items:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$"
+	TakeOverFrom []string `json:"takeOverFrom,omitempty"`
 }
 
 // FolderApplierObjectRef names one object the applier applied, or is about
@@ -143,10 +170,48 @@ type FolderApplierOperation struct {
 	// +kubebuilder:validation:MaxLength=16
 	Phase string `json:"phase"`
 
-	// Reason says why a run failed.
+	// Cause is the code of a run that did not succeed:
+	//
+	// - "BuildFailed": the folder does not build, or holds an object that is
+	//   still encrypted.
+	// - "TooLarge": the folder holds more objects than this status can.
+	// - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
+	//   lists them.
+	// - "WriteRefused": the API server refused a write, or a read it needs, or
+	//   an object is being deleted.
+	// - "NoAnswer": the API server did not answer.
+	// - "PruneFailed": every write succeeded, and a delete did not.
+	// - "TimedOut": spec.timeout ran out, or a Namespace or a
+	//   CustomResourceDefinition was not ready in time.
+	// - "StateNotStored": this status could not be written before a write.
+	// - "Interrupted": the applier stopped in the run.
+	// +optional
+	// +kubebuilder:validation:MaxLength=32
+	Cause string `json:"cause,omitempty"`
+
+	// Reason says in words why a run did not succeed.
 	// +optional
 	// +kubebuilder:validation:MaxLength=32768
 	Reason string `json:"reason,omitempty"`
+
+	// OwnedByAnother lists the objects a run refused, since another
+	// FolderApplier applies them.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=10000
+	OwnedByAnother []FolderApplierOwnedObject `json:"ownedByAnother,omitempty"`
+}
+
+// FolderApplierOwnedObject is an object another FolderApplier applies.
+type FolderApplierOwnedObject struct {
+	// Object is the object.
+	// +required
+	Object FolderApplierObjectRef `json:"object"`
+
+	// Owner is the FolderApplier that applies it, as "<namespace>/<name>".
+	// +required
+	// +kubebuilder:validation:MaxLength=317
+	Owner string `json:"owner"`
 }
 
 // FolderApplierPlanEntry is what the operation planned for one object,
@@ -156,8 +221,8 @@ type FolderApplierPlanEntry struct {
 	// +required
 	Object FolderApplierObjectRef `json:"object"`
 
-	// Action is what the apply does to it: "apply", "create", "update",
-	// "unchanged", "prune" or "skip".
+	// Action is what the apply does to it: "take" while it takes over the
+	// fields another manager holds, then "apply", "create", "prune" or "skip".
 	// +required
 	// +kubebuilder:validation:MaxLength=16
 	Action string `json:"action"`
@@ -172,6 +237,12 @@ type FolderApplierPlanEntry struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	ReadVersion string `json:"readVersion,omitempty"`
+
+	// TakenUID is the object's uid when the applier made readVersion itself,
+	// by taking over the fields another manager held, before the write.
+	// +optional
+	// +kubebuilder:validation:MaxLength=36
+	TakenUID string `json:"takenUID,omitempty"`
 
 	// Expect maps each field the apply sets to the value it leaves there, a
 	// long value or a Secret's as a keyed hash. Empty when the apply sent no
@@ -236,8 +307,8 @@ type FolderApplierStatus struct {
 //
 // Every object it writes names it in the annotation
 // configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
-// before it changes an object that names another FolderApplier. Remove the
-// annotation to let the next one that applies the object have it.
+// before it changes an object that names another FolderApplier, unless
+// spec.takeOverFrom names that one.
 type FolderApplier struct {
 	metav1.TypeMeta `json:",inline"`
 

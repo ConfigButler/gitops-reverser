@@ -70,12 +70,19 @@ func stateOf(status v1alpha3.FolderApplierStatus) State {
 	if op := status.Operation; op != nil {
 		st.Operation = &protocol.Operation{
 			ID: op.ID, Commit: op.Commit, Mode: protocol.Mode(op.Mode), Phase: protocol.Phase(op.Phase),
-			Reason: op.Reason,
+			Cause: protocol.Cause(op.Cause), Reason: op.Reason,
+		}
+		for _, o := range op.OwnedByAnother {
+			st.Operation.OwnedByAnother = append(st.Operation.OwnedByAnother,
+				protocol.OwnedObject{Object: protocolRef(o.Object), Owner: o.Owner})
 		}
 	}
 	for _, p := range status.Plan {
-		ref := protocol.ObjectRef{
-			APIVersion: p.Object.APIVersion, Kind: p.Object.Kind, Namespace: p.Object.Namespace, Name: p.Object.Name,
+		ref := protocolRef(p.Object)
+		if p.TakenUID != "" {
+			st.Plan = append(st.Plan, protocol.Event{
+				Event: protocol.EventTake, Object: &ref, UID: p.TakenUID, Version: p.ReadVersion,
+			})
 		}
 		st.Plan = append(st.Plan, protocol.Event{
 			Event: protocol.EventPlan, Object: &ref, Action: protocol.Action(p.Action), Reason: p.Reason,
@@ -99,20 +106,38 @@ func setState(status *v1alpha3.FolderApplierStatus, st State) {
 	status.Operation = nil
 	if op := st.Operation; op != nil {
 		status.Operation = &v1alpha3.FolderApplierOperation{
-			ID: op.ID, Commit: op.Commit, Mode: string(op.Mode), Phase: string(op.Phase), Reason: op.Reason,
+			ID: op.ID, Commit: op.Commit, Mode: string(op.Mode), Phase: string(op.Phase), Cause: string(op.Cause),
+			Reason: op.Reason,
+		}
+		for _, o := range op.OwnedByAnother {
+			status.Operation.OwnedByAnother = append(status.Operation.OwnedByAnother,
+				v1alpha3.FolderApplierOwnedObject{Object: statusRef(o.Object), Owner: o.Owner})
 		}
 	}
 	status.Plan = nil
+	taken := "" // of the plan that follows (planLog.events)
 	for _, ev := range st.Plan {
 		if ev.Object == nil {
 			continue
 		}
+		if ev.Event == protocol.EventTake {
+			taken = ev.UID
+			continue
+		}
 		status.Plan = append(status.Plan, v1alpha3.FolderApplierPlanEntry{
-			Object: v1alpha3.FolderApplierObjectRef{
-				APIVersion: ev.Object.APIVersion, Kind: ev.Object.Kind,
-				Namespace: ev.Object.Namespace, Name: ev.Object.Name,
-			},
-			Action: string(ev.Action), Reason: ev.Reason, ReadVersion: ev.ReadVersion, Expect: ev.Expect,
+			Object: statusRef(*ev.Object), Action: string(ev.Action), Reason: ev.Reason, ReadVersion: ev.ReadVersion,
+			TakenUID: taken, Expect: ev.Expect,
 		})
+		taken = ""
 	}
+}
+
+func statusRef(r protocol.ObjectRef) v1alpha3.FolderApplierObjectRef {
+	return v1alpha3.FolderApplierObjectRef{
+		APIVersion: r.APIVersion, Kind: r.Kind, Namespace: r.Namespace, Name: r.Name,
+	}
+}
+
+func protocolRef(r v1alpha3.FolderApplierObjectRef) protocol.ObjectRef {
+	return protocol.ObjectRef{APIVersion: r.APIVersion, Kind: r.Kind, Namespace: r.Namespace, Name: r.Name}
 }
