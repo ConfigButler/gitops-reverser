@@ -14,11 +14,12 @@ import (
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 )
 
-// Applying back requires audit (docs/architecture.md, "Audit decides who wrote a version"). A write
-// by the applier is never an edit, and only an audit fact joined on the object's uid and version says
-// that a write is the applier's. Without the facts, every write the applier makes would be mirrored
-// as an edit, the revert of an edit made during an apply included, and Git would lose that edit. So
-// an applier claim asks for no apply for a GitTarget whose source cluster sends no audit facts.
+// Applying back requires audit (docs/architecture.md, "Audit decides who wrote a version"), whichever
+// applier it is: an applier claim asks for no apply for a GitTarget whose source cluster sends no audit
+// facts. A write by the applier is never an edit, and for Flux and Argo CD only an audit fact joined on
+// the object's uid and version says that a write is the applier's. Without the facts, every write they
+// make would be mirrored as an edit, the revert of an edit made during an apply included, and Git would
+// lose that edit. A FolderApplier lists its writes (applier_reports.go); the facts name who made an edit.
 //
 // The evidence is the KubeProvider's AuditFactsReceived condition: a latch that turns True once a
 // fact arrives on its audit route, and is absent when author attribution is off. Whether the facts
@@ -53,9 +54,9 @@ func AuditForApplyingOf(provider *configv1alpha3.KubeProvider) AuditForApplying 
 	switch {
 	case cond == nil:
 		return AuditForApplying{Off: true, Message: fmt.Sprintf("applying back needs the audit facts of "+
-			"KubeProvider %s, and author attribution is off: no fact can name the applier's writes, so each "+
-			"would be mirrored as an edit. Turn author attribution on, and send this cluster's audit events "+
-			"at RequestResponse level for the types the folder holds", key)}
+			"KubeProvider %s, and author attribution is off: no fact can name who made a write. Turn author "+
+			"attribution on, and send this cluster's audit events at RequestResponse level for the types the "+
+			"folder holds", key)}
 	case cond.Status == metav1.ConditionTrue && provider.Status.AuditRoute == provider.AuditRoute():
 		// Earned on the route in use: one repointed keeps the old proof until it is reconciled.
 		return AuditForApplying{Arrives: true}

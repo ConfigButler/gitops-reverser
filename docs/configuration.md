@@ -183,7 +183,7 @@ The `FolderApplier` applies only when asked, and answers what it applies. See [f
 
 | Field | Default | What it does |
 |---|---|---|
-| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. It needs no audit route |
+| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. No apply is asked for until audit facts arrive |
 | `folderApplierRef` | **required** | The `FolderApplier` to ask, by `name`, in this namespace, which must be in the `applierNamespaces` the `KubeProvider` gives it, as it is by default. Where folder-apply is served is the installation's to say, not the claim's. Immutable |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
 
@@ -2160,9 +2160,13 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   there is no key or `Secret` to create or rotate. The applier runs in the same cluster as GitOps
   Reverser.
 
-The answer to an apply lists every version it wrote, and the branch worker tells its writes from edits by
-that list, not by audit. Its `KubeProvider` needs no audit route: without one, an edit is still
-mirrored, without its author. While an apply runs, the edits made in its folders are held, for 5 minutes
+**Audit has to work, as for Flux and Argo CD.** Until the `GitTarget`'s `KubeProvider` has received
+audit facts, the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied
+([how to set it up](attribution-setup-guide.md)). Audit names who made an edit. Which writes are the
+applier's is told by the answer to an apply, which lists every version it wrote, so
+`ApplierIdentityUnknown` does not apply here.
+
+While an apply runs, the edits made in its folders are held, for 5 minutes
 at most, and mirrored once it has ended. A `CommitRequest` made meanwhile waits for that too, with the
 `Reconciling` reason `WaitingForApply`, and its `attachTimeout` counts from there.
 

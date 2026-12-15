@@ -292,10 +292,9 @@ func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWri
 // mayAskApplier reports whether a GitTarget may have its applier claim's applier asked to apply. The
 // dispatcher refuses an attempt for a GitTarget its providers do not admit: listed, it would make the
 // worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
-// that cannot go. And applying back requires audit (audit_required.go): without the facts no write
-// can be told to be the applier's. An applier that says what it wrote needs neither audit nor a
-// username: that tells its writes from edits (applier_reports.go). The GitTarget's
-// ApplierClaimReady condition says why it is left out.
+// that cannot go. And applying back requires audit (audit_required.go), whichever applier it is. One
+// that says what it wrote needs no username: that list tells its writes from edits
+// (applier_reports.go). The GitTarget's ApplierClaimReady condition says why it is left out.
 //
 // It returns who the applier writes as, as it was checked: the listing keeps that same reading.
 func (w *BranchWorker) mayAskApplier(
@@ -310,8 +309,7 @@ func (w *BranchWorker) mayAskApplier(
 			return ApplierWriters{}, false, nil
 		}
 	}
-	reports := ReportsWrites(applierClaim.ApplierKind())
-	if w.auditForApplying != nil && !reports {
+	if w.auditForApplying != nil {
 		audit, err := w.auditForApplying(ctx, w.Client, target)
 		if err != nil {
 			return ApplierWriters{}, false,
@@ -321,7 +319,7 @@ func (w *BranchWorker) mayAskApplier(
 			return ApplierWriters{}, false, nil
 		}
 	}
-	if reports {
+	if ReportsWrites(applierClaim.ApplierKind()) {
 		// Listed from the first pass after a start, before its claim read anything: a run an
 		// earlier process asked for is followed before the first live event (apply_recovery.go).
 		return ApplierWriters{}, true, nil

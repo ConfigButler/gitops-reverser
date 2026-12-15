@@ -333,7 +333,7 @@ kinds:
         doc: >-
           The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own
           namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace.
-          It needs no audit route
+          No apply is asked for until audit facts arrive
       - path: folderApplierRef
         doc: >-
           The `FolderApplier` to ask, by `name`, in this namespace, which must be in the

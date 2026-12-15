@@ -13,24 +13,24 @@ import (
 )
 
 // folder-apply (cmd/folder-apply), deployed beside the operator where --folder-apply-url names it, applying
-// the folder of a GitTarget that mirrors through a KubeProvider no audit fact reaches: its audit route is its default,
-// which the cluster's API server never posts under. The FolderApplyClaim presents GitOps Reverser's
-// ServiceAccount token, which the applier checks with a TokenReview and a SubjectAccessReview. The
-// applier lists every write an apply made, and that list, not audit, tells its writes from edits:
+// the folder of a GitTarget that mirrors through the install's KubeProvider, whose audit route the cluster's API
+// server posts to. The FolderApplyClaim presents GitOps Reverser's ServiceAccount token, which the applier
+// checks with a TokenReview and a SubjectAccessReview. The applier lists every write an apply made, and that
+// list tells its writes from edits. Audit names who made an edit:
 //
 //   - a commit pushed to Git is applied, and the object the applier creates is not taken for an
 //     object created through the API (which would ask for one more apply, to adopt it);
-//   - an edit made through the API is mirrored to Git;
+//   - an edit made through the API is mirrored to Git, as a commit by the person who made it;
 //   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
 //   - a commit the API server refuses fails the apply and says why, and the next good commit is applied;
-//   - an object whose file leaves Git leaves the cluster.
+//   - an object whose file leaves Git leaves the cluster;
+//   - on a cluster whose audit events do not arrive, nothing is applied, and the GitTarget says why.
 //
 // It is also the demo of folder-apply (docs/future/folder-apply-plan.md, "Seeing it work"): it prints what Git and
 // the cluster hold after each step.
-var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Ordered, func() {
+var _ = Describe("Manager folder-apply", Label("manager", "folder-apply", "audit-consumer"), Ordered, func() {
 	const (
 		providerName = "folder-apply-git"
-		kubeProvider = "folder-apply-no-audit"
 		destName     = "folder-apply-dest"
 		ruleName     = "folder-apply-rule"
 		claimName    = "folder-apply-claim"
@@ -73,7 +73,24 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		)
 	}
 
+	// Everyone edits as somebody, so the audit facts have a person to name.
+	alice := author{user: "alice"}
+	edit := func(color string) {
+		GinkgoHelper()
+		alice.kubectl(testNs, "", "patch", "configmap", pushedName, "--type=merge", "-p",
+			fmt.Sprintf(`{"data":{"color":%q}}`, color))
+	}
+	// lastAuthor is who wrote the last commit that changed path.
+	lastAuthor := func(g Gomega, path string) string {
+		out, err := gitRun(repo.CheckoutDir, "log", "-1", "--format=%an", "origin/main", "--", path)
+		g.Expect(err).NotTo(HaveOccurred(), out)
+		return strings.TrimSpace(out)
+	}
+
 	BeforeAll(func() {
+		if configuredAuthorModeEnabled() {
+			Skip("watch-first configured-author mode has no audit facts, which applying back requires")
+		}
 		testNs = testNamespaceFor("manager-folder-apply")
 		_, _ = kubectlRun("create", "namespace", testNs)
 
@@ -86,9 +103,9 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		verifyResourceStatus("gitprovider", providerName, testNs, "True", "Succeeded", "")
 		configureRepoOriginWithCredentials(repo, testNs)
 
-		By("declaring a KubeProvider no audit fact reaches")
-		writeKubeConfigSecret(testNs, kubeProvider, "value", sameClusterKubeConfig())
-		applyKubeProviderWithoutAudit(testNs, kubeProvider)
+		By("the cluster's audit facts arrive")
+		verifyResourceCondition("kubeprovider", e2eKubeProviderName, resolveE2ENamespace(),
+			"AuditFactsReceived", "True", "", "")
 
 		By("running folder-apply, and the FolderApplier object of the GitTarget's folder")
 		deployFolderApply(testNs)
@@ -97,6 +114,9 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 	})
 
 	AfterAll(func() {
+		if configuredAuthorModeEnabled() {
+			return
+		}
 		cleanupWatchRule(ruleName, testNs)
 		cleanupGitTarget(destName, testNs)
 		cleanupNamespacedResource(testNs, folderApplyClaimResource, claimName)
@@ -106,10 +126,10 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		cleanupNamespace(testNs)
 	})
 
-	It("is Configured on a cluster without audit, and applies the tip when first named", func() {
-		By("mirroring a first API edit through the KubeProvider without audit")
-		Expect(applyGitTargetForKubeProvider(testNs, destName, providerName, gitPath, testNs, kubeProvider)).
-			Error().NotTo(HaveOccurred(), "failed to apply the GitTarget")
+	It("applies the tip when a GitTarget first names its claim", func() {
+		By("mirroring a first API edit")
+		Expect(applyGitTargetForKubeProvider(testNs, destName, providerName, gitPath, resolveE2ENamespace(),
+			e2eKubeProviderName)).Error().NotTo(HaveOccurred(), "failed to apply the GitTarget")
 		Expect(applyFromTemplate("test/e2e/templates/manager/watchrule-resources.tmpl", struct {
 			Name, Namespace, DestinationName, Resources string
 		}{Name: ruleName, Namespace: testNs, DestinationName: destName, Resources: `"configmaps"`},
@@ -121,7 +141,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply"), Order
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
 		By("creating a FolderApplyClaim no GitTarget names: it is Ready, and asks nothing")
-		createFolderApplyClaim(testNs, claimName, applierName, kubeProvider)
+		createFolderApplyClaim(testNs, claimName, applierName, resolveE2ENamespace(), e2eKubeProviderName)
 		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Ready", "True", "NotReferenced", "")
 		Expect(readFolderApplierOperation(Default, testNs)).To(Equal("||"), "no run was asked for")
 
@@ -188,23 +208,21 @@ data:
 		show()
 	})
 
-	It("mirrors an edit made through the API to the object it applied", func() {
-		_, err := kubectlRunInNamespace(testNs, "patch", "configmap", pushedName, "--type=merge", "-p",
-			`{"data":{"color":"blue"}}`)
-		Expect(err).NotTo(HaveOccurred())
+	It("mirrors an edit made through the API to the object it applied, by the person who made it", func() {
+		edit("blue")
 		Eventually(func(g Gomega) {
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			out, err := gitRun(repo.CheckoutDir, "show", "origin/main:"+gitPath+"/pushed.yaml")
 			g.Expect(err).NotTo(HaveOccurred(), out)
 			g.Expect(out).To(ContainSubstring("color: blue"))
 			g.Expect(out).NotTo(ContainSubstring("configbutler.ai/folder-applier"), "the owner's mark stays out of Git")
+			g.Expect(lastAuthor(g, gitPath+"/pushed.yaml")).To(Equal(alice.user))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 		show()
 	})
 
 	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
-	// are ServiceAccounts, which are applied before the ConfigMap that is edited, and which the GitTarget does not
-	// watch: without audit, each event it does watch waits out --author-attribution-grace.
+	// are ServiceAccounts, which are applied before the ConfigMap that is edited.
 	It("keeps an edit made while an apply writes the older value over it", func() {
 		By("pushing a commit with many more objects")
 		var many []string
@@ -223,9 +241,7 @@ data:
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			g.Expect(isAncestor(repo.CheckoutDir, pushed, parts[1])).To(BeTrue(), "the apply of the commit pushed")
 		}, 3*time.Minute, 200*time.Millisecond).Should(Succeed())
-		_, err := kubectlRunInNamespace(testNs, "patch", "configmap", pushedName, "--type=merge", "-p",
-			`{"data":{"color":"red"}}`)
-		Expect(err).NotTo(HaveOccurred())
+		edit("red")
 		Expect(readFolderApplierOperation(Default, testNs)).To(HaveSuffix("|Running"),
 			"the edit was made during the apply")
 
@@ -235,6 +251,7 @@ data:
 		By("Git gets the edit, and a Repair puts it back on the cluster")
 		Eventually(func(g Gomega) {
 			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
+			g.Expect(lastAuthor(g, gitPath+"/pushed.yaml")).To(Equal(alice.user))
 			g.Expect(color(g)).To(Equal("red"))
 			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
 			g.Expect(op.Reason).To(Equal("Repair"))
@@ -304,6 +321,59 @@ data:
 			g.Expect(gitShowFiles(repo.CheckoutDir)).NotTo(ContainSubstring("pushed.yaml"), "it is not written back")
 		}, 10*time.Second, 2*time.Second).Should(Succeed())
 		show()
+	})
+
+	// The same folder-apply and the same repository, with a KubeProvider whose audit route nobody posts under.
+	It("applies nothing on a cluster whose audit events do not arrive, and says so", func() {
+		const (
+			silent        = "folder-apply-no-audit"
+			unauditedPath = "apps/folder-apply-no-audit"
+			waiting       = "folder-apply-waiting"
+		)
+		writeKubeConfigSecret(testNs, silent, "value", sameClusterKubeConfig())
+		applyKubeProviderWithoutAudit(testNs, silent)
+		applyFolderApplier(testNs, silent, repo.RepoURLHTTP, "main", unauditedPath)
+		createFolderApplyClaim(testNs, silent, silent, testNs, silent)
+		Expect(applyGitTargetForKubeProvider(testNs, silent, providerName, unauditedPath, testNs, silent)).
+			Error().NotTo(HaveOccurred(), "failed to apply the GitTarget")
+		DeferCleanup(func() {
+			cleanupGitTarget(silent, testNs)
+			cleanupNamespacedResource(testNs, folderApplyClaimResource, silent)
+			cleanupNamespacedResource(testNs, "folderapplier", silent)
+		})
+		nameApplierClaim(testNs, silent, "FolderApplyClaim", silent, "")
+
+		By("the claim is Configured, and the GitTarget is blocked")
+		verifyResourceCondition(folderApplyClaimResource, silent, testNs, "Configured", "True", "Succeeded", "")
+		verifyResourceCondition("gittarget", silent, testNs, "ApplierClaimReady", "False", "AuditRequired",
+			testNs+"."+silent)
+		why, err := kubectlRunInNamespace(testNs, "get", "gittarget", silent, "-o",
+			`jsonpath={range .status.conditions[?(@.type=="ApplierClaimReady")]}{.reason}: {.message}{end}`)
+		Expect(err).NotTo(HaveOccurred())
+		GinkgoWriter.Printf("\n  the GitTarget says: %s\n\n", strings.TrimSpace(why))
+
+		By("a commit pushed to its folder is not applied, where the audited folder's is")
+		pushed := pushFilesFromOutside(repo, map[string]string{
+			unauditedPath + "/waiting.yaml": fmt.Sprintf(
+				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: %s\n", waiting, testNs),
+		}, "e2e: another writer adds an object to the folder without audit")
+		applyConfigMap(testNs, "folder-apply-seventh-edit")
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, silent).Token).To(BeEmpty())
+			run, err := kubectlRunInNamespace(testNs, "get", "folderapplier", silent, "-o",
+				"jsonpath={.status.operation.id}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(run)).To(BeEmpty(), "no run was asked for")
+			out, err := kubectlRunInNamespace(testNs, "get", "configmap", waiting, "--ignore-not-found", "-o", "name")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(BeEmpty())
+		}, 20*time.Second, 2*time.Second).Should(Succeed())
 	})
 
 	// Who may ask is RBAC and nothing else: with the grant gone the applier refuses the same token, and
@@ -514,8 +584,8 @@ spec:
 }
 
 // createFolderApplyClaim creates the FolderApplyClaim name in namespace, for the FolderApplier applier,
-// through the KubeProvider kubeProvider of namespace.
-func createFolderApplyClaim(namespace, name, applier, kubeProvider string) {
+// through the KubeProvider kubeProvider of providerNamespace.
+func createFolderApplyClaim(namespace, name, applier, providerNamespace, kubeProvider string) {
 	GinkgoHelper()
 	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
 kind: FolderApplyClaim
@@ -525,9 +595,10 @@ metadata:
 spec:
   kubeProviderRef:
     name: %s
+    namespace: %s
   folderApplierRef:
     name: %s
-`, name, namespace, kubeProvider, applier)
+`, name, namespace, kubeProvider, providerNamespace, applier)
 	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
 	Expect(err).NotTo(HaveOccurred(), "failed to create FolderApplyClaim %s/%s", namespace, name)
 }

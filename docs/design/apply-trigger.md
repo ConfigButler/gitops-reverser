@@ -783,8 +783,8 @@ reason, `CatchUp` included, as Flux and Argo CD do. It speaks the
   dependency graph as a Flux `Kustomization` of that path.
 - **Completion.** The request is answered once the apply has ended. A request whose answer was lost, or
   one recovered after a restart, is asked again unless the applier's record says it ran.
-- **Its writes** are told from edits by that answer, which lists the version each write made. No audit
-  route is needed; audit, where there is one, names an edit's author.
+- **Its writes** are told from edits by that answer, which lists the version each write made. Audit is
+  required as for the other two, and names an edit's author.
 - **It holds nothing.** No finalizer, no `InControl`: the `FolderApplier` applies only when asked.
 
 The kind is for GitOps Reverser's own applier only. A kind for other tools can come back if a

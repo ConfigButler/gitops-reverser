@@ -223,7 +223,9 @@ stateDiagram-v2
     Edit --> [*]: mirrored
 ```
 
-The reasons are in [the plan](folder-apply-plan.md#telling-the-appliers-writes-from-edits).
+The reasons are in [the plan](folder-apply-plan.md#telling-the-appliers-writes-from-edits). Audit does not
+decide this, but it has to work: it names the author of an edit, and without its facts no apply is asked
+for (`ApplierClaimReady=False`, reason `AuditRequired`).
 
 ## When something stops
 

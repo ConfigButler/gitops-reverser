@@ -21,16 +21,18 @@ import (
 type FolderApplyClaimSpec struct {
 	// Why a KubeProvider for an applier reached over HTTP: the FolderApplier
 	// writes the cluster it applies to, and that cluster's KubeProvider decides
-	// who may have an applier write it (allowedApplierClaims). No audit route is
-	// needed: the FolderApplier lists what an apply wrote, and that list tells its
+	// who may have an applier write it (allowedApplierClaims). Its audit facts name
+	// who made an edit; the list of what an apply wrote tells the FolderApplier's
 	// writes from edits.
 
 	// KubeProviderRef names the KubeProvider of the cluster the FolderApplier
 	// applies to. An omitted namespace means this FolderApplyClaim's namespace.
-	// The KubeProvider's spec.allowedApplierClaims must admit this namespace. It
-	// needs no audit route: the FolderApplier says what each apply wrote, and an
-	// edit is mirrored without its author when audit is off. Immutable: delete and
-	// recreate the FolderApplyClaim to change it.
+	// The KubeProvider's spec.allowedApplierClaims must admit this namespace.
+	// Immutable: delete and recreate the FolderApplyClaim to change it.
+	//
+	// No apply is asked for until the KubeProvider of the GitTarget has received
+	// audit facts (AuditFactsReceived=True). Until then the GitTarget reports
+	// ApplierClaimReady=False, reason AuditRequired.
 	// +required
 	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.kubeProviderRef.name must not be empty"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.kubeProviderRef is immutable; delete and recreate the FolderApplyClaim to apply elsewhere"

@@ -12,13 +12,15 @@ through a `FolderApplyClaim` ([protocol](folder-apply-protocol.md), [name](decis
 ## The bar is Flux
 
 **folder-apply does what Flux does for a folder, and no more.** Where Flux has a rule, it is ours.
-Where Flux accepts a limit, so do we. It exists for three reasons:
+Where Flux accepts a limit, so do we. It exists for two reasons:
 
-- **It says what it wrote.** The operator then knows which writes are the applier's without audit
-  events, so a folder can be applied back on a cluster that sends none.
 - **It applies the exact commit, through our own render.** There is no artifact to wait for, and
   nothing to suspend and resume.
 - **It sends fewer requests**, so the branch holds its pushes for a shorter time.
+
+**Audit has to work, as for Flux and Argo CD.** It names who made an edit. Until the cluster's audit facts
+arrive, the `GitTarget` says `AuditRequired` and no apply is asked for. folder-apply is no way around that
+([what we do not do](../what-we-do-not-do.md#apply-a-folder-back-on-a-cluster-that-sends-no-audit-events)).
 
 Three rules from [architecture.md](../architecture.md) decide every question below:
 
@@ -44,6 +46,7 @@ either is outside this plan.
 | 7 | [One `FolderApplier` per object](#one-applier-per-object), and `spec.takeOverFrom` is the only exception | A person decides when an object changes hands |
 | 8 | [No recovery after a crash](#recovery-after-a-crash) | The same limit as for Flux and Argo CD |
 | 9 | Encrypted files are decrypted as Flux does, age first | Folders written for Flux keep working |
+| 10 | Audit is required, and the list of what an apply wrote stays | Audit names who made an edit. The list decides which writes are the applier's, so nobody has to know who it writes as |
 
 ## Design
 
@@ -246,13 +249,13 @@ answer.
 
 #### Seeing it work
 
-One e2e spec is also the demo. It runs the operator and folder-apply on a real cluster, with a
-`KubeProvider` that gets no audit events, and prints each step:
+One e2e spec is also the demo. It runs the operator and folder-apply on a real cluster whose audit events
+arrive, and prints each step, with the author of each commit:
 
 | Do | See |
 | --- | --- |
 | Push a `ConfigMap` to Git | The cluster has it |
-| Edit it with `kubectl` | Git has the edit, in one commit |
+| Edit it with `kubectl` | Git has the edit, in one commit by the person who made it |
 | Edit it while an apply of an older value runs | Git has the edit, and the cluster ends with it |
 | Push something the API server refuses | The claim says `Failed` and why. The next good commit is applied |
 | Remove its file from Git | The cluster no longer has it |
@@ -269,6 +272,10 @@ E2E_LABEL_FILTER=folder-apply task test-e2e
 [what-we-do-not-do.md](../what-we-do-not-do.md) follow. folder-apply is then for production.
 
 ### Step 8: the first adopter, on kcp
+
+Audit has to work there too, and it does: the events of a workspace reach the audit route of its
+`KubeProvider` ([kcp workspaces](../kcp-workspaces.md)), which an e2e spec proves for Flux. So this step
+needs no exception.
 
 Start with a test that kcp honors `resourceVersion` and field conflicts on a server-side apply. Then
 add `spec.kubeConfig`, `spec.targetNamespace` and `configbutler.ai/reconcile: disabled`, each with the

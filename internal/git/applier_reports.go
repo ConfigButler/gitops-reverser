@@ -12,7 +12,8 @@ import (
 
 // An applier that says what it wrote (docs/future/folder-apply-plan.md, "Telling the applier's writes from
 // edits"): the answer of a FolderApplier lists the (uid, resourceVersion) of every write an apply made. Its
-// writes are then told from edits by that list, not by audit.
+// writes are then told from edits by that list. Audit names who made an edit, and is required as for any
+// applier (audit_required.go).
 //
 // The answer comes when the apply has ended, and the watch can be faster. So while an apply runs, the live
 // events of the folders it applies are held, and decided once the answer is in: one that is listed is the
@@ -73,7 +74,7 @@ func (r *reportedWrites) wrote(event Event) bool {
 }
 
 // ReportsWrites reports whether an applier of kind says what it wrote. Its writes are told from edits by that,
-// not by audit, so it needs no audit route and no username to write as.
+// so nobody has to be named that it writes as.
 func ReportsWrites(kind string) bool {
 	return kind == v1alpha3.ApplierKindFolderApplier
 }
