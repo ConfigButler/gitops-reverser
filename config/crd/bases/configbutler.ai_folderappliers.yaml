@@ -1,0 +1,385 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: folderappliers.configbutler.ai
+spec:
+  group: configbutler.ai
+  names:
+    kind: FolderApplier
+    listKind: FolderApplierList
+    plural: folderappliers
+    singular: folderapplier
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .spec.path
+      name: Path
+      type: string
+    - jsonPath: .status.operation.phase
+      name: Operation
+      type: string
+    - jsonPath: .status.operation.commit
+      name: Commit
+      type: string
+    - jsonPath: .spec.branch
+      name: Branch
+      priority: 1
+      type: string
+    - jsonPath: .spec.repository
+      name: Repository
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha3
+    schema:
+      openAPIV3Schema:
+        description: |-
+          FolderApplier is GitOps Reverser's own applier for one folder of one
+          branch: it applies that folder, with server-side apply, at the commit
+          GitOps Reverser names in a request, and answers how that went and what it
+          wrote. It applies only when asked. The applier process reconciles it and
+          serves its protocol; a FolderApplyClaim in its namespace names it.
+          Who may ask it is RBAC: the verbs "describe" and "apply" on
+          folderappliers.
+
+          Every object it writes names it in the annotation
+          configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
+          before it changes an object that names another FolderApplier, unless
+          spec.takeOverFrom names that one.
+
+          It applies a folder as a Flux Kustomization does. Where it differs, the
+          default was chosen for safety: deleting a FolderApplier leaves its objects
+          in the cluster, and spec.prune says what else does.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of FolderApplier.
+            properties:
+              branch:
+                description: |-
+                  Branch is the branch whose commits this applier applies. A request for
+                  another branch is refused. Immutable: delete and recreate the
+                  FolderApplier to change it.
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: spec.branch is immutable; delete and recreate the FolderApplier
+                    to apply another
+                  rule: self == oldSelf
+              path:
+                description: |-
+                  Path is the folder of the repository this applier applies, relative to
+                  its root, read as Flux reads a Kustomization's spec.path: kustomize
+                  builds it, and for a folder without a kustomization.yaml one is
+                  generated that lists every YAML file below it, and every folder below
+                  it that has one. Omitted, the root.
+                  Immutable: delete and recreate the FolderApplier to change it.
+                maxLength: 1024
+                type: string
+              prune:
+                default: true
+                description: |-
+                  Prune deletes the objects an earlier apply applied that the folder no
+                  longer holds, once every write of an apply succeeded. An object that no
+                  longer names this FolderApplier in its configbutler.ai/folder-applier
+                  annotation is left alone, and so is one annotated
+                  configbutler.ai/prune: disabled, or one that Flux or Argo CD marks as its
+                  own. Defaults to true.
+
+                  For safety it deletes less than Flux does:
+
+                  - A Namespace and a CustomResourceDefinition are never deleted, since
+                    everything in them would go too.
+                  - Nothing is deleted when the folder holds no object.
+                  - Deleting the FolderApplier deletes none of its objects.
+                type: boolean
+              repository:
+                description: |-
+                  Repository is the URL of the Git repository whose folder this applier
+                  applies. A request for another repository is refused. Immutable:
+                  delete and recreate the FolderApplier to change it.
+                maxLength: 2048
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: spec.repository is immutable; delete and recreate the FolderApplier
+                    to apply another
+                  rule: self == oldSelf
+              serviceAccountName:
+                description: |-
+                  ServiceAccountName names a ServiceAccount in this namespace the applier
+                  impersonates for every read and write of an apply. Omitted, it applies
+                  as its own ServiceAccount. Impersonating needs the "impersonate" verb on
+                  that ServiceAccount, granted to the applier's own.
+                maxLength: 253
+                type: string
+              takeOverFrom:
+                description: |-
+                  TakeOverFrom names other FolderAppliers whose objects this one may take,
+                  each as "<namespace>/<name>". An apply fails before it changes an object
+                  that another FolderApplier applies, unless that one is named here. To
+                  move an object, add it to this folder with its owner named here, then
+                  remove it from the other folder in a later commit, and then remove the
+                  name. Omitted, none.
+                items:
+                  maxLength: 317
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
+                  type: string
+                maxItems: 32
+                type: array
+                x-kubernetes-list-type: set
+              timeout:
+                default: 5m
+                description: |-
+                  Timeout is how long one apply may take before it fails, as a Go
+                  duration ("5m", "90s"). At least "10s" and at most "1h". Defaults to
+                  "5m".
+                pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$
+                type: string
+                x-kubernetes-validations:
+                - message: spec.timeout must be a Go duration from 10s to 1h
+                  rule: duration(self) >= duration('10s') && duration(self) <= duration('1h')
+            required:
+            - branch
+            - repository
+            type: object
+            x-kubernetes-validations:
+            - message: spec.path is immutable; delete and recreate the FolderApplier
+                to apply another folder
+              rule: '!has(self.path) || size(self.path) == 0 ? !has(oldSelf.path)
+                || size(oldSelf.path) == 0 : has(oldSelf.path) && self.path == oldSelf.path'
+          status:
+            description: status defines the observed state of FolderApplier.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are the latest observations of this FolderApplier's state.
+                  Ready is True once the applier serves this FolderApplier's protocol.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              inventory:
+                description: |-
+                  Inventory is every object the applier applied, or is about to: what a
+                  later prune may delete.
+                items:
+                  description: |-
+                    FolderApplierInventoryEntry is one object an apply applied, or is about
+                    to: what a later prune may delete.
+                  properties:
+                    apiVersion:
+                      description: APIVersion is the object's apiVersion.
+                      maxLength: 317
+                      type: string
+                    kind:
+                      description: Kind is the object's kind.
+                      maxLength: 63
+                      type: string
+                    name:
+                      description: Name is the object's name.
+                      maxLength: 253
+                      type: string
+                    namespace:
+                      description: Namespace is the object's namespace; empty for
+                        a cluster-scoped object.
+                      maxLength: 63
+                      type: string
+                    uid:
+                      description: |-
+                        UID is the object's uid as the apply answered it. Empty for an object
+                        an apply is about to create.
+                      maxLength: 36
+                      type: string
+                  required:
+                  - apiVersion
+                  - kind
+                  - name
+                  type: object
+                maxItems: 10000
+                type: array
+                x-kubernetes-list-type: atomic
+              observedGeneration:
+                description: ObservedGeneration is the latest generation observed
+                  by the applier.
+                format: int64
+                type: integer
+              operation:
+                description: |-
+                  Operation is the request the applier runs, or ran last. Absent until
+                  the first.
+                properties:
+                  cause:
+                    description: |-
+                      Cause is the code of a run that did not succeed:
+
+                      - "BuildFailed": the folder does not build, or holds an object that is
+                        still encrypted.
+                      - "TooLarge": the folder holds more objects than this status can.
+                      - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
+                        lists them.
+                      - "WriteRefused": the API server refused a write, or a read it needs, or
+                        an object is being deleted.
+                      - "NoAnswer": the API server did not answer.
+                      - "PruneFailed": every write succeeded, and a delete did not.
+                      - "TimedOut": spec.timeout ran out, or a Namespace or a
+                        CustomResourceDefinition was not ready in time.
+                      - "StateNotStored": this status could not be written before a write.
+                      - "Interrupted": the applier stopped in the run.
+                    maxLength: 32
+                    type: string
+                  commit:
+                    description: Commit is the commit the request applies.
+                    maxLength: 64
+                    type: string
+                  id:
+                    description: ID is the request's id, as GitOps Reverser sent it.
+                    maxLength: 128
+                    type: string
+                  ownedByAnother:
+                    description: |-
+                      OwnedByAnother lists the objects a run refused, since another
+                      FolderApplier applies them.
+                    items:
+                      description: FolderApplierOwnedObject is an object another FolderApplier
+                        applies.
+                      properties:
+                        object:
+                          description: Object is the object.
+                          properties:
+                            apiVersion:
+                              description: APIVersion is the object's apiVersion.
+                              maxLength: 317
+                              type: string
+                            kind:
+                              description: Kind is the object's kind.
+                              maxLength: 63
+                              type: string
+                            name:
+                              description: Name is the object's name.
+                              maxLength: 253
+                              type: string
+                            namespace:
+                              description: Namespace is the object's namespace; empty
+                                for a cluster-scoped object.
+                              maxLength: 63
+                              type: string
+                          required:
+                          - apiVersion
+                          - kind
+                          - name
+                          type: object
+                        owner:
+                          description: Owner is the FolderApplier that applies it,
+                            as "<namespace>/<name>".
+                          maxLength: 317
+                          type: string
+                      required:
+                      - object
+                      - owner
+                      type: object
+                    maxItems: 10000
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  phase:
+                    description: |-
+                      Phase is "Running" while it runs, then "Succeeded" or "Failed".
+                      "Interrupted" is a run the applier found unfinished when it started.
+                    maxLength: 16
+                    type: string
+                  reason:
+                    description: Reason says in words why a run did not succeed.
+                    maxLength: 32768
+                    type: string
+                required:
+                - commit
+                - id
+                - phase
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

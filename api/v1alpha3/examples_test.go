@@ -121,32 +121,28 @@ func decodeExampleFile(t *testing.T, path string) int {
 // valid example fail rather than be checked, which is why the list is asserted against the scheme
 // by TestExampleKindsCoverTheScheme.
 func newExampleObject(kind string) any {
-	switch kind {
-	case "GitProvider":
-		return &GitProvider{}
-	case "GitBranch":
-		return &GitBranch{}
-	case "GitTarget":
-		return &GitTarget{}
-	case "GitReceiver":
-		return &GitReceiver{}
-
-	case "KubeProvider":
-		return &KubeProvider{}
-	case "WatchRule":
-		return &WatchRule{}
-	case "ClusterWatchRule":
-		return &ClusterWatchRule{}
-	case "CommitRequest":
-		return &CommitRequest{}
-	case "CommitWindow":
-		return &CommitWindow{}
-	case ApplierClaimKindFlux:
-		return &FluxClaim{}
-	case ApplierClaimKindArgoCD:
-		return &ArgoCDClaim{}
+	build, ok := exampleObjects[kind]
+	if !ok {
+		return nil
 	}
-	return nil
+	return build()
+}
+
+// exampleObjects builds an empty object of each kind an example may hold.
+var exampleObjects = map[string]func() any{
+	"GitProvider":               func() any { return &GitProvider{} },
+	"GitBranch":                 func() any { return &GitBranch{} },
+	"GitTarget":                 func() any { return &GitTarget{} },
+	"GitReceiver":               func() any { return &GitReceiver{} },
+	"KubeProvider":              func() any { return &KubeProvider{} },
+	"WatchRule":                 func() any { return &WatchRule{} },
+	"ClusterWatchRule":          func() any { return &ClusterWatchRule{} },
+	"CommitRequest":             func() any { return &CommitRequest{} },
+	"CommitWindow":              func() any { return &CommitWindow{} },
+	ApplierClaimKindFlux:        func() any { return &FluxClaim{} },
+	ApplierClaimKindArgoCD:      func() any { return &ArgoCDClaim{} },
+	ApplierClaimKindFolderApply: func() any { return &FolderApplyClaim{} },
+	ApplierKindFolderApplier:    func() any { return &FolderApplier{} },
 }
 
 // TestExampleKindsCoverTheScheme pins newExampleObject to the scheme, so a kind added to this API

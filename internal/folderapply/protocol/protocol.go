@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package protocol holds what the operator and folder-apply say to each other: the apply request, its
+// answer, and the describe answer. Both sides import it, and it imports neither, so the two can move apart
+// without a refactor. docs/future/folder-apply-protocol.md describes it.
+package protocol
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// Version is the protocol version a request and a describe answer carry. A rollout can run an old
+// operator beside a new applier, so each side refuses a version it does not speak.
+const Version = 1
+
+// MaxRequestBytes is the longest apply request the applier reads. The content of the files it carries is
+// base64, so they hold three quarters of it at most. Building a folder of many small values takes about
+// fifty times its size in memory, and the applier builds for several requests in the memory its chart
+// gives it (TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit).
+const MaxRequestBytes = 8 << 20
+
+// PathPrefix is where the applier process serves each FolderApplier's calls:
+// {PathPrefix}{namespace}/{name}.
+const PathPrefix = "/appliers/"
+
+// ApplierURL is where the applier process served at base answers for one FolderApplier. The namespace
+// and name are one path segment each, whatever they hold.
+func ApplierURL(base, namespace, name string) string {
+	return strings.TrimRight(base, "/") + PathPrefix + url.PathEscape(namespace) + "/" + url.PathEscape(name)
+}
+
+// OwnerAnnotation names, on every object folder-apply writes, the FolderApplier that applies it, as
+// <namespace>/<name>. A FolderApplier changes no object that carries another one's, unless its
+// spec.takeOverFrom names that one. An object without it is anyone's to apply. The operator keeps it out of
+// Git: it says who applies the object, which is no part of what the object should be.
+const OwnerAnnotation = "configbutler.ai/folder-applier"
+
+// Request asks the applier to apply one folder at one commit. Files carries the files of the commit's tree
+// that the folder is built from, by slash path from the repository root: the applier builds what it is sent.
+type Request struct {
+	Protocol   int               `json:"protocol"`
+	ID         string            `json:"id"`
+	Repository string            `json:"repository"`
+	Branch     string            `json:"branch"`
+	Commit     string            `json:"commit"`
+	Reason     string            `json:"reason"`
+	Files      map[string][]byte `json:"files,omitempty"`
+}
+
+// OwnedObject is an object a run refused, since another FolderApplier applies it.
+type OwnedObject struct {
+	Object ObjectRef `json:"object"`
+	// Owner is that FolderApplier, as <namespace>/<name>.
+	Owner string `json:"owner"`
+}
+
+// ObjectRef names one object of an apply.
+type ObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitempty"`
+	Name       string `json:"name"`
+}
+
+// String is the form reasons and the logs use: apiVersion/Kind/namespace/name, with an empty
+// namespace for a cluster-scoped object.
+func (r ObjectRef) String() string {
+	return fmt.Sprintf("%s/%s/%s/%s", r.APIVersion, r.Kind, r.Namespace, r.Name)
+}
+
+// Phase is how a run ended, or that it is still running.
+type Phase string
+
+const (
+	PhaseRunning   Phase = "Running"
+	PhaseSucceeded Phase = "Succeeded"
+	PhaseFailed    Phase = "Failed"
+	// PhaseInterrupted marks a run the applier found unfinished when it started: the process that
+	// ran it died.
+	PhaseInterrupted Phase = "Interrupted"
+)
+
+// Cause is the code of a run that did not succeed: what a program acts on, beside the reason in words.
+type Cause string
+
+const (
+	// CauseBuildFailed says the folder does not build, or holds an object that is still encrypted.
+	CauseBuildFailed Cause = "BuildFailed"
+	// CauseTooLarge says the run's inventory does not fit the FolderApplier's status.
+	CauseTooLarge Cause = "TooLarge"
+	// CauseOwnedByAnother says objects name another FolderApplier: the end lists them.
+	CauseOwnedByAnother Cause = "OwnedByAnother"
+	// CauseWriteRefused says the API server refused a write, or a read a write needs, or that an object
+	// is being deleted and cannot be written yet.
+	CauseWriteRefused Cause = "WriteRefused"
+	// CauseNoAnswer says the API server did not answer a read or a write.
+	CauseNoAnswer Cause = "NoAnswer"
+	// CausePruneFailed says every write succeeded, and a delete did not.
+	CausePruneFailed Cause = "PruneFailed"
+	// CauseTimedOut says spec.timeout ran out, or a Namespace or CustomResourceDefinition of the folder
+	// was not ready in time for the objects that need it.
+	CauseTimedOut Cause = "TimedOut"
+	// CauseStateNotStored says the inventory could not be stored before a write.
+	CauseStateNotStored Cause = "StateNotStored"
+	// CauseInterrupted says the applier stopped in the run.
+	CauseInterrupted Cause = "Interrupted"
+)
+
+// Operation is one run: what it applies, and how it ended.
+type Operation struct {
+	ID     string `json:"id"`
+	Commit string `json:"commit"`
+	Phase  Phase  `json:"phase"`
+	// Cause is the code of a run that did not succeed, OwnedByAnother the objects of a
+	// CauseOwnedByAnother, and Reason says the same in words.
+	Cause          Cause         `json:"cause,omitempty"`
+	OwnedByAnother []OwnedObject `json:"ownedByAnother,omitempty"`
+	Reason         string        `json:"reason,omitempty"`
+}
+
+// Write is one write: the version of an object it made.
+type Write struct {
+	UID string `json:"uid"`
+	// Version is the resourceVersion the API server answered the write with.
+	Version string `json:"version"`
+}
+
+// Run is the answer to POST {url}/apply, once the run has ended, and to GET {url}/runs/{id}, also before that.
+type Run struct {
+	Operation
+
+	// Written are the versions the run made, also one that failed. An object it left unchanged has none.
+	Written []Write `json:"written,omitempty"`
+	// Deleted are the uids of the objects it deleted: every later version of one, until a finalizer lets it
+	// go, is the applier's too.
+	Deleted []string `json:"deleted,omitempty"`
+}
+
+// Describe is the answer to GET {url}: what the applier applies and where it stands.
+type Describe struct {
+	Protocol   int    `json:"protocol"`
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	Path       string `json:"path"`
+	// Prune says whether an apply deletes the objects that left the folder.
+	Prune bool `json:"prune"`
+	// Operation is the last run, or the one that is going.
+	Operation *Operation `json:"operation,omitempty"`
+}

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package folderapply
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
+)
+
+// PruneDisabledAnnotation keeps an object from being pruned: set to "disabled", it is dropped from
+// the inventory and left in the cluster.
+const PruneDisabledAnnotation = "configbutler.ai/prune"
+
+// Marks of another applier: an object carrying one is never pruned, whoever's inventory lists it.
+const (
+	fluxOwnerLabel    = "kustomize.toolkit.fluxcd.io/name"
+	argoTrackingIDKey = "argocd.argoproj.io/tracking-id"
+)
+
+// prune deletes the objects of old that left the build, in reverse order, and returns the entries
+// it kept in the inventory: those whose delete failed and will be tried again. Each object it
+// will not delete is dropped from the inventory, and the log says why.
+func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
+	objects []*unstructured.Unstructured) ([]InventoryEntry, error) {
+	if len(objects) == 0 && len(old) > 0 {
+		// An emptied folder is more often a mistake than a wish to delete everything.
+		ctrl.Log.WithName("folder-apply").Info("the folder holds no object: nothing is pruned",
+			"folderApplier", r.cfg.Owner, "inventory", len(old))
+		return old, nil
+	}
+	inBuild := builtBy(rec, objects)
+	var kept []InventoryEntry
+	for i := len(old) - 1; i >= 0; i-- {
+		e := old[i]
+		if inBuild(e) {
+			continue
+		}
+		if err := r.stage("pruning"); err != nil {
+			return kept, err
+		}
+		retry, err := r.pruneOne(ctx, e)
+		if err != nil {
+			// This one and every candidate not tried yet stay, for the next apply. An entry the build
+			// holds is in the inventory already.
+			for _, rest := range old[:i+1] {
+				if !inBuild(rest) {
+					kept = append(kept, rest)
+				}
+			}
+			return kept, err
+		}
+		if retry {
+			kept = append(kept, e)
+		}
+	}
+	return kept, nil
+}
+
+// builtBy reports whether an inventory entry is an object of the build: by its name, or by the uid this run read or
+// was answered for it.
+//
+// The name alone does not tell. kustomize puts its namespace on a custom resource it does not know to be
+// cluster-scoped, and the API server leaves it out. Once the folder has another namespace, such an object is in the
+// old inventory under another name, and pruning that one would delete what was just applied. Flux records the object
+// as the API server answered it, which has the same effect.
+func builtBy(rec *recorder, objects []*unstructured.Unstructured) func(InventoryEntry) bool {
+	names, uids := map[objectKey]bool{}, map[string]bool{}
+	for _, obj := range objects {
+		names[keyOf(obj)] = true
+		if uid := rec.state(keyOf(obj)).uid; uid != "" {
+			uids[uid] = true
+		}
+	}
+	return func(e InventoryEntry) bool { return names[e.id()] || uids[e.UID] }
+}
+
+// pruneOne deletes one candidate if every check holds, and reports whether to keep it in the
+// inventory for another try.
+func (r *run) pruneOne(ctx context.Context, e InventoryEntry) (bool, error) {
+	if reason := neverPruned(e); reason != "" {
+		r.skipPrune(e, reason)
+		return false, nil
+	}
+	gv, _ := schema.ParseGroupVersion(e.APIVersion)
+	for range pruneAttempts {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(gv.WithKind(e.Kind))
+		err := r.client.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Name}, live)
+		switch {
+		case apierrors.IsNotFound(err):
+			return false, nil
+		case err != nil:
+			return true, fmt.Errorf("%s: read before prune: %w", e.ref(), err)
+		}
+		if reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
+			r.skipPrune(e, reason)
+			return false, nil
+		}
+		done, err := r.deleteAt(ctx, e, live)
+		if done || err != nil {
+			return err != nil, err
+		}
+	}
+	return true, fmt.Errorf("%s: %w", e.ref(), errPruneUnsettled)
+}
+
+// pruneAttempts bounds how often one candidate is read, checked and deleted again.
+const pruneAttempts = 3
+
+// deleteAt deletes the object at the uid and version it was checked at. It reports whether the
+// candidate is done with; false with no error means: changed after the check, check it again.
+func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured.Unstructured) (bool, error) {
+	uid, rv := types.UID(e.UID), live.GetResourceVersion()
+	err := r.client.Delete(ctx, live,
+		client.Preconditions{UID: &uid, ResourceVersion: &rv},
+		client.PropagationPolicy(metav1.DeletePropagationBackground))
+	switch {
+	case err == nil:
+		r.recordMu.Lock()
+		defer r.recordMu.Unlock()
+		r.out.Deleted = append(r.out.Deleted, e.UID)
+		return true, nil
+	case apierrors.IsNotFound(err):
+		return true, nil
+	case apierrors.IsConflict(err), isAmbiguous(err):
+		// Changed between the check and the delete, or the delete may have been accepted: the next
+		// read tells.
+		return false, nil
+	default:
+		if isSecret(live) {
+			err = withhold(err)
+		}
+		return false, fmt.Errorf("%s: delete: %w", e.ref(), err)
+	}
+}
+
+func (r *run) skipPrune(e InventoryEntry, reason string) {
+	ctrl.Log.WithName("folder-apply").Info("not pruned", "folderApplier", r.cfg.Owner, "object", e.ref().String(),
+		"reason", reason)
+}
+
+// neverPruned says why an entry is not deleted whatever the cluster holds, or "".
+func neverPruned(e InventoryEntry) string {
+	if e.UID == "" {
+		return "never answered with a uid: not deleted"
+	}
+	gv, err := schema.ParseGroupVersion(e.APIVersion)
+	if err != nil {
+		return fmt.Sprintf("apiVersion: %v", err)
+	}
+	if (gv.Group == "" && e.Kind == "Namespace") ||
+		(gv.Group == "apiextensions.k8s.io" && e.Kind == "CustomResourceDefinition") {
+		return "a Namespace or a CustomResourceDefinition is never pruned: left behind"
+	}
+	return ""
+}
+
+var errPruneUnsettled = errors.New("the object kept changing between the check and the delete")
+
+// refusePrune says why owner must not delete the live object, or "" when it may.
+func refusePrune(owner string, e InventoryEntry, live *unstructured.Unstructured) string {
+	switch {
+	case string(live.GetUID()) != e.UID:
+		return "recreated by someone else under the same name: not deleted"
+	case live.GetDeletionTimestamp() != nil:
+		return ""
+	case live.GetAnnotations()[protocol.OwnerAnnotation] != owner:
+		// Taken over, or let go by removing the annotation.
+		return fmt.Sprintf("no longer this FolderApplier's (%s: %q): not deleted",
+			protocol.OwnerAnnotation, live.GetAnnotations()[protocol.OwnerAnnotation])
+	case live.GetAnnotations()[PruneDisabledAnnotation] == "disabled":
+		return "annotated " + PruneDisabledAnnotation + ": disabled"
+	case live.GetLabels()[fluxOwnerLabel] != "" || live.GetAnnotations()[argoTrackingIDKey] != "":
+		return "carries another applier's marks: not deleted"
+	}
+	return ""
+}

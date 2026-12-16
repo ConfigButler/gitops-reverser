@@ -217,8 +217,8 @@ kinds:
       - path: applierClaimRef
         default: the applier applies on its own schedule
         doc: >-
-          The `FluxClaim` or `ArgoCDClaim`, in this namespace, holding the applier of this
-          folder, which GitOps Reverser then asks to apply. See
+          The `FluxClaim`, `ArgoCDClaim` or `FolderApplyClaim`, in this namespace, holding the
+          applier of this folder, which GitOps Reverser then asks to apply. See
           [who applies this folder](#who-applies-this-folder-specapplierclaimref)
       - path: onRefusal
         doc: >-
@@ -324,6 +324,61 @@ kinds:
           of GitOps Reverser's own before a sync of the tip is asked for. A sync also runs
           the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip.
           Otherwise `10s` to `24h`
+
+  - kind: FolderApplyClaim
+    title: "`FolderApplyClaim` (namespaced): asks folder-apply, GitOps Reverser's own applier, over HTTP"
+    intro: "The `FolderApplier` applies only when asked, and answers what it applies. See [folder-apply](#folder-apply-folderapplyclaim)."
+    fields:
+      - path: kubeProviderRef
+        doc: >-
+          The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own
+          namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace.
+          No apply is asked for until audit facts arrive
+      - path: folderApplierRef
+        doc: >-
+          The `FolderApplier` to ask, by `name`, in this namespace, which must be in the
+          `applierNamespaces` the `KubeProvider` gives it, as it is by default. Where folder-apply is
+          served is the installation's to say, not the claim's. Immutable
+      - path: catchUpAfter
+        doc: >-
+          As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of
+          GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this
+          reason; otherwise `10s` to `24h`
+
+  - kind: FolderApplier
+    title: "`FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply"
+    intro: "Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` in its namespace names it."
+    fields:
+      - path: repository
+        doc: >-
+          The Git repository whose folder it applies. A request for another is refused. Immutable
+      - path: branch
+        doc: >-
+          The branch whose commits it applies. A request for another is refused. Immutable
+      - path: path
+        default: the repository's root
+        doc: >-
+          The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable
+      - path: serviceAccountName
+        default: the applier's own ServiceAccount
+        doc: >-
+          A ServiceAccount in this namespace the applier impersonates for every read and write of an
+          apply
+      - path: timeout
+        doc: >-
+          How long one apply may take before it fails: `10s` to `1h`
+      - path: prune
+        doc: >-
+          Delete the objects an earlier apply applied that the folder no longer holds, once every
+          write succeeded. For safety it
+          [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a
+          `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is
+          deleted
+      - path: takeOverFrom
+        default: an object of another `FolderApplier` fails the apply
+        doc: >-
+          Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an
+          object that moves to this folder, until it has left the other one
 
   - kind: CommitRequest
     title: "`CommitRequest` (namespaced, here or on a source cluster): save now"
