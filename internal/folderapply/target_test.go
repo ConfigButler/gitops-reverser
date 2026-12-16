@@ -189,12 +189,16 @@ func TestProcess_AFolderThatGetsAnotherNamespaceMovesAndKeepsItsClusterScopedObj
 			da.Spec.TargetNamespace = namespace
 		}},
 		{name: "by-git", in: func(_ *v1alpha3.FolderApplier, files map[string]string, namespace string) {
-			files[ofKustomization] = kustomizationYAML("cm.yaml", "ring.yaml") + "namespace: " + namespace + "\n"
+			resources := []string{"cm.yaml"}
+			if files["apps/ring.yaml"] != "" {
+				resources = append(resources, "ring.yaml")
+			}
+			files[ofKustomization] = kustomizationYAML(resources...) + "namespace: " + namespace + "\n"
 		}},
 		// The Ring is left as it is from then on, so no write says which object it is.
 		{name: "left-alone", in: func(da *v1alpha3.FolderApplier, files map[string]string, namespace string) {
 			da.Spec.TargetNamespace = namespace
-			if namespace == "left-alone-second" {
+			if namespace == "left-alone-second" && files["apps/ring.yaml"] != "" {
 				files["apps/ring.yaml"] = strings.Replace(files["apps/ring.yaml"], "}",
 					", annotations: {"+ReconcileAnnotation+": disabled}}", 1)
 			}
@@ -244,6 +248,11 @@ func TestProcess_AFolderThatGetsAnotherNamespaceMovesAndKeepsItsClusterScopedObj
 			require.True(t, apierrors.IsNotFound(err), "%v", err)
 			require.Equal(t, uid, ringUID())
 			require.Len(t, p.get(t, key).Status.Inventory, 2)
+
+			// The Ring is still the folder's: it goes when its file does.
+			delete(files, "apps/ring.yaml")
+			run = applyIn(second)
+			require.Equal(t, []string{string(uid)}, run.Deleted)
 		})
 	}
 }

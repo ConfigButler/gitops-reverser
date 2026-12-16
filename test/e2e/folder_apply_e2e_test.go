@@ -27,6 +27,7 @@ import (
 //   - an object whose file leaves Git leaves the cluster;
 //   - an encrypted Secret fails the apply without a key, and is applied with one; its write does not come back to
 //     Git, and an edit of it is committed encrypted;
+//   - a ConfigMap generated from a plain file is applied, and an edit of it lands in that file;
 //   - on a cluster whose audit events do not arrive, nothing is applied, and the GitTarget says why.
 //
 // It is also the demo of folder-apply (docs/future/folder-apply-plan.md, "Seeing it work"): it prints what Git and
@@ -112,7 +113,7 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply", "audit
 
 		By("running folder-apply, and the FolderApplier object of the GitTarget's folder")
 		deployFolderApply(testNs)
-		applyFolderApplier(testNs, applierName, repo.RepoURLHTTP, "main", gitPath)
+		applyFolderApplier(testNs, applierName, repo.RepoURLHTTP, gitPath)
 		verifyResourceCondition("folderapplier", applierName, testNs, "Ready", "True", "Serving", "")
 	})
 
@@ -361,7 +362,7 @@ data:
 		}
 
 		By("applying a folder that holds an encrypted Secret, with no key")
-		applyFolderApplier(testNs, secrets, repo.RepoURLHTTP, "main", secretsPath)
+		applyFolderApplier(testNs, secrets, repo.RepoURLHTTP, secretsPath)
 		createFolderApplyClaim(testNs, secrets, secrets, resolveE2ENamespace(), e2eKubeProviderName)
 		encrypted, err := encryptWithControllerSOPS(fmt.Sprintf(`apiVersion: v1
 kind: Secret
@@ -475,6 +476,83 @@ spec:
 		}
 	})
 
+	// A folder of plain files, which kustomize turns into a ConfigMap: none of them is a manifest, and the request
+	// carries them all the same. The ConfigMap is selected by its label: the namespace holds others.
+	It("applies a ConfigMap generated from a plain file, and an edit of it lands in that file", func() {
+		const (
+			site     = "folder-apply-site"
+			sitePath = "apps/folder-apply-site"
+			file     = sitePath + "/banner.txt"
+		)
+		banner := func(g Gomega) string {
+			out, err := kubectlRunInNamespace(testNs, "get", "configmap", site, "--ignore-not-found",
+				"-o", `jsonpath={.data.banner\.txt}`)
+			g.Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+
+		By("pushing the kustomization and the file it reads")
+		applyFolderApplier(testNs, site, repo.RepoURLHTTP, sitePath)
+		createFolderApplyClaim(testNs, site, site, resolveE2ENamespace(), e2eKubeProviderName)
+		pushFilesFromOutside(repo, map[string]string{
+			file: "Closed on Monday\n",
+			sitePath + "/kustomization.yaml": fmt.Sprintf(`apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: %s
+configMapGenerator:
+  - name: %s
+    files: [banner.txt]
+generatorOptions:
+  disableNameSuffixHash: true
+  labels: {demo: folder-apply-site}
+`, testNs, site),
+		}, "e2e: another writer adds a site made of plain files")
+		createGitTarget(site, testNs, providerName, sitePath, "main")
+		DeferCleanup(func() {
+			cleanupWatchRule(site, testNs)
+			cleanupGitTarget(site, testNs)
+			cleanupNamespacedResource(testNs, folderApplyClaimResource, site)
+			cleanupNamespacedResource(testNs, "folderapplier", site)
+		})
+		_, err := kubectlRunWithStdin(testNs, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: WatchRule
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  gitTargetRef:
+    name: %[1]s
+  rules:
+    - resources: [configmaps]
+      objectSelector:
+        matchLabels:
+          demo: folder-apply-site
+`, site, testNs), "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
+		nameApplierClaim(testNs, site, "FolderApplyClaim", site, "")
+		Eventually(banner, 3*time.Minute, time.Second).Should(Equal("Closed on Monday"))
+
+		By("editing the ConfigMap with kubectl: the plain file holds the edit, by the person who made it")
+		alice.kubectl(testNs, "", "patch", "configmap", site, "--type=merge", "-p",
+			`{"data":{"banner.txt":"Open on Monday\n"}}`)
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, file)).To(Equal("Open on Monday\n"))
+			g.Expect(lastAuthor(g, file)).To(Equal(alice.user))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("another writer changes only that file: the ConfigMap follows")
+		pushFilesFromOutside(repo, map[string]string{file: "Open every day\n"}, "e2e: another writer edits the file")
+		applyConfigMap(testNs, "folder-apply-ninth-edit")
+		Eventually(banner, 3*time.Minute, time.Second).Should(Equal("Open every day"))
+		Consistently(func(g Gomega) {
+			g.Expect(inGit(g, file)).To(Equal("Open every day\n"))
+			tree, err := gitRun(repo.CheckoutDir, "ls-tree", "-r", "--name-only", "origin/main", "--", sitePath)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.Fields(tree)).To(ConsistOf(file, sitePath+"/kustomization.yaml"),
+				"no manifest of the ConfigMap beside its generator")
+		}, 15*time.Second, 3*time.Second).Should(Succeed())
+	})
+
 	// The same folder-apply and the same repository, with a KubeProvider whose audit route nobody posts under.
 	It("applies nothing on a cluster whose audit events do not arrive, and says so", func() {
 		const (
@@ -484,7 +562,7 @@ spec:
 		)
 		writeKubeConfigSecret(testNs, silent, "value", sameClusterKubeConfig())
 		applyKubeProviderWithoutAudit(testNs, silent)
-		applyFolderApplier(testNs, silent, repo.RepoURLHTTP, "main", unauditedPath)
+		applyFolderApplier(testNs, silent, repo.RepoURLHTTP, unauditedPath)
 		createFolderApplyClaim(testNs, silent, silent, testNs, silent)
 		Expect(applyGitTargetForKubeProvider(testNs, silent, providerName, unauditedPath, testNs, silent)).
 			Error().NotTo(HaveOccurred(), "failed to apply the GitTarget")
@@ -718,8 +796,8 @@ func removeFolderApply(namespace string) {
 	_, _ = kubectlRun("delete", "clusterrole", name, "--ignore-not-found")
 }
 
-// applyFolderApplier applies the FolderApplier name in namespace, applying path of branch of repository.
-func applyFolderApplier(namespace, name, repository, branch, path string) {
+// applyFolderApplier applies the FolderApplier name in namespace, applying path of the main branch of repository.
+func applyFolderApplier(namespace, name, repository, path string) {
 	GinkgoHelper()
 	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
 kind: FolderApplier
@@ -728,9 +806,9 @@ metadata:
   namespace: %s
 spec:
   repository: %s
-  branch: %s
+  branch: main
   path: %s
-`, name, namespace, repository, branch, path)
+`, name, namespace, repository, path)
 	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
 	Expect(err).NotTo(HaveOccurred(), "failed to apply FolderApplier %s/%s", namespace, name)
 }

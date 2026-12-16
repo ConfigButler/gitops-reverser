@@ -13,6 +13,10 @@ import (
 	"github.com/fluxcd/pkg/sourceignore"
 	"github.com/fluxcd/pkg/sourceignore/gitignore"
 	"sigs.k8s.io/kustomize/api/konfig"
+	kustypes "sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/yaml"
+
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // A FolderApplier has no source of its own: GitOps Reverser sends it the files its folder is built from. Which
@@ -165,7 +169,72 @@ func (g *Graph) namedBy(dir string, seen map[string]struct{}) []string {
 			files = append(files, r.entry)
 		}
 	}
+	if drawn.opensOther {
+		files = append(files, g.namedInPluginConfigs(dir)...)
+	}
 	return files
+}
+
+// namedInPluginConfigs are the files of the tree that the generators, transformers and validators of the kustomization
+// in dir name in their configuration: the files: of a ConfigMapGenerator, the path: of a PatchTransformer. An entry is
+// a file or the configuration itself, and what it names is relative to dir either way. A folder of configurations is
+// refused by every build of ours (the renderer's fetch guard).
+//
+// Every value that names a file counts, whatever its field: a build opens only what it needs, so one too many does
+// nothing, and one too few fails it.
+func (g *Graph) namedInPluginConfigs(dir string) []string {
+	kustomization, _ := g.st.builds.get(dir)
+	var kt kustypes.Kustomization
+	if kt.Unmarshal(g.contentOf(kustomization)) != nil {
+		return nil
+	}
+	var files []string
+	for _, entry := range slices.Concat(kt.Generators, kt.Transformers, kt.Validators) {
+		config := []byte(entry)
+		if p := manifestanalyzer.KustomizeEntryPath(dir, entry); g.st.files.has(p) {
+			config = g.contentOf(p)
+		}
+		for _, body := range documentBodies(config) {
+			var doc any
+			if yaml.Unmarshal(body, &doc) == nil {
+				files = g.appendNamed(files, dir, doc)
+			}
+		}
+	}
+	return files
+}
+
+// appendNamed adds to files every file of the tree that a string in value names, relative to dir, by itself or after
+// the key of a "key=file" entry.
+func (g *Graph) appendNamed(files []string, dir string, value any) []string {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			files = g.appendNamed(files, dir, item)
+		}
+	case []any:
+		for _, item := range v {
+			files = g.appendNamed(files, dir, item)
+		}
+	case string:
+		_, afterKey, _ := strings.Cut(v, "=")
+		for _, entry := range []string{v, afterKey} {
+			if p := manifestanalyzer.KustomizeEntryPath(dir, entry); entry != "" && g.st.files.has(p) {
+				files = append(files, p)
+			}
+		}
+	}
+	return files
+}
+
+// contentOf is the content of the file p, nil when it cannot be read: the commit's is what a request carries, and
+// reading it there says why it cannot be.
+func (g *Graph) contentOf(p string) []byte {
+	content, err := g.st.bytesOf(p, g.st.files.at(p))
+	if err != nil {
+		return nil
+	}
+	return content
 }
 
 // sourceBuilds are the folders whose kustomization a build of dir starts from: dir itself when it has one, and

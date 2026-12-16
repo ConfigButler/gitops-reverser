@@ -276,6 +276,13 @@ Reverser too.
 5. Change the same object with `kubectl edit`. GitOps Reverser commits the edit, with you as its author.
    No apply follows, since the cluster already runs it.
 
+## Files that are not manifests
+
+A `configMapGenerator` turns plain files into a `ConfigMap`. Those files are sent with the folder, an image or a
+file of a shared base included, and an edit of the `ConfigMap` lands in the file it came from.
+[The README](../cmd/folder-apply/README.md#files-that-are-not-manifests) says what works in both directions, what
+is only applied, and what to know when you build a product on it.
+
 ## Encrypted files
 
 folder-apply opens what SOPS encrypted as Flux does: `spec.decryption` has the same fields, and the
@@ -472,6 +479,7 @@ here are ones Flux has too, or are listed in [what we do not do](what-we-do-not-
 | A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
 | An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
 | A folder is applied, changed and pruned in the cluster of a kubeconfig, at the process's request rate, as the user that kubeconfig impersonates; one that reaches into the pod is refused | [`target_test.go`](../internal/folderapply/target_test.go) |
+| A `ConfigMap` generated from a plain file is applied, and an edit of it is committed to that file | Manager folder-apply |
 | A folder that gets another namespace is created there and deleted where it was, and keeps its cluster-scoped objects; Git keeps every file | `target_test.go`, [folder-apply into a kcp workspace](../test/e2e/folder_apply_kcp_e2e_test.go) |
 | Each default that differs from Flux | [the list](../cmd/folder-apply/README.md#work-on-it) |
 | `targetNamespace` does what it does in Flux; an object annotated `configbutler.ai/reconcile: disabled` is left as it is | [`build_test.go`](../internal/folderapply/build_test.go), [`disabled_test.go`](../internal/folderapply/disabled_test.go) |

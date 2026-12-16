@@ -483,17 +483,21 @@ func withUIDs(entries []InventoryEntry, objects []*unstructured.Unstructured, re
 }
 
 // built is the inventory of the build alone, with the uids the apply answered. An object that was left as it is
-// keeps the uid it had in old.
+// keeps the uid it had in old, also when old has it under another name (builtBy): without it, it would never be pruned.
+// One that old does not have gets none, as it is not this FolderApplier's.
 func built(old []InventoryEntry, objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
-	before := map[objectKey]string{}
+	before, ours := map[objectKey]string{}, map[string]bool{}
 	for _, e := range old {
-		before[e.id()] = e.UID
+		before[e.id()], ours[e.UID] = e.UID, true
 	}
 	out := make([]InventoryEntry, 0, len(objects))
 	for _, obj := range objects {
-		uid := rec.state(keyOf(obj)).appliedUID
+		seen := rec.state(keyOf(obj))
+		uid := seen.appliedUID
 		if rec.leavesAlone(obj) {
-			uid = before[keyOf(obj)]
+			if uid = before[keyOf(obj)]; uid == "" && ours[seen.uid] {
+				uid = seen.uid
+			}
 		}
 		out = append(out, entryOf(obj, uid))
 	}

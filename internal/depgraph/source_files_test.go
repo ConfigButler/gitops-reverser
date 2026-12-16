@@ -202,6 +202,71 @@ func TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatComesAfterIt(t *
 	assert.NotContains(t, files, "patches/second.yaml", "spec.ignore holds for it too")
 }
 
+// What a generator or a transformer is configured with is in a file of its own, or in the kustomization, and names
+// more files. Once an encrypted patch has stopped the build, those are sent too, wherever the patch is. The build of
+// the same tree with the patch decrypted says which they are.
+func TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads(t *testing.T) {
+	const (
+		patches   = "patches: [{path: patch.yaml}]\n"
+		encrypted = "kind: ENC[AES256_GCM,data:a]\nmetadata: {name: 'ENC[AES256_GCM,data:b]'}\nsops: {version: 3.9.0}\n"
+		logo      = "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata: {name: logo}\n" +
+			"files: [logo.png, page=../shared/page.html]\nenvs: [web.env]\n"
+		patcher = "apiVersion: builtin\nkind: PatchTransformer\nmetadata: {name: p}\npath: ../shared/by-transformer.yaml\n"
+	)
+	inline := func(config string) string {
+		return "- |\n  " + strings.ReplaceAll(strings.TrimSpace(config), "\n", "\n  ") + "\n"
+	}
+	for name, change := range map[string]map[string]string{
+		"a base after the one with the patch": {
+			"apps/kustomization.yaml": "resources: [../secret, ../web]\n",
+			"web/kustomization.yaml":  "generators: [gen.yaml]\n", "web/gen.yaml": logo,
+		},
+		"the kustomization that includes the one with the patch": {
+			"apps/kustomization.yaml": "resources: [../web]\n",
+			"web/kustomization.yaml":  "resources: [../secret]\ngenerators: [conf/gen.yaml]\n", "web/conf/gen.yaml": logo,
+		},
+		"a configuration in the kustomization itself": {
+			"apps/kustomization.yaml": "resources: [../secret, ../web]\n",
+			"web/kustomization.yaml":  "generators:\n" + inline(logo),
+		},
+		"a transformer": {
+			"apps/kustomization.yaml": "resources: [../secret, ../web]\n",
+			"web/kustomization.yaml":  "resources: [cm.yaml]\ntransformers: [transform.yaml]\n",
+			"web/cm.yaml":             sourceConfigMap("web"), "web/transform.yaml": patcher,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree := map[string]string{
+				"secret/kustomization.yaml":  "resources: [cm.yaml]\n" + patches,
+				"secret/cm.yaml":             sourceConfigMap("secret"),
+				"web/logo.png":               "png",
+				"web/web.env":                "a=b\n",
+				"web/unused.txt":             "unused",
+				"shared/page.html":           "<p>",
+				"shared/unused.yaml":         sourceConfigMap("unused"),
+				"shared/by-transformer.yaml": sourceConfigMap("web") + "data: {a: b}\n",
+			}
+			for p, content := range change {
+				tree[p] = content
+			}
+			tree["secret/patch.yaml"] = sourceConfigMap("secret") + "data: {a: b}\n"
+			decrypted := New(fileContents(tree), Options{}).Render("apps")
+			require.NoError(t, decrypted.Err)
+			want := map[string]struct{}{}
+			for _, f := range decrypted.Reads.Files {
+				want[f] = struct{}{}
+			}
+
+			tree["secret/patch.yaml"] = encrypted
+			g := New(fileContents(tree), Options{})
+			require.Error(t, g.Render("apps").Err)
+			files, err := g.SourceFiles("apps", "")
+			require.NoError(t, err)
+			assert.Equal(t, sortedKeys(want), files)
+		})
+	}
+}
+
 // Two kustomizations that include each other fail the build, and the list of their files ends.
 func TestSourceFiles_OfABuildThatIncludesItselfEnd(t *testing.T) {
 	tree := map[string]string{

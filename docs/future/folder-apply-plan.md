@@ -147,9 +147,10 @@ object that left the folder is deleted when its `uid` is unchanged and it still 
 and anything at all when the folder is empty. Deleting a `FolderApplier` deletes nothing in the cluster. Flux
 deletes more here, and [the README](../../cmd/folder-apply/README.md#if-you-know-flux) says why we do not.
 
-An object the apply just wrote or read is never deleted, whatever name the inventory has for it. kustomize puts a
-namespace on a cluster-scoped custom resource it does not know, so after a change of the namespace the same
-object is in the inventory under its old name. Its `uid` is what tells.
+An object the apply just wrote or read is never deleted, whatever name the inventory has for it. kustomize
+puts a namespace on a cluster-scoped custom resource it does not know, so after a change of the namespace the
+same object is in the inventory under its old name. Its `uid` is what tells, and the inventory keeps it under
+the new name, so the object is still pruned when it leaves the folder.
 
 ### One applier per object
 
@@ -188,9 +189,9 @@ dependency graph draws what is applied from the same rules, so the two cannot di
 1. Leave out what `.sourceignore` and `spec.ignore` name.
 2. With a `kustomization.yaml`, take the files its build reads. Without one, take every YAML file that is
    left, less Flux's default exclusions, and what the builds below the folder read.
-3. When the graph cannot finish the build, take the files its kustomizations name too, and every file that is
-   left in the folder. folder-apply can succeed where the graph cannot, since it decrypts first, and otherwise
-   its error is the one to show.
+3. When the graph cannot finish the build, take the files its kustomizations name too, with those named in
+   their generator and transformer configurations, and every file that is left in the folder. folder-apply can
+   succeed where the graph cannot, since it decrypts first, and otherwise its error is the one to show.
 
 A file that is missing from the list is an object that is pruned. So the list is read from the commit the
 request names and from no other: when that tree cannot be read, nothing is sent, and the attempt is tried again.

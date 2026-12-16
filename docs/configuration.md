@@ -2242,7 +2242,8 @@ GitOps Reverser sends the files a folder is built from, and no other:
 
 - **With a `kustomization.yaml`,** the files its build reads, inside the folder and outside it. GitOps Reverser
   has no key, so a patch that is encrypted as a whole stops its own build: it then sends the files the
-  kustomizations name.
+  kustomizations name, and those their generator and transformer configurations name. A
+  [generator input](../cmd/folder-apply/README.md#files-that-are-not-manifests) is among them.
 - **Without one,** every `.yaml` and `.yml` file below the folder, and what the builds of the folders below it
   read. The files Flux leaves out by default are not among them, such as `.sops.yaml` and `.github/`.
 

@@ -88,6 +88,56 @@ a `PersistentVolumeClaim` starts empty in the new namespace.
 [Move a folder to another namespace](../../docs/bi-directional-folder-apply.md#move-a-folder-to-another-namespace)
 has the steps, since the `WatchRule` has to follow.
 
+## Files that are not manifests
+
+A folder can keep configuration as plain files, and let kustomize turn them into a `ConfigMap`:
+
+```yaml
+# apps/site/kustomization.yaml
+configMapGenerator:
+  - name: site
+    files: [nginx.conf, logo.png]
+    envs: [site.env]
+generatorOptions:
+  disableNameSuffixHash: true
+```
+
+`nginx.conf`, `logo.png` and `site.env` are **generator inputs**: no Kubernetes manifest, and yet what the
+cluster runs. Nothing has to be declared for them. folder-apply has no checkout, so GitOps Reverser sends
+every file the build reads along with the kustomization, also one outside the folder, such as a shared base.
+
+**It works in both directions.** A commit that changes only `nginx.conf` is applied, and changes the
+`ConfigMap`. An edit of the `ConfigMap` in the cluster is committed to `nginx.conf`, by the person who made
+it, and no manifest of the `ConfigMap` is written beside it.
+
+What is applied is more than what can be edited back. The second column is about a kustomization in the
+folder of the `GitTarget`:
+
+| In the kustomization | folder-apply | The folder of a `GitTarget` |
+| --- | --- | --- |
+| `configMapGenerator`, name hash off | Applies it | Edits land in the input file, the env line or the literal ([the rules](../../docs/spec/gittarget-folder-rule.md#generator-inputs)) |
+| `configMapGenerator`, name hash on | Applies it | Refused: the object gets a new name with each change |
+| `secretGenerator`, its inputs encrypted or not | Applies it, decrypted | Refused |
+| `generators`, `transformers`, `validators` | Applies what is built into kustomize. Nothing is run or fetched | Refused |
+
+**If you build a product on this,** a page that lets people edit a `ConfigMap` for instance, four things are
+good to know:
+
+- **The commit shows the plain file.** Someone who edits the `ConfigMap` `site` finds `nginx.conf` in the
+  diff, so show that name with the change.
+- **Keep the name hash off** in the folders you create. With it on, `GitTarget` refuses the folder, and says
+  so.
+- **Images work.** `logo.png` is sent when a kustomization names it, where a Flux `GitRepository` leaves out
+  `*.png` by default and the build then fails. An edit of a binary value in the cluster is not written back.
+- **Size counts.** One apply carries about 5 MiB of files, and an input over 1 MiB (10 MiB for YAML and JSON)
+  is refused in the folder of a `GitTarget`.
+
+**When a file is missing, the apply fails** with `BuildFailed` and deletes nothing. `spec.ignore` can cause
+that, by naming an input. So can a patch that SOPS encrypted as a whole, its `kind` and `name` included: GitOps
+Reverser has no key, so it cannot build that folder, and sends what the kustomizations and their generator and
+transformer configurations name. With `encrypted_regex: '^(data|stringData)$'` it can build the folder, and
+knows the files exactly.
+
 ## Who it applies as
 
 | `kubeConfig` | `serviceAccountName` | Applies as |
@@ -119,12 +169,14 @@ E2E_LABEL_FILTER=folder-apply task test-e2e               # with GitOps Reverser
 SOURCE_CLUSTER_LABEL_FILTER='folder-apply && source-cluster' task test-e2e-source-cluster   # into kcp
 ```
 
-Each default above has a test that fails when it changes:
+Each default above, and each claim about generator inputs, has a test that fails when it changes:
 
-| Default | Test |
+| What | Test |
 | --- | --- |
 | Deleting the `FolderApplier` leaves its objects | `TestProcess_DeletingAFolderApplierLeavesItsObjects` in [`flux_differences_test.go`](../../internal/folderapply/flux_differences_test.go) |
 | A CRD is left | `TestScenario_ACustomResourceDefinitionThatLeavesTheFolderIsLeftBehind`, in the same file |
 | A `Namespace` is left | `TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind` in [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go) |
 | An emptied folder deletes nothing | `TestScenario_AnEmptiedFolderPrunesNothing`, in the same file |
 | `spec.ignore` adds to the default exclusions | `TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
+| Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads`, in the same file, against what kustomize reads |
+| A generated `ConfigMap` is applied, and an edit lands in its file | [`folder_apply_e2e_test.go`](../../test/e2e/folder_apply_e2e_test.go) |
