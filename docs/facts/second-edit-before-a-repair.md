@@ -119,6 +119,7 @@ few cases where an edit can be lost:
 
 - the operator restarted between the two edits, because open edits live in memory;
 - the second edit was seen in a snapshot, after a watch had to start over, and not as an event;
+- Flux reported the end of the `Repair` before the second edit's event was handled;
 - the audit fact of the applier's write did not arrive in time, so that write was taken for an edit;
 - an apply that holds the first edit was already running when a late write of an earlier apply came in.
 
@@ -143,11 +144,12 @@ With a custom commit template that leaves out `{{.Trailers}}`, the audit IDs are
 | Idea | Verdict |
 |---|---|
 | Hold the second edit until the `Repair` wrote the object, then mirror what is there | **Moves the loss.** The `Repair` carries `b1`, so it writes over Bob's `b2`. Only a field that Git does not hold survives. |
-| Put the first value back into the second edit | Removed in #554, for the guesses above. It would work for plain fields. |
-| Refuse the applier's write in step 2, at the API server | **The one that prevents it:** the edit never disappears, so there is nothing to put back. This is the 409 that is missing in step 2. It is open, as #62 in [TODO.md](../TODO.md). |
+| Merge the two edits | Possible with the versions the watch delivers, without audit. Removed in #554, for the guesses above ([compared](../future/stop-a-stale-apply-write-plan.md#the-other-way-merge-as-krm-stream-does)). |
+| folder-apply leaves an object alone that changed since the apply was asked for | **Prevents it, and is the plan:** the edit never disappears, so there is nothing to put back ([plan](../future/stop-a-stale-apply-write-plan.md)). |
+| Refuse the applier's write in step 2, at the API server | Prevents it for Flux and Argo CD too, with more to set up. It is open, as #62 in [TODO.md](../TODO.md). |
 | Make it rarer | Faster applies shorten the time. folder-apply, like Flux, also [skips the write](../../cmd/folder-apply/README.md) of an object that would not change. Neither makes it impossible. |
 
-A steady count is the argument for building the third one. Until then, two people who edit one object while a
+Until then, two people who edit one object while a
 push is being applied should look at the result.
 
 ## Where this is tested

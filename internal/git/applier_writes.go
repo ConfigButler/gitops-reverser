@@ -190,7 +190,8 @@ type openEdit struct {
 // counts once.
 func (l *branchWorkerEventLoop) sayEditMayBeLost(key clusterObject, event Event) {
 	lost := l.openEdits[key]
-	if !lost.overwritten || event.Operation != string(itypes.OperationUpdate) || !l.appliedTarget(event) {
+	if !lost.overwritten || lost.sameWrite(event) || event.Operation != string(itypes.OperationUpdate) ||
+		!l.appliedTarget(event) {
 		return
 	}
 	l.w.Log.Info("An edit may be lost: the applier wrote over it, and the object was edited again before a "+
@@ -202,6 +203,12 @@ func (l *branchWorkerEventLoop) sayEditMayBeLost(key clusterObject, event Event)
 		telemetry.EditsPossiblyLostTotal.Add(context.WithoutCancel(l.w.ctx), 1,
 			metric.WithAttributes(l.w.gitBranchAttrs()...))
 	}
+}
+
+// sameWrite reports whether event is the write the edit was recorded from, seen again: two GitTargets on the branch
+// can watch one object, and the second stream can be behind the first.
+func (e openEdit) sameWrite(event Event) bool {
+	return e.version != "" && e.version == event.ResourceVersion
 }
 
 // lastAuditID is the audit ID of the request that made a live event's version, empty when no fact matched.
@@ -239,6 +246,7 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject, event Event) {
 	l.openEdits[key] = openEdit{
 		seq: l.editSeq, target: target,
 		author: event.UserInfo.Username, auditID: lastAuditID(event), version: event.ResourceVersion,
+		overwritten: l.openEdits[key].overwritten && l.openEdits[key].sameWrite(event),
 	}
 }
 

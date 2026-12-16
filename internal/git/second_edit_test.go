@@ -191,6 +191,18 @@ func TestSecondEdit_EachOverwriteCountsOnce(t *testing.T) {
 	assert.Equal(t, int64(2), possiblyLost(reader), "the applier wrote over bob's edit too")
 }
 
+// Two GitTargets on the branch can watch one object, so one write can arrive twice, the second time after the applier wrote
+// over it. That is no second edit. The one that follows still is.
+func TestSecondEdit_TheSameWriteSeenAgainIsNoSecondEdit(t *testing.T) {
+	f, requester, _, reader := secondEditFixture(t, "second-edit-seen-again")
+	startApply(t, f, requester)
+	edit := versioned("a2", "b1", alice, "101")
+	f.writeWindow(edit, versioned("a1", "b1", fluxUser, "102"), edit)
+	assert.Zero(t, possiblyLost(reader))
+	f.writeWindow(versioned("a1", "b2", bob, "103"))
+	assert.Equal(t, int64(1), possiblyLost(reader))
+}
+
 // A deletion carries no older value, so deleting the object after its edit was written over is not a loss. The other way
 // round is: the applier makes a deleted object again, and an edit of it brings the object back to Git.
 func TestSecondEdit_ADeletionAsTheSecondOrTheFirstEdit(t *testing.T) {
