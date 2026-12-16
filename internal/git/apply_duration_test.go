@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
 
@@ -78,6 +79,41 @@ func TestApplyDuration_OnlyAnApplyGitOpsReverserAskedFor(t *testing.T) {
 				return
 			}
 			assert.Equal(t, uint64(1), count)
+		})
+	}
+}
+
+// An apply that ran and failed counts once, by its code, and by "Other" when its applier reports none. One
+// that succeeded, or never ran, does not count.
+func TestApplyFailures_CountEachFailedApplyOnceByItsCause(t *testing.T) {
+	for _, tc := range []struct {
+		outcome ApplyOutcome
+		cause   protocol.Cause
+		want    string
+	}{
+		{ApplyFailed, protocol.CausePruneFailed, "PruneFailed"},
+		{ApplyFailed, "", "Other"},
+		{ApplySucceeded, "", ""},
+		{ApplyRequestFailed, "", ""},
+	} {
+		t.Run(string(tc.outcome)+"/"+string(tc.cause), func(t *testing.T) {
+			reader, err := telemetry.InitTestExporter()
+			require.NoError(t, err)
+			loop, req := sentAttempt(t)
+			res := ApplyResult{ID: req.ID, Outcome: tc.outcome, Cause: string(tc.cause)}
+			req.Report(res)
+			req.Report(res)
+			loop.serviceAppliers()
+
+			state := loop.appliers[applierRef("alpha")]
+			labels := map[string]string{"applier_kind": "kustomization", "claim_namespace": "team-a",
+				"claim_name": state.ref.ApplierClaim.Name, "reason": string(req.Reason)}
+			want := int64(0)
+			if tc.want != "" {
+				labels["cause"], want = tc.want, 1
+			}
+			count, _ := telemetry.CollectInt64Sum(reader, "gitopsreverser_apply_failures_total", labels)
+			assert.Equal(t, want, count)
 		})
 	}
 }

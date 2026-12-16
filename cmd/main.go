@@ -196,6 +196,9 @@ func main() {
 		mgr.GetClient(), watchMgr.ApplierDynamicClient, mgr.GetEventRecorderFor("gittarget"),
 		ctrl.Log.WithName("applier"))
 	applyDispatcher.APIReader = mgr.GetAPIReader()
+	applyAccess, err := folderApplyAccess(cfg.folderApplyURL, cfg.folderApplyTokenFile, cfg.folderApplyCAFile)
+	fatalIfErr(err, "unable to set up how FolderAppliers are reached")
+	applyDispatcher.FolderApplyAccess = applyAccess
 	fatalIfErr(mgr.Add(applyDispatcher), "unable to add apply request dispatcher to manager")
 	workerManager.SetApplyRequester(applyDispatcher)
 	claimStatusWriter := applier.NewStatusWriter(mgr.GetAPIReader(), mgr.GetClient(),
@@ -439,15 +442,19 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "GitTarget")
 		os.Exit(1)
 	}
-	for _, kind := range []string{configbutleraiv1alpha3.ApplierClaimKindFlux, configbutleraiv1alpha3.ApplierClaimKindArgoCD} {
+	for _, kind := range []string{
+		configbutleraiv1alpha3.ApplierClaimKindFlux, configbutleraiv1alpha3.ApplierClaimKindArgoCD,
+		configbutleraiv1alpha3.ApplierClaimKindFolderApply,
+	} {
 		fatalIfErr((&controller.ApplierClaimReconciler{
-			Client:         mgr.GetClient(),
-			Kind:           kind,
-			Recorder:       mgr.GetEventRecorderFor(strings.ToLower(kind)),
-			ApplierClients: watchMgr.ApplierDynamicClient,
-			APIReader:      mgr.GetAPIReader(),
-			Follower:       applyDispatcher,
-			Observed:       observedAppliers,
+			Client:            mgr.GetClient(),
+			Kind:              kind,
+			Recorder:          mgr.GetEventRecorderFor(strings.ToLower(kind)),
+			ApplierClients:    watchMgr.ApplierDynamicClient,
+			APIReader:         mgr.GetAPIReader(),
+			Follower:          applyDispatcher,
+			Observed:          observedAppliers,
+			FolderApplyAccess: applyAccess,
 		}).SetupWithManager(mgr), "unable to create controller", "controller", kind)
 	}
 	// A CommitRequest's author comes from its audit fact on the route of its GitTarget's
@@ -493,6 +500,9 @@ type appConfig struct {
 	metricsCertPath             string
 	metricsCertName             string
 	metricsCertKey              string
+	folderApplyURL              string
+	folderApplyTokenFile        string
+	folderApplyCAFile           string
 	probeAddr                   string
 	metricsInsecure             bool
 	enableHTTP2                 bool
@@ -570,6 +580,15 @@ func parseFlagsWithArgs(fs *flag.FlagSet, args []string) (appConfig, error) {
 		&cfg.metricsCertName,
 		&cfg.metricsCertKey,
 	)
+	fs.StringVar(&cfg.folderApplyURL, "folder-apply-url", "",
+		"Where folder-apply is served, as https://host:port: the only place FolderApplyClaims are asked, and "+
+			"GitOps Reverser's token for them is sent. Empty means folder-apply is not installed.")
+	fs.StringVar(&cfg.folderApplyTokenFile, "folder-apply-token-file", applier.DefaultFolderApplyTokenFile,
+		"File holding the ServiceAccount token, for the audience folder-apply, that GitOps "+
+			"Reverser presents to FolderAppliers.")
+	fs.StringVar(&cfg.folderApplyCAFile, "folder-apply-ca-file", defaultFolderApplyCAFile,
+		"PEM file of the CA that signs folder-apply's serving certificate, the only one trusted for it. "+
+			"While the file does not exist, the system's roots are.")
 	fs.BoolVar(&cfg.enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics server and audit ingress server")
 	fs.StringVar(&cfg.auditBindAddress, "audit-bind-address", defaultAuditBindAddr,

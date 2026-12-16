@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 )
@@ -21,8 +22,10 @@ import (
 // upserted nor swept. A folder with no applier claim excludes nothing: mirroring another applier's objects
 // one way is what such a folder can exist for.
 //
-// The owner is read from the raw object, where the watch holds it before sanitize strips it: Flux's
-// owner labels, and Argo CD's tracking annotation, which names its Application.
+// The owner is read from the raw object, where the watch holds it before sanitize strips it:
+// folder-apply's owner annotation, Flux's owner labels, and Argo CD's tracking annotation, which names its
+// Application. A deletion names it too, in the object's last version: what another applier prunes is not
+// deleted from this folder.
 
 const (
 	// fluxOwnerNameLabel and fluxOwnerNamespaceLabel name the Kustomization that applied an object.
@@ -37,7 +40,8 @@ const (
 // AppliedBy is the applier that owns an object, as the object itself says. The zero value is an
 // object no applier owns.
 type AppliedBy struct {
-	// Kind is v1alpha3.ApplierKindKustomization or v1alpha3.ApplierKindApplication.
+	// Kind is v1alpha3.ApplierKindKustomization, v1alpha3.ApplierKindApplication or
+	// v1alpha3.ApplierKindFolderApplier.
 	Kind string
 	// Namespace is the applier's namespace; empty for an Argo CD Application in Argo CD's own
 	// namespace, which its tracking annotation does not name.
@@ -59,11 +63,16 @@ func (a AppliedBy) is(ref ApplierRef) bool {
 	return a.Namespace == ref.Namespace || (a.Kind == v1alpha3.ApplierKindApplication && a.Namespace == "")
 }
 
-// AppliedByOf reads the applier that owns an object from its raw labels and annotations: Flux's owner
-// labels, or else Argo CD's tracking annotation. It must be called before sanitize.
+// AppliedByOf reads the applier that owns an object from its raw labels and annotations: folder-apply's
+// owner annotation, or else Flux's owner labels, or else Argo CD's tracking annotation. folder-apply's comes
+// first, since it takes an object without removing the others. It must be called before sanitize.
 func AppliedByOf(u *unstructured.Unstructured) AppliedBy {
 	if u == nil {
 		return AppliedBy{}
+	}
+	namespace, name, _ := strings.Cut(u.GetAnnotations()[protocol.OwnerAnnotation], "/")
+	if namespace != "" && name != "" {
+		return AppliedBy{Kind: v1alpha3.ApplierKindFolderApplier, Namespace: namespace, Name: name}
 	}
 	labels := u.GetLabels()
 	if name, namespace := labels[fluxOwnerNameLabel], labels[fluxOwnerNamespaceLabel]; name != "" && namespace != "" {

@@ -72,6 +72,7 @@ rules:
   - commitrequests/status
   - commitwindows/status
   - fluxclaims/status
+  - folderapplyclaims/status
   - gitbranches/status
   - gitproviders/status
   - gitreceivers/status
@@ -122,6 +123,7 @@ rules:
 - apiGroups:
   - configbutler.ai
   resources:
+  - folderapplyclaims
   - gitreceivers
   - kubeproviders
   verbs:

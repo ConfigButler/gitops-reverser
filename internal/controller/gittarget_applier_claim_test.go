@@ -398,3 +398,56 @@ func TestObserveApplierClaim_AnApplierNotReadYetIsNotReady(t *testing.T) {
 	assert.Contains(t, verdict.value.Message, "has not read who its applier writes as")
 	assert.False(t, verdict.stalled)
 }
+
+// TestObserveApplierClaim_AFolderApplyClaimRequiresAuditAndNoIdentity: audit has to work for a FolderApplier
+// as for Flux and Argo CD. It lists what it wrote, so nobody has to be named that it writes as, also before
+// its claim read its applier.
+func TestObserveApplierClaim_AFolderApplyClaimRequiresAuditAndNoIdentity(t *testing.T) {
+	claim := &configbutleraiv1alpha3.FolderApplyClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a", Generation: 1},
+		Spec: configbutleraiv1alpha3.FolderApplyClaimSpec{
+			KubeProviderRef:  claimProviderRef(claimLocalProvider),
+			FolderApplierRef: meta.LocalObjectReference{Name: "web"},
+		},
+	}
+	claim.Status.Conditions = []metav1.Condition{
+		{Type: ConditionTypeReady, Status: metav1.ConditionTrue, Reason: ReasonSucceeded, ObservedGeneration: 1,
+			LastTransitionTime: metav1.Now()},
+		{Type: ConditionTypeStalled, Status: metav1.ConditionFalse, Reason: ReasonSucceeded, ObservedGeneration: 1,
+			LastTransitionTime: metav1.Now()},
+	}
+	claim.Status.Source = &configbutleraiv1alpha3.FolderApplyClaimSource{
+		Repository: "https://github.com/acme/platform", Branch: "main", Path: "apps",
+	}
+	target := claimTarget(true)
+	target.Spec.ApplierClaimRef.Kind = configbutleraiv1alpha3.ApplierClaimKindFolderApply
+	off, silent := auditedProvider(), auditedProvider()
+	off.Status.Conditions = nil
+	silent.Status.Conditions[0].Status = metav1.ConditionUnknown
+
+	for _, tc := range []struct {
+		name     string
+		provider *configbutleraiv1alpha3.KubeProvider
+		status   metav1.ConditionStatus
+		reason   string
+		stalled  bool
+	}{
+		{name: "facts arrive, and no identity was read", provider: auditedProvider(),
+			status: metav1.ConditionTrue, reason: ReasonSucceeded},
+		{name: "no fact has arrived", provider: silent, status: metav1.ConditionFalse, reason: ReasonAuditRequired},
+		{name: "attribution is off", provider: off, status: metav1.ConditionFalse, reason: ReasonAuditRequired,
+			stalled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &GitTargetReconciler{Client: claimTestClient(t, claim), Observed: &git.ObservedAppliers{}}
+
+			verdict, present := r.observeApplierClaim(context.Background(), beginStatus(nil, nil, target), target,
+				claimDestination(), tc.provider)
+
+			require.True(t, present)
+			assert.Equal(t, tc.status, verdict.value.Status, verdict.value.Message)
+			assert.Equal(t, tc.reason, verdict.value.Reason)
+			assert.Equal(t, tc.stalled, verdict.stalled)
+		})
+	}
+}

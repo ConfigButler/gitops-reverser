@@ -284,6 +284,7 @@ func newDispatcherFixture(t *testing.T, targets []client.Object, sourceObjs ...r
 	}
 	recorder := record.NewFakeRecorder(64)
 	d := NewDispatcher(controlClient, source.get, recorder, logr.Discard())
+	d.FolderApplyAccess = FolderApplyAccess{TokenFile: mountToken(t, applierToken)}
 	d.Now = fluxsim.TickingClock(stampTime)
 	d.PollInterval, d.UnresolvedPollMax = time.Millisecond, 5*time.Millisecond
 	return &dispatcherFixture{

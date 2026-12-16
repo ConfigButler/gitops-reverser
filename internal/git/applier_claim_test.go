@@ -601,7 +601,7 @@ func TestResolveApplierClaim_NamesNothingItCannotFind(t *testing.T) {
 
 	for name, ref := range map[string]*configv1alpha3.ApplierClaimReference{
 		"no reference":     nil,
-		"an unknown kind":  {Kind: "WebhookClaim", Name: "apps"},
+		"an unknown kind":  {Kind: "CustomClaim", Name: "apps"},
 		"a missing object": {Kind: configv1alpha3.ApplierClaimKindArgoCD, Name: "apps"},
 	} {
 		applierClaim, err := resolve(ref)
@@ -781,6 +781,50 @@ func TestServiceAppliers_AnApplierWhoseUserIsNotKnownIsNotAsked(t *testing.T) {
 			if tc.asked {
 				assert.True(t, loop.appliers[applierRef("alpha")].writers.Wrote("flux-tenant-acme"))
 			}
+		})
+	}
+}
+
+// TestServiceAppliers_AFolderApplyClaimRequiresAuditAndNoIdentity: a FolderApplier is asked only for a
+// folder whose cluster sends audit facts, as Flux and Argo CD are. It says what it wrote, so it is asked with
+// nobody named it writes as, and before its claim read its applier: a start follows its recorded run at once.
+func TestServiceAppliers_AFolderApplyClaimRequiresAuditAndNoIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		facts []metav1.Condition
+		asked bool
+	}{
+		{name: "facts arrive", asked: true, facts: []metav1.Condition{{Type: conditionAuditFactsReceived,
+			Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: metav1.Now()}}},
+		{name: "no fact has arrived", facts: []metav1.Condition{{Type: conditionAuditFactsReceived,
+			Status: metav1.ConditionUnknown, Reason: "Test", LastTransitionTime: metav1.Now()}}},
+		{name: "attribution is off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &configv1alpha3.KubeProvider{
+				ObjectMeta: metav1.ObjectMeta{Name: "here", Namespace: "team-a"},
+				Status:     configv1alpha3.KubeProviderStatus{Conditions: tc.facts},
+			}
+			provider.Status.AuditRoute = provider.AuditRoute()
+			loop, requester := applierClaimLoop(t, provider,
+				applierTestTarget("alpha", true, func(g *configv1alpha3.GitTarget) {
+					g.Spec.KubeProviderRef = meta.NamespacedObjectReference{Name: "here"}
+					g.Spec.ApplierClaimRef.Kind = configv1alpha3.ApplierClaimKindFolderApply
+				}))
+			loop.w.auditForApplying = AuditForApplyingTo
+			loop.w.observed = &ObservedAppliers{} // its claim read nothing yet, as after a restart
+			observeForeignCommit(loop.w)
+
+			loop.serviceAppliers()
+
+			requests := requester.taken()
+			if !tc.asked {
+				assert.Empty(t, requests)
+				assert.Empty(t, loop.appliers, "it names no applier to the worker")
+				return
+			}
+			require.Len(t, requests, 1)
+			assert.True(t, loop.appliers[requests[0].Applier].reports.holding, "its answer tells its writes from edits")
 		})
 	}
 }

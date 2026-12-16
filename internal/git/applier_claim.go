@@ -194,9 +194,12 @@ const applierRetryInterval = 10 * time.Second
 
 // branchTarget is one GitTarget on this branch that names an applier, as listed on this pass.
 type branchTarget struct {
-	ref     itypes.ResourceReference
-	uid     k8stypes.UID
-	applier ApplierRef
+	// applierFolder is the folder its claim's applier applies, for an applier that builds from the
+	// request: nil while the claim has not read it (applier_files.go).
+	applierFolder *requestFolder
+	ref           itypes.ResourceReference
+	uid           k8stypes.UID
+	applier       ApplierRef
 	// consents is whether it asks for a Refusal request now (ConsentsToReapply).
 	consents bool
 	// recorded and repairPending are the applier claim's status.operation and status.repairPending, as listed:
@@ -256,6 +259,7 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 			continue
 		}
 		listed = append(listed, branchTarget{
+			applierFolder: requestFolderOf(applierClaim),
 			writers:       writers,
 			ref:           itypes.NewResourceReference(target.Name, target.Namespace),
 			uid:           target.UID,
@@ -285,8 +289,9 @@ func (w *BranchWorker) applierWritersOf(claim v1alpha3.ApplierClaim) (ApplierWri
 // mayAskApplier reports whether a GitTarget may have its applier claim's applier asked to apply. The
 // dispatcher refuses an attempt for a GitTarget its providers do not admit: listed, it would make the
 // worker flush, raise its apply epoch and hold the applier, or its whole source group, for an attempt
-// that cannot go. And applying back requires audit (audit_required.go): without the facts no write
-// can be told to be the applier's. The GitTarget's ApplierClaimReady condition says why it is left out.
+// that cannot go. And applying back requires audit (audit_required.go), whichever applier it is. One
+// that says what it wrote needs no username: that list tells its writes from edits
+// (applier_reports.go). The GitTarget's ApplierClaimReady condition says why it is left out.
 //
 // It returns who the applier writes as, as it was checked: the listing keeps that same reading.
 func (w *BranchWorker) mayAskApplier(
@@ -310,6 +315,11 @@ func (w *BranchWorker) mayAskApplier(
 		if !audit.Arrives {
 			return ApplierWriters{}, false, nil
 		}
+	}
+	if ReportsWrites(applierClaim.ApplierKind()) {
+		// Listed from the first pass after a start, before its claim read anything: a run an
+		// earlier process asked for is followed before the first live event (apply_recovery.go).
+		return ApplierWriters{}, true, nil
 	}
 	// A write is the applier's only when its fact names who the applier writes as: an applier whose
 	// username is not known would have each of its writes mirrored as an edit (applier_writers.go).
@@ -380,6 +390,11 @@ type applierState struct {
 	// the applier claim's reconciler recorded that this worker followed (apply_recovery.go).
 	recovered       bool
 	followedSuspend string
+	// reports is what an applier that says what it wrote said, nil for any other (applier_reports.go).
+	reports *reportedWrites
+	// folder is the folder an applier that builds from the request applies, as its claim last read it,
+	// nil while it has not (applier_files.go).
+	folder *requestFolder
 }
 
 // restoreLag sets lag for the converge an attempt gives back, before it is merged: it is only
@@ -523,6 +538,12 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	now := time.Now()
 	l.settleApplyResults(now)
 	holding := l.releaseHold(now)
+	if !holding {
+		// The hold can end at its limit with an answer still out: nothing waits for it any longer.
+		for _, ref := range l.sortedAppliers() {
+			l.decideHeld(l.appliers[ref])
+		}
+	}
 	l.followRecordedOperations()
 	// An apply started elsewhere, found just now, holds as one this worker asked for.
 	holding = holding || l.holdsPushes(now)
@@ -963,6 +984,7 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 				l.publishStatusOf(state)
 			}
 			delete(l.appliers, ref)
+			l.decideHeld(state)
 		}
 	}
 	l.publishUnresolved()
@@ -991,10 +1013,14 @@ func (l *branchWorkerEventLoop) listApplier(ref ApplierRef, named []branchTarget
 				"succeeded (%s) when this worker started, and what earlier applies left applied is not known",
 				short(recorded.Commit), recorded.Phase)
 		}
+		if ReportsWrites(ref.Kind) {
+			state.reports = &reportedWrites{}
+		}
 		l.appliers[ref] = state
 	}
 	state.targets = named
 	state.writers = named[0].writers
+	state.folder = named[0].applierFolder
 	for _, target := range named {
 		if !state.named[target.uid] {
 			state.named[target.uid], state.converge, state.lag = true, true, false
@@ -1096,6 +1122,10 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 	}
 	state.operationID = attempt.id
 	record := l.recorder(state, attempt)
+	if state.reports != nil {
+		// From before the request goes, so nothing the apply writes is taken for an edit meanwhile.
+		state.reports.holding = true
+	}
 
 	w := l.w
 	w.Log.Info("Asking the applier to apply",
@@ -1116,6 +1146,7 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 		Current:       w.currentFor(tip, attempt.lag),
 		Report:        w.reportApplyResult,
 		Abandoned:     abandoned.Done(),
+		Files:         l.requestFiles(state, tip),
 	})
 }
 
@@ -1141,11 +1172,15 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 			l.advanceOperation(state, attempt, res.Outcome)
 			continue
 		}
+		// While the attempt is still in flight: its own write over an edit its commit holds is no reason for
+		// a Repair.
+		l.takeAnswer(state, res)
 		state.inflight = nil
 		attempt.abandon()
 		l.attemptEnded(attempt.id)
 		l.w.raiseApplyEpoch()
 		recordApplyDuration(state, attempt, res.Outcome, now)
+		recordApplyFailure(state, attempt, res)
 		if res.Outcome.Operated() {
 			// An apply of the commit ran to its end: a later write of the applier's writes what it holds.
 			l.closeEdits(attempt)

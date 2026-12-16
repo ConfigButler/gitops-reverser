@@ -73,6 +73,9 @@ const (
 	PhaseWaitingForWorker CommitRequestPhase = "WaitingForWorker"
 	// PhaseWaitingForWindow is a registered request waiting for a window to attach to.
 	PhaseWaitingForWindow CommitRequestPhase = "WaitingForWindow"
+	// PhaseWaitingForApply is a request that came while an apply of its GitTarget's folder runs: the edits made
+	// before it are held until the apply has ended (applier_reports.go).
+	PhaseWaitingForApply CommitRequestPhase = "WaitingForApply"
 	// PhaseCollectingWindow is an attached request collecting writes until the window's timers close it.
 	PhaseCollectingWindow CommitRequestPhase = "CollectingWindow"
 	// PhaseWaitingForPush is a request whose write is decided and not yet confirmed by the remote.
@@ -80,10 +83,10 @@ const (
 )
 
 // Held reports whether the worker has acted on a request in this phase: it is attached to a window
-// or committed. From there only the worker can say how it ends, so the controller waits for it
+// or committed, or waits for a running apply. From there only the worker can say how it ends, so the controller waits for it
 // however long that takes, instead of failing the request on a clock of its own.
 func (p CommitRequestPhase) Held() bool {
-	return p == PhaseCollectingWindow || p == PhaseWaitingForPush
+	return p == PhaseWaitingForApply || p == PhaseCollectingWindow || p == PhaseWaitingForPush
 }
 
 // ErrCommitRequestWithdrawn is the outcome of a request the controller withdrew before the worker
@@ -220,6 +223,8 @@ type AttachCommitRequest struct {
 	// CommitEmpty records Message in an empty commit when the request ends with nothing to
 	// commit: whenNothingToCommit: CommitEmpty.
 	CommitEmpty bool
+	// waited says the request waited for an apply to end before it was registered.
+	waited bool
 }
 
 // commitRequestID is the worker-local key for a CommitRequest: its namespaced
@@ -303,6 +308,8 @@ type pendingCommitRequest struct {
 	// change's windows that closed before then (changeHistory).
 	finishedChange bool
 	earlierWindows []WindowName
+	// waited is AttachCommitRequest.waited: the request is not withdrawn while it waits for a window.
+	waited bool
 }
 
 // boundTo binds the request to the write decided at decided. An empty commit is attached and closed

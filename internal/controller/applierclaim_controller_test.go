@@ -237,7 +237,8 @@ func claimTestClient(t *testing.T, objects ...ctrlclient.Object) ctrlclient.Clie
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithIndex(&configbutleraiv1alpha3.GitBranch{}, GitBranchProviderIndex, IndexGitBranchProvider).
-		WithStatusSubresource(&configbutleraiv1alpha3.FluxClaim{}, &configbutleraiv1alpha3.ArgoCDClaim{}).
+		WithStatusSubresource(&configbutleraiv1alpha3.FluxClaim{}, &configbutleraiv1alpha3.ArgoCDClaim{},
+			&configbutleraiv1alpha3.FolderApplyClaim{}).
 		Build()
 }
 
@@ -650,6 +651,6 @@ func TestApplierClaimReconcile_AGoneClaimIsForgotten(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, result.RequeueAfter)
 
-	_, err = (&ApplierClaimReconciler{Kind: "WebhookClaim"}).Reconcile(context.Background(), ctrl.Request{})
+	_, err = (&ApplierClaimReconciler{Kind: "CustomClaim"}).Reconcile(context.Background(), ctrl.Request{})
 	require.Error(t, err, "a kind this release does not serve")
 }

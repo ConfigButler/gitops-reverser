@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package git
+
+import (
+	"testing"
+
+	gogit "github.com/go-git/go-git/v6"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+)
+
+// A request to the FolderApplier carries the files its folder is built from, read from the commit it
+// names: files outside the folder, and files the commit does not hold, are not sent.
+func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
+	f, _ := reportFixture(t, "files-of-the-commit")
+	state := f.echoApplier()
+	state.folder = &requestFolder{path: echoTarget}
+
+	tip := f.worker.inbox.lastTip()
+	files := f.loop.requestFiles(state, tip)
+	require.NoError(t, files.Err)
+	assert.Equal(t, echoTarget, files.Path)
+	assert.Equal(t, echoDocument("x", "x1"), string(files.Files[echoFile("x")]))
+	assert.Equal(t, echoDocument("y", "y1"), string(files.Files[echoFile("y")]))
+	for p := range files.Files {
+		assert.True(t, pathWithin(p, echoTarget), "%s is outside the folder", p)
+	}
+
+	f.pushFromOutside("x", "x2")
+	assert.Equal(t, echoDocument("x", "x1"), string(f.loop.requestFiles(state, tip).Files[echoFile("x")]),
+		"the commit's content, whatever came after it")
+}
+
+// Until the FolderApplyClaim publishes the folder its FolderApplier applies, no files can be read for it,
+// and the request is not sent.
+func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {
+	f, _ := reportFixture(t, "files-folder-unknown")
+	state := f.echoApplier()
+	state.folder = nil
+	files := f.loop.requestFiles(state, f.worker.inbox.lastTip())
+	require.ErrorIs(t, files.Err, errFolderNotPublished)
+}
+
+// The folder is the one a FolderApplyClaim publishes in status.source.path. Until the claim read it, it is not known; a
+// FluxClaim's never is.
+func TestRequestFolderOf_IsWhatTheFolderApplyClaimReadLast(t *testing.T) {
+	claim := &configv1alpha3.FolderApplyClaim{}
+	assert.Nil(t, requestFolderOf(claim), "nothing published")
+	claim.Status.Source = &configv1alpha3.FolderApplyClaimSource{
+		Repository: "r",
+		Branch:     "main",
+		Path:       "./apps/web/",
+	}
+	assert.Equal(t, &requestFolder{path: "apps/web"}, requestFolderOf(claim))
+	assert.Nil(t, requestFolderOf(&configv1alpha3.FluxClaim{}))
+}
+
+// A file the commit does not hold sends nothing, since the applier would prune what it held; nor does a commit the
+// checkout does not hold, or files of more than the budget.
+func TestCommitFiles_SendNothingWhenOneCannotBeRead(t *testing.T) {
+	f, _ := reportFixture(t, "files-of-commit-errors")
+	tip := f.worker.inbox.lastTip()
+
+	files, err := f.worker.commitFiles(tip, []string{echoFile("x")})
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{echoFile("x"): []byte(echoDocument("x", "x1"))}, files)
+
+	_, err = f.worker.commitFiles(tip, []string{echoFile("x"), "no/such/file.yaml"})
+	require.ErrorContains(t, err, "no/such/file.yaml")
+	const unknown = "0123456789012345678901234567890123456789"
+	_, err = f.worker.commitFiles(unknown, []string{echoFile("x")})
+	require.Error(t, err)
+	_, err = f.worker.sourceFiles(unknown, requestFolder{path: echoTarget})
+	require.Error(t, err, "no graph of another tree stands in for it")
+
+	repo, err := gogit.PlainOpen(f.worker.repoPath())
+	require.NoError(t, err)
+	tree, err := commitTree(repo, tip)
+	require.NoError(t, err)
+	file, err := tree.File(echoFile("x"))
+	require.NoError(t, err)
+	small := &budgetedReader{limit: 10, out: map[string][]byte{}}
+	require.ErrorContains(t, small.add(echoFile("x"), file), "hold more than 10 bytes")
+}

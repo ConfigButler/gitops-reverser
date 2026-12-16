@@ -634,6 +634,7 @@ func registerCounters() error {
 		{"gitopsreverser_watch_plan_passes_total", &WatchPlanPassesTotal},
 		{"gitopsreverser_watch_plan_triggers_total", &WatchPlanTriggersTotal},
 		{"gitopsreverser_apply_requests_total", &ApplyRequestsTotal},
+		{"gitopsreverser_apply_failures_total", &ApplyFailuresTotal},
 		{"gitopsreverser_apply_revision_mismatches_total", &ApplyRevisionMismatchesTotal},
 		{"gitopsreverser_apply_claimed_resource_reconciled_total", &ClaimedResourceReconciledTotal},
 		{"gitopsreverser_apply_stale_snapshots_total", &StaleSnapshotsTotal},

@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
 func TestPartialObjectMeta_FromUnstructured(t *testing.T) {
@@ -289,6 +291,16 @@ func TestCleanAnnotations(t *testing.T) {
 			},
 			expected: map[string]string{
 				"user-annotation": "kept",
+			},
+		},
+		{
+			name: "remove folder-apply's mark of the FolderApplier",
+			input: map[string]string{
+				protocol.OwnerAnnotation: "team-a/web",
+				"configbutler.ai/prune":  "disabled",
+			},
+			expected: map[string]string{
+				"configbutler.ai/prune": "disabled",
 			},
 		},
 		{
