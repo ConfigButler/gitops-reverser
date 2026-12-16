@@ -86,7 +86,8 @@ takes `a2` away, under his name.
 - **The log says it.** When Git held other values in the fields that were kept, the object in Git was never in the
   cluster in that form. The worker logs the object and those fields, as `keptFromGit`. A list of which Git has only
   another order counts too, as `spec.initContainers (order)`. Two spellings of one quantity, such as `1` and `1000m`, do
-  not, and only where the type declares a quantity: in a `ConfigMap` they are two texts.
+  not, and only where the type declares a quantity: in a `ConfigMap` they are two texts. A custom resource declares its
+  quantities as `x-kubernetes-int-or-string`, so every field declared that way is compared as a quantity.
 
 ## When the API server refuses the two together
 
@@ -233,7 +234,8 @@ for its document for 5 seconds at most. While a document cannot be read, every l
 
 **When the items do not fit the declaration,** because a key is missing or occurs twice in one of the three versions
 (before the edit, after it, and in Git), that list is one field too. A key that has a default is not missing: a file can
-leave out `protocol: TCP`, which the cluster always fills in.
+leave out `protocol: TCP`, which the cluster always fills in. The exception is a required key whose default is empty or
+zero: the built-in types declare that for keys the API server never fills in, so it counts as no default.
 
 For a list that is merged by item:
 

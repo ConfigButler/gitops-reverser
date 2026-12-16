@@ -122,6 +122,8 @@ A deletion counts for every object: the applier makes a deleted object again, an
 It says *may*. Bob can have set `a2` again himself, and nothing compares the values. It also stays silent in a
 few cases where an edit can be lost:
 
+- both edits changed one field, and the last one wins. A list that does not merge by item, such as `args`, is one field,
+  so this holds for two edits of different items in it;
 - the operator restarted between the two edits, because open edits live in memory;
 - the second edit was seen in a snapshot, after a watch had to start over, and not as an event;
 - Flux reported the end of the `Repair` before the second edit's event was handled;
