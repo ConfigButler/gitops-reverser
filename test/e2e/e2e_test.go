@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -89,7 +90,10 @@ func discoverControllerPodName(ns string) (string, error) {
 		return "", fmt.Errorf("get deployments in namespace %s: %w", ns, err)
 	}
 
-	deployments := utils.GetNonEmptyLines(deploymentsOutput)
+	// The folder-apply spec runs folder-apply beside the controller, while other specs run.
+	deployments := slices.DeleteFunc(utils.GetNonEmptyLines(deploymentsOutput), func(name string) bool {
+		return name == folderApplyService
+	})
 	if len(deployments) != 1 {
 		return "", fmt.Errorf("expected exactly 1 Deployment in namespace %s, found %d", ns, len(deployments))
 	}
