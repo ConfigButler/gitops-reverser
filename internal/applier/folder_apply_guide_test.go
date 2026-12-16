@@ -22,8 +22,8 @@ import (
 const folderApplyGuide = "../../docs/bi-directional-folder-apply.md"
 
 // TestFolderApplyGuide_TheCompleteExampleIsAccepted holds the guide's complete example to the API types, with no
-// unknown field, and to itself: the FolderApplier applies what the GitTarget writes, the claim asks it, and the
-// Roles hold what folder-apply needs.
+// unknown field, and to itself: the FolderApplier applies what the GitTarget writes, the claim asks it, the
+// Roles hold what folder-apply needs, and neither the GitTarget nor the WatchRule reaches the private key.
 func TestFolderApplyGuide_TheCompleteExampleIsAccepted(t *testing.T) {
 	objects := guideExampleObjects(t, folderApplyGuide)
 
@@ -62,12 +62,14 @@ func TestFolderApplyGuide_TheCompleteExampleIsAccepted(t *testing.T) {
 		assert.Equal(t, applier.Namespace, namespace)
 	}
 
-	// folder-apply may impersonate the ServiceAccount it applies as: nothing more.
+	// folder-apply may impersonate the ServiceAccount it applies as, and read the key: nothing more.
 	assert.Equal(t, account.Name, applier.Spec.ServiceAccountName)
 	roles := guideRoles(t, objects)
 	assert.ElementsMatch(t, []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{account.Name},
 			Verbs: []string{"impersonate"}},
+		{APIGroups: []string{""}, Resources: []string{"secrets"},
+			ResourceNames: []string{applier.Spec.Decryption.SecretRef.Name}, Verbs: []string{"get"}},
 	}, roles["gitops-reverser/gitops-reverser-folder-apply"])
 	// What the team's ServiceAccount may write covers what is mirrored.
 	team := roles[account.Namespace+"/"+account.Name]
@@ -77,8 +79,13 @@ func TestFolderApplyGuide_TheCompleteExampleIsAccepted(t *testing.T) {
 				return slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, "patch")
 			}), "the folder may hold %s", resource)
 		}
-		assert.NotContains(t, watched.Resources, "secrets", "they are encrypted in Git, and folder-apply opens none")
+		assert.NotNil(t, watched.ObjectSelector, "a rule for every Secret would commit the private key")
 	}
+
+	// GitOps Reverser gets the public key, and does not name the Secret.
+	assert.Empty(t, target.Spec.Encryption.SecretRef.Name)
+	assert.False(t, target.Spec.Encryption.Age.Recipients.ExtractFromSecret)
+	assert.NotEmpty(t, target.Spec.Encryption.Age.Recipients.PublicKeys)
 }
 
 // guideRoles are the rules the example's RoleBindings give each ServiceAccount, by namespace/name.

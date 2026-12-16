@@ -13,5 +13,11 @@ spec:
   repository: "git@github.com:YOUR_USERNAME/my-k8s-audit.git"
   branch: main
   path: live-cluster
+  # example-target writes its Secrets encrypted, for the age key it keeps in this Secret. folder-apply's own
+  # ServiceAccount needs "get" on it.
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age-key
   # How long one apply may take before it fails.
   timeout: 5m

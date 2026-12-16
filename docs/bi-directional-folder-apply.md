@@ -2,7 +2,7 @@
 
 This page is for a folder that GitOps Reverser writes and folder-apply, GitOps Reverser's own applier,
 applies. [Bi-directional GitOps](bi-directional.md) explains the model; this page is the complete
-setup: install it, let audit events arrive, apply a first folder, and move an object between
+setup: install it, let audit events arrive, apply a first folder, decrypt, and move an object between
 folders.
 
 folder-apply is `kubectl apply -k` behind one HTTP call. GitOps Reverser sends a commit's files, and
@@ -17,8 +17,7 @@ folder-apply does what a Flux `Kustomization` does for a folder that GitOps Reve
 | --- | --- | --- |
 | Gets the files from | Its own fetch of the repository | The request, so it holds no Git credential |
 | Between applies | Is held suspended by the `FluxClaim` | Does nothing |
-| Builds, orders, applies | Yes | The same way |
-| Opens files that SOPS encrypted | Yes | No: [such a folder is refused](#encrypted-files) |
+| Builds, orders, applies, decrypts | Yes | The same way, with age keys only |
 | Prunes | Yes | The same way, except [where Flux deletes more](#where-flux-deletes-more) |
 | Helm, `dependsOn`, `postBuild`, health checks, notifications, remote clusters | Yes | No |
 | Applies folders that nobody mirrors | Yes | No: it never applies on its own |
@@ -94,7 +93,7 @@ folder-apply is no way around that:
 One folder, `apps/checkout` on branch `main` of `github.com/acme/platform`. A unit test holds every object
 below to the API types and to each other ([what the tests prove](#what-the-tests-prove)).
 
-The applier side: what to apply, and as whom. The first `Role` is what the folder may
+The applier side: what to apply, as whom, and with which key. The first `Role` is what the folder may
 hold, and the second is what folder-apply itself needs in this namespace.
 
 ```yaml
@@ -108,6 +107,10 @@ spec:
   branch: main
   path: apps/checkout
   serviceAccountName: deployer
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -122,7 +125,7 @@ metadata:
   namespace: team-a
 rules:
   - apiGroups: ["", apps]
-    resources: [configmaps, services, deployments]
+    resources: [configmaps, secrets, services, deployments]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -144,6 +147,10 @@ rules:
     resources: [serviceaccounts]
     resourceNames: [deployer]
     verbs: [impersonate]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [sops-age]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -191,6 +198,12 @@ spec:
     name: local
     namespace: gitops-reverser
   path: apps/checkout
+  encryption:
+    provider: sops
+    age:
+      enabled: true
+      recipients:
+        publicKeys: [age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p]
   applierClaimRef:
     kind: FolderApplyClaim
     name: checkout
@@ -217,23 +230,32 @@ spec:
     name: checkout
   rules:
     - apiGroups: ["", apps]
-      resources: [configmaps, services, deployments]
+      resources: [configmaps, secrets, services, deployments]
       objectSelector:
         matchLabels:
           app.kubernetes.io/part-of: checkout
 ```
 
-**The rule leaves out `secrets`.** GitOps Reverser writes each `Secret` encrypted, and folder-apply
-[opens no encrypted file](#encrypted-files). The label selector keeps the objects of `team-a` that are not the
-folder's out of Git. Give the folder's own objects that label, or an edit of them is not seen.
+**The label selector keeps the key out of Git.** Without it the rule would mirror every `Secret` of
+`team-a`: the Git credential, and the private age key itself. Both would be committed, encrypted. Give
+the folder's own objects that label, or an edit of them is not seen.
 
 To have a push applied within seconds, point [the Git host's push webhook](push-webhook.md) at GitOps
 Reverser too.
 
 ## Apply a first folder
 
-1. Apply the objects of [the example](#a-complete-example).
-2. Check that the applier is found, and that the folder is bound to it:
+1. Make the age key, and store its private half where only folder-apply reads it. Keep a copy outside the
+   cluster: nothing can open the files without it.
+
+   ```bash
+   age-keygen -o checkout.agekey
+   kubectl create secret generic sops-age -n team-a --from-file=checkout.agekey
+   ```
+
+2. Put the public key it printed in the `GitTarget`'s `publicKeys`, and apply the objects of
+   [the example](#a-complete-example).
+3. Check that the applier is found, and that the folder is bound to it:
 
    ```bash
    kubectl get folderapplier,folderapplyclaim,gittarget -n team-a
@@ -241,14 +263,14 @@ Reverser too.
 
    The `FolderApplyClaim` is `Ready`, and the `FolderApplier` shows the commit of its first apply as
    `Succeeded`: a newly named applier is asked to apply the tip once.
-3. Push a change to `apps/checkout`. The next apply brings it to the cluster, and the claim says which
+4. Push a change to `apps/checkout`. The next apply brings it to the cluster, and the claim says which
    commit it was, and why:
 
    ```bash
    kubectl get folderapplyclaim checkout -n team-a -o jsonpath='{.status.operation}{"\n"}'
    ```
 
-4. Change the same object with `kubectl edit`. GitOps Reverser commits the edit, with you as its author.
+5. Change the same object with `kubectl edit`. GitOps Reverser commits the edit, with you as its author.
    No apply follows, since the cluster already runs it.
 
 ## Files that are not manifests
@@ -260,12 +282,34 @@ is only applied, and what to know when you build a product on it.
 
 ## Encrypted files
 
-folder-apply opens no file that SOPS encrypted. An apply of a folder that holds an encrypted object fails with
-`BuildFailed`, names the file, and writes nothing. GitOps Reverser writes each `Secret` encrypted, and so each type
-in [`--additional-sensitive-resources`](sops-age-guide.md): leave those out of the `WatchRule`, as the example does.
+folder-apply opens what SOPS encrypted as Flux does: `spec.decryption` has the same fields, and the
+`Secret` the same layout, so one written for a `Kustomization` works as it is. Every entry whose name ends
+in `.agekey` holds private age keys. [What is decrypted](configuration.md#encrypted-files-specdecryption)
+is listed with the field.
 
-**A `Secret` that Git holds in plain text is applied,** and its values stay out of every status. The API
-server can quote a value it refuses, so the reason says which field was refused, and leaves the message out.
+**Only folder-apply reads the private key,** at each apply that meets an encrypted file. GitOps Reverser
+needs the public key alone. It sends an encrypted file as Git holds it, and encrypts an edit made with
+`kubectl` for `publicKeys` before it commits it. Two things can undo that separation:
+
+- A `GitTarget` that takes its recipients from the same `Secret` (`extractFromSecret`) has GitOps Reverser
+  read it. `publicKeys`, as in the example, does not.
+- GitOps Reverser's ServiceAccount can `get` any `Secret` by name
+  ([what `selected` does not remove](rbac.md#what-selected-does-not-remove)). It does not read this one,
+  and RBAC does not stop it.
+
+**Without a working key nothing is written.** The apply fails with `BuildFailed`, and the reason names the
+file:
+
+```text
+apps/checkout/db.sops.yaml (v1/Secret/team-a/db): no age key of Secret team-a/sops-age opens it
+```
+
+**A decrypted value stays out of every status and log.** An API server can quote a value it refuses. For a
+`Secret`, and for anything decrypted, the reason says which field was refused, and leaves the message out.
+
+Only `Secret`s, and the types in [`--additional-sensitive-resources`](sops-age-guide.md), are written
+encrypted. An encrypted object of another kind is applied, and an edit of it is not mirrored. An edit of an
+object that an encrypted patch changes is refused, as GitOps Reverser cannot see what the patch holds.
 
 ## Move an object to another folder
 
@@ -317,7 +361,7 @@ GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs
 
 | `cause` | What to do |
 | --- | --- |
-| `BuildFailed` | Build the folder with `kustomize build`. Take an encrypted file that the reason names out of the folder |
+| `BuildFailed` | Build the folder with `kustomize build`. For an encrypted file, check the key in `spec.decryption`'s `Secret` and folder-apply's `get` on it |
 | `WriteRefused` | Read the reason: an invalid object, a missing permission of the ServiceAccount, or an object still being deleted |
 | `OwnedByAnother` | [Move the object](#move-an-object-to-another-folder), or drop it from one of the two folders |
 | `PruneFailed` | Every write succeeded. Look at what refuses the delete |
@@ -353,14 +397,14 @@ here are ones Flux has too, or are listed in [what we do not do](what-we-do-not-
 | --- | --- |
 | The [complete example](#a-complete-example) decodes strictly, its objects name each other, and its `Role`s hold what folder-apply needs | [`folder_apply_guide_test.go`](../internal/applier/folder_apply_guide_test.go) |
 | Without audit facts the `GitTarget` is `AuditRequired`, and no apply is asked for | [`gittarget_applier_claim_test.go`](../internal/controller/gittarget_applier_claim_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [Manager folder-apply](../test/e2e/folder_apply_e2e_test.go) |
-| An encrypted object is refused, and its file named | [`build_test.go`](../internal/folderapply/build_test.go) |
-| No value of a `Secret` is in a reason or in the stored state | [`scenarios_test.go`](../internal/folderapply/scenarios_test.go) |
+| What Flux decrypts is decrypted; a missing or wrong key names the file and writes nothing; no reason holds a decrypted value, when SOPS, kustomize or the API server quotes one | [`decrypt_test.go`](../internal/folderapply/decrypt_test.go) |
 | A move in two commits keeps the object's `uid`; after one in a single commit the object exists | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
 | A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
+| An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
 | A `ConfigMap` generated from a plain file is applied, and an edit of it is committed to that file | Manager folder-apply |
 | A folder that gets another namespace is created there and deleted where it was, and keeps its cluster-scoped objects | [`namespace_test.go`](../internal/folderapply/namespace_test.go) |
 | Each default that differs from Flux | [the list](../cmd/folder-apply/README.md#work-on-it) |
-| A request carries the files the folder is built from, and the dependency graph draws the same | [`source_files_test.go`](../internal/depgraph/source_files_test.go) |
+| A request carries the files the folder is built from, and the dependency graph draws the same; a build the graph cannot finish, for an encrypted patch, still has all its files | [`source_files_test.go`](../internal/depgraph/source_files_test.go) |
 
 `E2E_LABEL_FILTER=folder-apply task test-e2e` runs the Manager folder-apply rows, and prints what Git
 and the cluster hold after each step.

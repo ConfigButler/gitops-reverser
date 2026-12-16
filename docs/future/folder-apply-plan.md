@@ -1,7 +1,7 @@
 # Plan: folder-apply, an applier in a process of its own
 
 Status: **built, for the cluster folder-apply runs in.** The [guide](../bi-directional-folder-apply.md) is how to
-use it, and an e2e spec [shows it](#seeing-it-work). Next is decryption.
+use it, and an e2e spec [shows it](#seeing-it-work). Next is applying to another cluster.
 
 folder-apply is GitOps Reverser's own applier, beside Flux and Argo CD. Think of it as
 `kubectl apply -k` behind one HTTP call: the operator sends a folder, and the answer says whether the
@@ -45,7 +45,7 @@ either is outside this plan.
 | 6 | [One answer, when the apply has ended](#the-answer), lists what it wrote. Everything else is an edit | One rule, one comparison, and no stream to follow |
 | 7 | [One `FolderApplier` per object](#one-applier-per-object), and `spec.takeOverFrom` is the only exception | A person decides when an object changes hands |
 | 8 | [No recovery after a crash](#recovery-after-a-crash) | The same limit as for Flux and Argo CD |
-| 9 | Encrypted files are to be decrypted as Flux does, age first. Until then they are refused | Folders written for Flux keep working |
+| 9 | Encrypted files are decrypted as Flux does, age first | Folders written for Flux keep working |
 | 10 | Audit is required, and the list of what an apply wrote stays | Audit names who made an edit. The list decides which writes are the applier's, so nobody has to know who it writes as |
 
 ## Design
@@ -188,13 +188,27 @@ dependency graph draws what is applied from the same rules, so the two cannot di
 
 1. With a `kustomization.yaml`, take the files its build reads. Without one, take every YAML file of the
    folder, less Flux's default exclusions, and what the builds below the folder read.
-2. When the graph cannot finish the build, take every file that is left in the folder too: folder-apply's error
-   is the one to show.
+2. When the graph cannot finish the build, take the files its kustomizations name too, with those named in
+   their generator and transformer configurations, and every file that is left in the folder. folder-apply can
+   succeed where the graph cannot, since it decrypts first, and otherwise its error is the one to show.
 
 A file that is missing from the list is an object that is pruned. So the list is read from the commit the
 request names and from no other: when that tree cannot be read, nothing is sent, and the attempt is tried again.
 
 What a Flux source leaves out stays in [the graph's backlog](dependency-graph-plan-and-backlog.md).
+
+### Encrypted files
+
+folder-apply decrypts what Flux can decrypt, with the same `spec.decryption` and the same Secret layout.
+kustomize-controller's decryptor is ported, with its notice, and only age is supported.
+
+- The private key is read per apply by folder-apply alone. The operator sends the files encrypted.
+- No plaintext reaches a status, event, log, metric or the answer. SOPS, kustomize and the API server can
+  all quote a value in an error, so about a decrypted object their words are left out.
+- Without `spec.decryption`, or with a missing or wrong key, the apply fails with `BuildFailed` and writes
+  nothing.
+- As in Flux, the MAC of a file is not checked, since a kustomization may change a field beside the
+  encrypted ones.
 
 ## Speed, and why the request count decides it
 
@@ -214,8 +228,7 @@ Each step is one pull request.
 
 1. **folder-apply for its own cluster: built.** The process, its protocol, the operator's side, the audit gate and
    [the guide](../bi-directional-folder-apply.md).
-2. **Decryption.** What Flux can decrypt, with the same `spec.decryption` and the same Secret layout, and only age
-   keys. The operator sends the files encrypted, and folder-apply alone reads the key.
+2. **Decryption: built.** [Encrypted files](#encrypted-files), with age keys.
 3. **Another cluster, and choosing what is applied.** `spec.kubeConfig` and `spec.targetNamespace`, for a kcp
    workspace, and leaving files and objects alone. Each has the meaning it has in Flux.
 
@@ -231,6 +244,8 @@ arrive, and prints each step, with the author of each commit:
 | Edit it while an apply of an older value runs | Git has the edit, and the cluster ends with it |
 | Push something the API server refuses | The claim says `Failed` and why. The next good commit is applied |
 | Remove its file from Git | The cluster no longer has it |
+| Push an encrypted `Secret`, without a key and then with one | The apply fails and names the file. Then the cluster has the `Secret`, and no commit follows |
+| Edit that `Secret` with `kubectl` | Git has the edit, encrypted, and the next apply keeps it |
 | Do all this on a cluster whose audit events do not arrive | The `GitTarget` says `AuditRequired`, and nothing is applied |
 
 ```bash

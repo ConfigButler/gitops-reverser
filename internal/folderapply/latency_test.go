@@ -69,7 +69,7 @@ func applyUnderLatency(t *testing.T, concurrency int, latency time.Duration) (ti
 			strings.Repeat("x", 16), value)
 		return toBytes(folder)
 	}
-	objects, err := buildFolder(files(strings.Repeat("a", 16)), "apps/web")
+	objects, err := buildFolder(context.Background(), files(strings.Repeat("a", 16)), "apps/web", nil)
 	require.NoError(t, err)
 	for _, obj := range objects {
 		applyAs(t, obj, fieldManagerOf("test/web"))

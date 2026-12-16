@@ -8,7 +8,7 @@ It is for a folder that people change from both sides, in Git and in the cluster
 for Flux: it does what a Flux `Kustomization` does for such a folder, and no more.
 
 - **To use it,** follow [Bi-directional GitOps with folder-apply](../../docs/bi-directional-folder-apply.md):
-  installing it, a complete example, and what to do when an apply fails.
+  installing it, a complete example, decryption, and what to do when an apply fails.
 - **If you know Flux,** read [what is different](#if-you-know-flux) first.
 
 ## How it works
@@ -29,16 +29,16 @@ applied.
 
 - **It applies only when asked.** A commit in Git is what makes GitOps Reverser ask. Between two applies it
   does nothing: an edit made in the cluster goes to Git, and is not reverted.
-- **It builds and applies as Flux does:** the same kustomize build, order, server-side apply, and
-  treatment of fields that leave Git.
+- **It builds and applies as Flux does:** the same kustomize build, order, server-side apply, SOPS
+  decryption (age keys only), and treatment of fields that leave Git.
 - **The answer lists every version it wrote.** GitOps Reverser uses that to tell the applier's writes from
   edits people make, so an apply never comes back as a commit.
 - **It holds no Git credential,** and GitOps Reverser needs no write access to the cluster.
 
 ## If you know Flux
 
-Most of a `Kustomization` carries over: `path`, `prune`, `serviceAccountName` and `timeout` mean what they mean in
-Flux.
+Most of a `Kustomization` carries over: `path`, `prune`, `serviceAccountName`, `decryption` with age keys, and
+`timeout` mean what they mean in Flux.
 
 ### Three defaults that were chosen for safety
 
@@ -76,7 +76,7 @@ None of these is a setting. To get what Flux does, do it by hand:
 | To keep one object from being pruned | `kustomize.toolkit.fluxcd.io/prune: disabled` | `configbutler.ai/prune: disabled`. Flux's annotation has no effect |
 | Two appliers with the same object | Take it from each other | The apply fails with `OwnedByAnother`, unless `takeOverFrom` names the other one |
 | `path` and the source | Can change | Are immutable: create a new `FolderApplier` |
-| `decryption`, `kubeConfig`, `targetNamespace`, Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
+| `kubeConfig`, `targetNamespace`, Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
 
 ## Files that are not manifests
 
@@ -107,7 +107,7 @@ folder of the `GitTarget`:
 | --- | --- | --- |
 | `configMapGenerator`, name hash off | Applies it | Edits land in the input file, the env line or the literal ([the rules](../../docs/spec/gittarget-folder-rule.md#generator-inputs)) |
 | `configMapGenerator`, name hash on | Applies it | Refused: the object gets a new name with each change |
-| `secretGenerator` | Applies it, when its inputs are not encrypted | Refused |
+| `secretGenerator`, its inputs encrypted or not | Applies it, decrypted | Refused |
 | `generators`, `transformers`, `validators` | Applies what is built into kustomize. Nothing is run or fetched | Refused |
 
 **If you build a product on this,** a page that lets people edit a `ConfigMap` for instance, four things are
@@ -122,7 +122,10 @@ good to know:
 - **Size counts.** One apply carries about 5 MiB of files, and an input over 1 MiB (10 MiB for YAML and JSON)
   is refused in the folder of a `GitTarget`.
 
-**When a file is missing, the apply fails** with `BuildFailed` and deletes nothing.
+**When a file is missing, the apply fails** with `BuildFailed` and deletes nothing. A patch that SOPS
+encrypted as a whole, its `kind` and `name` included, can cause that: GitOps Reverser has no key, so it cannot
+build that folder, and sends what the kustomizations and their generator and transformer configurations name.
+With `encrypted_regex: '^(data|stringData)$'` it can build the folder, and knows the files exactly.
 
 ## Who it applies as
 
@@ -155,5 +158,5 @@ Each default above, and each claim about generator inputs, has a test that fails
 | A CRD is left | `TestScenario_ACustomResourceDefinitionThatLeavesTheFolderIsLeftBehind`, in the same file |
 | A `Namespace` is left | `TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind` in [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go) |
 | An emptied folder deletes nothing | `TestScenario_AnEmptiedFolderPrunesNothing`, in the same file |
-| Every file a generator reads is sent | `TestSourceFiles_AreWhatTheFolderIsBuiltFrom` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
+| Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
 | A generated `ConfigMap` is applied, and an edit lands in its file | [`folder_apply_e2e_test.go`](../../test/e2e/folder_apply_e2e_test.go) |

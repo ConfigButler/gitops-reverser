@@ -86,7 +86,7 @@ const (
 type Cause string
 
 const (
-	// CauseBuildFailed says the folder does not build, or holds an object that is still encrypted.
+	// CauseBuildFailed says the folder does not build, or a file of it cannot be decrypted.
 	CauseBuildFailed Cause = "BuildFailed"
 	// CauseTooLarge says the run's inventory does not fit the FolderApplier's status.
 	CauseTooLarge Cause = "TooLarge"

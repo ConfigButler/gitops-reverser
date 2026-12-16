@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -24,6 +25,8 @@ import (
 //   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
 //   - a commit the API server refuses fails the apply and says why, and the next good commit is applied;
 //   - an object whose file leaves Git leaves the cluster;
+//   - an encrypted Secret fails the apply without a key, and is applied with one; its write does not come back to
+//     Git, and an edit of it is committed encrypted;
 //   - a ConfigMap generated from a plain file is applied, and an edit of it lands in that file;
 //   - on a cluster whose audit events do not arrive, nothing is applied, and the GitTarget says why.
 //
@@ -324,6 +327,155 @@ data:
 		show()
 	})
 
+	// A folder of its own: the GitTarget encrypts for the age key in the Secret sops-age-key, and the FolderApplier
+	// opens with the same. The WatchRule selects the one Secret: the namespace holds that key and others, too.
+	It("opens an encrypted Secret, and an edit of it is committed encrypted", func() {
+		const (
+			secrets     = "folder-apply-secrets"
+			secretsPath = "apps/folder-apply-secrets"
+			file        = secretsPath + "/db.sops.yaml"
+			fromGit     = "correct-horse-battery"
+			fromKubectl = "staple-tr0ub4dor"
+		)
+		ageKey, err := readSOPSAgeKeyFromFile(getE2EAgeKeyPath())
+		Expect(err).NotTo(HaveOccurred())
+		recipient, err := deriveAgeRecipient(ageKey)
+		Expect(err).NotTo(HaveOccurred())
+		password := func(g Gomega) string {
+			out, err := kubectlRunInNamespace(testNs, "get", "secret", "db", "--ignore-not-found",
+				"-o", "go-template={{.data.password | base64decode}}")
+			g.Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+		fileCommit := func(g Gomega) string {
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			out, err := gitRun(repo.CheckoutDir, "log", "-1", "--format=%H", "origin/main", "--", file)
+			g.Expect(err).NotTo(HaveOccurred(), out)
+			return strings.TrimSpace(out)
+		}
+		showSecret := func(step string) {
+			GinkgoHelper()
+			inGitNow, _ := gitRun(repo.CheckoutDir, "grep", "-h", "password:", "origin/main", "--", file)
+			commit, _ := gitRun(repo.CheckoutDir, "log", "-1", "--format=%h %an: %s", "origin/main", "--", file)
+			GinkgoWriter.Printf("\n  %s\n  Git:         %.60s...\n  cluster:     password: %s\n  last commit: %s\n\n",
+				step, strings.TrimSpace(inGitNow), password(Default), strings.TrimSpace(commit))
+		}
+
+		By("applying a folder that holds an encrypted Secret, with no key")
+		applyFolderApplier(testNs, secrets, repo.RepoURLHTTP, secretsPath)
+		createFolderApplyClaim(testNs, secrets, secrets, resolveE2ENamespace(), e2eKubeProviderName)
+		encrypted, err := encryptWithControllerSOPS(fmt.Sprintf(`apiVersion: v1
+kind: Secret
+metadata:
+  name: db
+  namespace: %s
+  labels:
+    demo: folder-apply
+stringData:
+  password: %s
+`, testNs, fromGit), recipient)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(encrypted).NotTo(ContainSubstring(fromGit))
+		pushed := pushFileFromOutside(repo, file, encrypted, "e2e: another writer adds an encrypted Secret")
+		createGitTarget(secrets, testNs, providerName, secretsPath, "main")
+		DeferCleanup(func() {
+			cleanupWatchRule(secrets, testNs)
+			cleanupGitTarget(secrets, testNs)
+			cleanupNamespacedResource(testNs, folderApplyClaimResource, secrets)
+			cleanupNamespacedResource(testNs, "folderapplier", secrets)
+		})
+		_, err = kubectlRunWithStdin(testNs, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: WatchRule
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  gitTargetRef:
+    name: %[1]s
+  rules:
+    - resources: [secrets]
+      objectSelector:
+        matchLabels:
+          demo: folder-apply
+`, secrets, testNs), "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
+		nameApplierClaim(testNs, secrets, "FolderApplyClaim", secrets, "")
+		Eventually(func(g Gomega) {
+			why, err := kubectlRunInNamespace(testNs, "get", "folderapplier", secrets, "-o",
+				"jsonpath={.status.operation.cause}: {.status.operation.reason}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(why).To(And(HavePrefix("BuildFailed: "), ContainSubstring(file)))
+			GinkgoWriter.Printf("\n  the FolderApplier says: %s\n\n", why)
+		}, 3*time.Minute, time.Second).Should(Succeed())
+		Expect(password(Default)).To(BeEmpty(), "nothing was written")
+
+		By("giving it the key: the Secret is applied, decrypted")
+		_, err = kubectlRunInNamespace(testNs, "patch", "folderapplier", secrets, "--type=merge", "-p",
+			fmt.Sprintf(`{"spec":{"decryption":{"provider":"sops","secretRef":{"name":%q}}}}`, e2eEncryptionRefName))
+		Expect(err).NotTo(HaveOccurred())
+		var applied claimOperation
+		Eventually(func(g Gomega) {
+			g.Expect(password(g)).To(Equal(fromGit))
+			applied = readClaimOperation(g, testNs, folderApplyClaimResource, secrets)
+			g.Expect(applied.Phase).To(Equal("Succeeded"))
+		}, 4*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("its write does not come back to Git")
+		Consistently(func(g Gomega) {
+			g.Expect(fileCommit(g)).To(Equal(pushed))
+			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, secrets).Token).To(Equal(applied.Token))
+		}, 30*time.Second, 3*time.Second).Should(Succeed())
+		showSecret("after the apply:")
+
+		By("editing it with kubectl: the edit is committed encrypted, by the person who made it")
+		alice.kubectl(testNs, "", "patch", "secret", "db", "--type=merge", "-p",
+			fmt.Sprintf(`{"stringData":{"password":%q}}`, fromKubectl))
+		Eventually(func(g Gomega) {
+			g.Expect(fileCommit(g)).NotTo(Equal(pushed))
+			content := inGit(g, file)
+			g.Expect(content).To(And(ContainSubstring("ENC["), Not(ContainSubstring(fromKubectl)),
+				Not(ContainSubstring(base64.StdEncoding.EncodeToString([]byte(fromKubectl))))))
+			g.Expect(lastAuthor(g, file)).To(Equal(alice.user))
+			opened, err := decryptWithControllerSOPS([]byte(content), ageKey)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(opened).To(ContainSubstring(base64.StdEncoding.EncodeToString([]byte(fromKubectl))))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("the next apply of that folder keeps the edit on the cluster")
+		next := pushFileFromOutside(repo, secretsPath+"/beside.yaml", fmt.Sprintf(
+			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: folder-apply-beside\n  namespace: %s\n", testNs),
+			"e2e: another writer adds a ConfigMap beside the Secret")
+		applyConfigMap(testNs, "folder-apply-eighth-edit")
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, secrets)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, next, op.Commit)).To(BeTrue())
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) { g.Expect(password(g)).To(Equal(fromKubectl)) },
+			10*time.Second, 2*time.Second).Should(Succeed())
+		showSecret("after an edit with kubectl, and the next apply:")
+
+		By("neither value is in a status, an event or a log")
+		var said strings.Builder
+		for _, args := range [][]string{
+			{"-n", testNs, "get", "folderapplier,folderapplyclaim,gittarget,watchrule,gitbranch,events", "-o", "yaml"},
+			{"-n", resolveE2ENamespace(), "get", "events", "-o", "yaml"},
+			{"-n", resolveE2ENamespace(), "logs", "deployment/" + folderApplyService, "--tail=-1"},
+			{"-n", resolveE2ENamespace(), "logs", "deployment/gitops-reverser", "--tail=-1"},
+		} {
+			out, err := kubectlRun(args...)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).NotTo(BeEmpty())
+			said.WriteString(out)
+		}
+		for _, value := range []string{fromGit, fromKubectl} {
+			// No matcher on the whole: a failure would print it.
+			Expect(strings.Contains(said.String(), value)).To(BeFalse())
+			Expect(strings.Contains(said.String(), base64.StdEncoding.EncodeToString([]byte(value)))).To(BeFalse())
+		}
+	})
+
 	// A folder of plain files, which kustomize turns into a ConfigMap: none of them is a manifest, and the request
 	// carries them all the same. The ConfigMap is selected by its label: the namespace holds others.
 	It("applies a ConfigMap generated from a plain file, and an edit of it lands in that file", func() {
@@ -516,7 +668,7 @@ spec:
 
 // deployFolderApply runs folder-apply in the operator's namespace, over plain HTTP, with what it needs: read
 // FolderAppliers and write their status, check its callers (system:auth-delegator), and write
-// ConfigMaps and ServiceAccounts in namespace. GitOps Reverser's ServiceAccount may ask the FolderAppliers of namespace.
+// ConfigMaps, ServiceAccounts and Secrets in namespace. GitOps Reverser's ServiceAccount may ask the FolderAppliers of namespace.
 func deployFolderApply(namespace string) {
 	GinkgoHelper()
 	name := folderApplyService
@@ -559,7 +711,7 @@ metadata:
   namespace: %[2]s
 rules:
   - apiGroups: [""]
-    resources: [configmaps, serviceaccounts]
+    resources: [configmaps, serviceaccounts, secrets]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

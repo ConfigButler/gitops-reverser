@@ -3,6 +3,7 @@
 package folderapply
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -107,7 +108,7 @@ func TestBuildFolder_BuildsAPlainFolderAsFluxDoes(t *testing.T) {
 		}, fails: "values.yaml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			objects, err := buildFolder(toBytes(tc.files), tc.dir)
+			objects, err := buildFolder(context.Background(), toBytes(tc.files), tc.dir, nil)
 
 			root, at := fluxFolder(t, tc.files, tc.dir)
 			manifest, _, _, genErr := fluxkustomize.NewGenerator(root, unstructured.Unstructured{
@@ -152,11 +153,11 @@ func TestBuildFolder_BuildsAPlainFolderAsFluxDoes(t *testing.T) {
 // Objects are normalized as Flux normalizes them, before they are compared or sent: stringData is data, and a
 // port has its protocol.
 func TestBuildFolder_NormalizesObjectsAsFluxDoes(t *testing.T) {
-	objects, err := buildFolder(toBytes(map[string]string{
+	objects, err := buildFolder(context.Background(), toBytes(map[string]string{
 		"apps/secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\nstringData:\n  motto: hello\n",
 		"apps/service.yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\nspec:\n  ports:\n" +
 			"    - port: 80\n",
-	}), "apps")
+	}), "apps", nil)
 	require.NoError(t, err)
 	byKind := map[string]*unstructured.Unstructured{}
 	for _, obj := range objects {
@@ -180,17 +181,17 @@ func TestBuildFolder_RefusesAnObjectThatIsStillEncrypted(t *testing.T) {
 		{"another kind", "apiVersion: example.com/v1\nkind: Login\nmetadata:\n  name: db\nspec:\n  motto: ENC[x]\n" + block},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := buildFolder(
+			_, err := buildFolder(context.Background(),
 				toBytes(map[string]string{"apps/a.yaml": configMapYAML("a"), "apps/x.yaml": tc.doc}),
-				"apps",
+				"apps", nil,
 			)
 			require.ErrorIs(t, err, errEncrypted)
 			require.ErrorContains(t, err, "apps/x.yaml")
 		})
 	}
-	objects, err := buildFolder(toBytes(map[string]string{
+	objects, err := buildFolder(context.Background(), toBytes(map[string]string{
 		"apps/x.yaml": "apiVersion: example.com/v1\nkind: Kitchen\nmetadata:\n  name: soup\nsops:\n  stock: true\n",
-	}), "apps")
+	}), "apps", nil)
 	require.NoError(t, err)
 	require.Len(t, objects, 1)
 }
