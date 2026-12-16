@@ -241,15 +241,6 @@ func (f *echoFixture) removeFromOutside(folder string) {
 	f.loop.endWake(0)
 }
 
-// setApplied records on target's claim that its FolderApplier applied a commit, or that it never ran.
-func (f *echoFixture) setApplied(target, revision string) {
-	f.t.Helper()
-	var claim configv1alpha3.FolderApplyClaim
-	require.NoError(f.t, f.worker.Client.Get(f.worker.ctx, keyOf(target), &claim))
-	claim.Status.Source.AppliedRevision = revision
-	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &claim))
-}
-
 // resync hands the worker a snapshot of target that holds desired, and returns how it went.
 func (f *echoFixture) resync(target string, desired ...manifestanalyzer.DesiredResource) {
 	f.t.Helper()
@@ -260,49 +251,41 @@ func (f *echoFixture) resync(target string, desired ...manifestanalyzer.DesiredR
 	require.NoError(f.t, (<-req.Result).Err)
 }
 
-// Somebody removes a folder that was applied before. Its apply goes, and fails for that reason: nobody asks a resync to
-// make the folder again, and one that comes anyway, with nothing to write, does not make it. It would be an emptied
-// folder then, and everything that was applied from it deleted.
-func TestFolderApply_AFolderRemovedFromGitFailsItsApplyAndIsNotMadeAgain(t *testing.T) {
+// Somebody removes a folder that was applied before. GitOps Reverser owns what is in it, so no apply goes until it made
+// the folder again from what the cluster runs: the objects it mirrors are back in Git, and the apply deletes none.
+func TestFolderApply_AFolderRemovedFromGitIsMadeAgainBeforeItIsApplied(t *testing.T) {
 	f := twoFolders(t, "folder-removed", map[string]string{
 		echoTarget + "/cm.yaml": echoDocument("x", "x1"), secondFolder + "/cm.yaml": echoDocument("z", "z1"),
 	})
 	requester := f.worker.applyRequester.(*recordingRequester)
-	f.worker.resyncRecheck = func(target itypes.ResourceReference) { t.Errorf("a resync of %s is asked for", target) }
-	f.setApplied(echoTarget, f.worker.inbox.lastTip())
+	var asked []itypes.ResourceReference
+	f.worker.resyncRecheck = func(target itypes.ResourceReference) { asked = append(asked, target) }
+	sentFor := func() []ApplyRequest {
+		var out []ApplyRequest
+		for _, req := range requester.taken() {
+			if req.Applier.Name == echoTarget {
+				out = append(out, req)
+			}
+			report(req, ApplySucceeded)
+		}
+		return out
+	}
 
 	f.removeFromOutside(echoTarget)
+	assert.Empty(t, sentFor())
+	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference(echoTarget, "default")}, asked)
 
-	tip := gitIn(t, f.repoDir, "rev-parse", "main")
-	var asked []ApplyRequest
-	for _, req := range requester.taken() {
-		if req.Applier.Name == echoTarget {
-			asked = append(asked, req)
-		}
-		report(req, ApplySucceeded)
-	}
-	require.Len(t, asked, 1)
-	assert.Equal(t, tip, asked[0].Commit)
-	var missing *FolderMissingError
-	require.ErrorAs(t, asked[0].Files.Err, &missing)
-	assert.Equal(t, echoTarget, missing.Folder)
-	assert.Empty(t, f.stateOf(echoTarget).held)
-
+	f.resync(echoTarget, echoDesired("x", "x1"))
+	f.publishAny()
 	f.loop.endWake(0)
-	f.resync(echoTarget)
-	f.publishAny()
-	assert.Equal(t, tip, gitIn(t, f.repoDir, "rev-parse", "main"), "no commit makes the folder")
-
-	// An edit made in the cluster is written all the same, so the folder is back, with that object alone.
-	f.writeWindow(echoEvent("x", "x2"))
-	f.publishAny()
-	files, err := f.worker.sourceFiles(f.worker.inbox.lastTip(), requestFolder{path: echoTarget})
-	require.NoError(t, err)
-	assert.Equal(t, []string{echoFile("x")}, sortedKeys(files))
+	sent := sentFor()
+	require.Len(t, sent, 1)
+	require.NoError(t, sent[0].Files.Err)
+	assert.Equal(t, []string{echoFile("x")}, sortedKeys(sent[0].Files.Files))
 }
 
-// The folder of a new GitTarget is not in Git yet. Its FolderApplier never ran, so the apply waits for the GitTarget's
-// resync to make the folder, as for Flux and Argo CD, and fails nothing.
+// The folder of a new GitTarget is not in Git yet. The apply waits for the GitTarget's resync to make it, as for Flux
+// and Argo CD, and fails nothing.
 func TestFolderApply_TheFolderOfANewGitTargetIsMadeBeforeItsFirstApply(t *testing.T) {
 	f := twoFolders(t, "folder-new", map[string]string{secondFolder + "/cm.yaml": echoDocument("z", "z1")})
 	requester := f.worker.applyRequester.(*recordingRequester)
@@ -322,30 +305,6 @@ func TestFolderApply_TheFolderOfANewGitTargetIsMadeBeforeItsFirstApply(t *testin
 	require.NoError(t, sent[0].Files.Err)
 	assert.NotNil(t, sent[0].Files.Files)
 	assert.Empty(t, sent[0].Files.Files, "a README.md is nothing to build")
-}
-
-// The folder is made only for an applier that is known never to have run: while the claim has not read its
-// FolderApplier, or records an apply, there may be objects that an emptied folder would have deleted.
-func TestCreatesFolder_OnlyBeforeTheFirstApplyOfAFolderApplier(t *testing.T) {
-	source := func(applied, attempted string) *configv1alpha3.FolderApplyClaimSource {
-		return &configv1alpha3.FolderApplyClaimSource{
-			Repository: "r", Branch: "main", AppliedRevision: applied, AttemptedRevision: attempted}
-	}
-	for name, tc := range map[string]struct {
-		status configv1alpha3.FolderApplyClaimStatus
-		want   bool
-	}{
-		"not read yet":    {},
-		"it never ran":    {status: configv1alpha3.FolderApplyClaimStatus{Source: source("", "")}, want: true},
-		"it applied":      {status: configv1alpha3.FolderApplyClaimStatus{Source: source("c1", "")}},
-		"an apply failed": {status: configv1alpha3.FolderApplyClaimStatus{Source: source("", "c1")}},
-		"one was asked for, and the claim did not read it back yet": {status: configv1alpha3.FolderApplyClaimStatus{
-			Source: source("", ""), Operation: &configv1alpha3.ApplyOperation{Commit: "c1"}}},
-	} {
-		assert.Equal(t, tc.want, createsFolder(&configv1alpha3.FolderApplyClaim{Status: tc.status}), name)
-	}
-	assert.True(t, createsFolder(&configv1alpha3.FluxClaim{}))
-	assert.True(t, createsFolder(&configv1alpha3.ArgoCDClaim{}))
 }
 
 // saveOf is a save by alice of team-a's folder that closes its window the moment it attaches.

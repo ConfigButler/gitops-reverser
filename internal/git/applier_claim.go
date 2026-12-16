@@ -209,10 +209,8 @@ type branchTarget struct {
 	// group names the GitRepository a Flux applier claim's Kustomization applies, in its cluster; empty
 	// for an Argo CD Application or a source not read yet (apply_groups.go).
 	group string
-	// folder is the GitTarget's spec.path, sanitized: the folder its applier is asked to apply, and
-	// createsFolder whether it is made in Git while the branch does not hold it (applier_files.go).
-	folder        string
-	createsFolder bool
+	// folder is the GitTarget's spec.path, sanitized: the folder its applier is asked to apply.
+	folder string
 	// cluster is the source cluster the GitTarget watches, as its events name it (Event.SourceCluster).
 	cluster string
 	// writers is who the applier writes as there, as its claim read it (ApplierWriters).
@@ -271,7 +269,6 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 			repairPending: applierClaim.RepairPending(),
 			group:         sourceGroup(applierClaim),
 			folder:        sanitizePath(target.Spec.Path),
-			createsFolder: createsFolder(applierClaim),
 			cluster:       gitTargetCluster(target),
 		})
 	}

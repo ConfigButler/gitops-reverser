@@ -113,11 +113,6 @@ func (w *BranchWorker) resolveTargetMetadata(
 		return ResolvedTargetMetadata{}, err
 	}
 
-	creates, err := w.createsFolderOf(ctx, target)
-	if err != nil {
-		return ResolvedTargetMetadata{}, err
-	}
-
 	return ResolvedTargetMetadata{
 		Name:             target.Name,
 		Namespace:        target.Namespace,
@@ -130,7 +125,7 @@ func (w *BranchWorker) resolveTargetMetadata(
 		Namespaces:       namespacePolicyFor(target.Spec, sourceNamespaces, wildcard),
 		PruneMode:        target.EffectivePruneMode(),
 		SourceCluster:    target.SourceCluster(),
-		CreatesFolder:    creates,
+		Applied:          target.Spec.ApplierClaimRef != nil,
 		Suspend:          target.Spec.Suspend,
 	}, nil
 }

@@ -35,7 +35,7 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 }
 
 // A folder the commit holds with nothing to build in it is an empty list, which has the applier delete what it applied.
-// One the commit does not hold is an error that names both. The root is always there.
+// One the commit does not hold is an error that names both, and no request goes. The root is always there.
 func TestRequestFiles_TellAnEmptyFolderFromOneThatIsMissing(t *testing.T) {
 	f := twoFolders(t, "files-empty-or-missing", map[string]string{
 		echoTarget + "/README.md":   "# Nothing left\n",
@@ -55,10 +55,7 @@ func TestRequestFiles_TellAnEmptyFolderFromOneThatIsMissing(t *testing.T) {
 			assert.Equal(t, folder == "", len(files) > 0, folder)
 			continue
 		}
-		var gone *FolderMissingError
-		require.ErrorAs(t, err, &gone, folder)
-		assert.Equal(t, FolderMissingError{Folder: folder, Commit: tip}, *gone)
-		assert.Contains(t, err.Error(), "the folder "+folder+" is not in commit "+short(tip))
+		require.ErrorContains(t, err, "the folder "+folder+" is not in commit "+short(tip))
 	}
 }
 

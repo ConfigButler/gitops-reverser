@@ -2148,15 +2148,15 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
 - **To move an object to another folder,** remove that annotation with `kubectl` first, and then move the
   object in one commit. Otherwise the move deletes the object and creates it again
   ([the steps, and what that costs](bi-directional-folder-apply.md#move-an-object-to-another-folder)).
-- **An emptied folder has everything it applied deleted,** as with Flux. A folder that is no longer in the
-  commit fails the apply, and deletes nothing.
+- **An emptied folder has everything it applied deleted,** as with Flux. A folder that is removed as a whole
+  is [made again first](../cmd/folder-apply/README.md#what-is-sent).
 - **One object the API server refuses keeps the others from being written.** Each stage starts with a dry run
   of all its objects. The stages are those of Flux: definitions, then classes, then the rest.
-- **A field that leaves Git leaves the cluster.** An apply first takes over the fields `kubectl` set on
-  an object, when one of them is not in the folder, so a field somebody added with `kubectl edit` and a
+- **A field that leaves Git leaves the cluster.** Each apply takes over the fields `kubectl` set on
+  an object, so a field somebody added with `kubectl edit` and a
   commit then dropped is removed. The fields of any other manager stay, unless the installation names it
   in `folderApply.overrideManagers`. What was set through the `scale` subresource always stays, so
-  `replicas` can be handed to an autoscaler by removing it from Git.
+  `replicas` can be handed to an autoscaler by removing it from Git. Flux does the same.
 - **An object annotated `configbutler.ai/reconcile: disabled` is left as it is**: neither written nor
   deleted, whether the annotation is on the object in the cluster or in Git. Edits of it are still mirrored.
 - **An apply that fails says why as a code**, in `status.operation.cause`: `KubeConfigInvalid`,

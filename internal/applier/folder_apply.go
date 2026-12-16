@@ -36,17 +36,8 @@ import (
 //
 // GitOps Reverser does not read the FolderApplier object: what it applies is what describe answers.
 
-const (
-	// OutcomeAsked is a request the FolderApplier accepted.
-	OutcomeAsked Outcome = "Asked"
-	// OutcomeFolderMissing is a request that was not sent: the commit does not hold the folder. The apply has
-	// failed with it, so the claim says which folder is missing from which commit.
-	OutcomeFolderMissing Outcome = "FolderMissing"
-)
-
-// causeFolderMissing is the code of an apply that failed with OutcomeFolderMissing. It is none of the protocol's: the
-// FolderApplier was not asked.
-const causeFolderMissing = "FolderMissing"
+// OutcomeAsked is a request the FolderApplier accepted.
+const OutcomeAsked Outcome = "Asked"
 
 // Configured reasons of a FolderApplyClaim.
 const (
@@ -281,9 +272,7 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 		Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
 		Path: d.Path, Commit: ask.Commit, Reason: string(ask.Reason),
 	}
-	req.Files, err = requestFiles(ask.Files, d)
-	missing := folderMissing(ask, err)
-	if err != nil && missing == nil {
+	if req.Files, err = requestFiles(ask.Files, d); err != nil {
 		return Started{}, err
 	}
 	body, err := json.Marshal(req)
@@ -299,25 +288,7 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	if !ask.holds() {
 		return Started{}, errStale
 	}
-	if missing != nil {
-		return *missing, nil
-	}
 	return w.post(ctx, at+"/apply", ask, body)
-}
-
-// folderMissing is an apply that has failed, with nothing sent, when err says that the commit does not hold the folder:
-// nil for any other.
-func folderMissing(ask Ask, err error) *Started {
-	var missing *git.FolderMissingError
-	if !errors.As(err, &missing) {
-		return nil
-	}
-	answered := &answer{done: make(chan struct{}), run: &protocol.Run{Operation: protocol.Operation{
-		ID: ask.Token, Commit: ask.Commit, Phase: protocol.PhaseFailed, Cause: causeFolderMissing,
-		Reason: missing.Error(),
-	}}}
-	close(answered.done)
-	return &Started{Outcome: OutcomeFolderMissing, Token: ask.Token, Commit: ask.Commit, answer: answered}
 }
 
 // bound asks the FolderApplier ref names what it applies, and errs, permanently, when that is not want or
@@ -343,21 +314,18 @@ func (w *FolderApply) bound(ctx context.Context, ref types.NamespacedName, want 
 // requestFiles are the files a request carries: those the worker read for the folder the FolderApplier
 // answers it applies. Files read for another folder, or not read, send no request: the worker tries again, once
 // the claim publishes the folder or the commit can be read. No files at all is an error too, and not a folder
-// that holds none, whose objects would be deleted. A git.FolderMissingError says the commit holds no such folder.
+// that holds none, whose objects would be deleted.
 func requestFiles(files *git.RequestFiles, d protocol.Describe) (map[string][]byte, error) {
-	var missing *git.FolderMissingError
 	switch {
 	case files == nil:
 		return nil, errNoFiles
-	case files.Err != nil && !errors.As(files.Err, &missing):
+	case files.Err != nil:
 		return nil, fmt.Errorf("read the files of the build: %w", files.Err)
 	case strings.Trim(path.Clean("/"+d.Path), "/") != files.Path:
 		return nil, fmt.Errorf("the FolderApplier applies %s, and the files were read for %s",
 			displayPath(d.Path), displayPath(files.Path))
 	case d.Ignore != files.Ignore:
 		return nil, errors.New("the FolderApplier's spec.ignore changed since the files were read")
-	case missing != nil:
-		return nil, missing
 	case files.Files == nil:
 		return nil, errNoFiles
 	}

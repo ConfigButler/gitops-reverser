@@ -269,10 +269,6 @@ folder the branch does not hold yet, commits the folder's bootstrap files (`READ
 retries a sync of a missing path for minutes, and Flux fails it. The bootstrap files are never
 deleted, so the folder outlives its last resource.
 
-For a `FolderApplier` that holds only until its first apply. A folder that is missing later was removed by
-somebody, so its apply fails and says so, and nothing is deleted
-([what is sent](../cmd/folder-apply/README.md#what-is-sent)).
-
 Several `GitTarget`s may name one applier claim, for a `Kustomization` or `Application` whose path covers
 several folders: the applier is asked once for all of them.
 

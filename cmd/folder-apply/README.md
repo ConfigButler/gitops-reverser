@@ -48,14 +48,13 @@ So **a missing file means its objects are deleted.** When GitOps Reverser cannot
 sends nothing and tries again. folder-apply refuses a request without its files, or for another repository,
 branch or folder than its own.
 
-| The commit has | What the apply does |
-| --- | --- |
-| The folder, with objects | Applies them, and then deletes what left the folder |
-| The folder, with no object to build: `resources: []`, or only a `README.md` | Deletes everything it applied, with the checks of any prune. A `Namespace` and a CRD stay |
-| No such folder | Fails, and deletes nothing. The `FolderApplyClaim` says which folder is missing from which commit |
+**An emptied folder has everything it applied deleted,** with the checks of any prune, as with Flux. That is a
+folder with `resources: []`, or with only a `README.md` left. A `Namespace` and a CRD stay.
 
-Flux does the same. The root of the repository always exists. The folder of a new `GitTarget` is not in Git
-yet: GitOps Reverser commits it, with a `README.md`, before it asks for the first apply.
+**The folder itself is always there.** GitOps Reverser owns it, and no apply goes while it is missing from the
+branch. For a new `GitTarget` it commits the folder with a `README.md`. When somebody removes a whole folder, it
+makes it again from what the cluster runs. The objects the `WatchRule` mirrors are then back in Git. The others
+are not, so the next apply deletes them.
 
 ## If you know Flux
 
@@ -96,7 +95,6 @@ None of these is a setting. To get what Flux does, do it by hand:
 | To keep one object from being pruned | `kustomize.toolkit.fluxcd.io/prune: disabled` | `configbutler.ai/prune: disabled`. Flux's annotation has no effect |
 | To leave one object as it is | `kustomize.toolkit.fluxcd.io/reconcile: disabled` | `configbutler.ai/reconcile: disabled`. Flux's annotation has no effect |
 | Two appliers with the same object | Take it from each other | The apply fails with `OwnedByAnother`, until [the other one lets go of it](../../docs/bi-directional-folder-apply.md#move-an-object-to-another-folder) |
-| Fields set with `kubectl` | Are taken over at every apply | Are taken over once the folder drops one of them. Until then a commit that is only valid without such a field [is refused](../../docs/bi-directional-folder-apply.md#when-an-apply-fails) |
 | `path`, `kubeConfig` and the source | Can change | Are immutable: create a new `FolderApplier`. `targetNamespace` can change |
 | Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
 
@@ -197,7 +195,7 @@ Each default above, and each claim about what is sent, has a test that fails whe
 | A CRD is left | `TestScenario_ACustomResourceDefinitionThatLeavesTheFolderIsLeftBehind`, in the same file |
 | A `Namespace` is left | `TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind` in [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go) |
 | An emptied folder has everything deleted | `TestScenario_AnEmptiedFolderIsPruned`, in the same file |
-| A folder missing from the commit deletes nothing | `TestFolderApply_AFolderRemovedFromGitFailsItsApplyAndIsNotMadeAgain` in [`applier_folder_apply_test.go`](../../internal/git/applier_folder_apply_test.go) |
+| A folder that is removed from Git is made again | `TestFolderApply_AFolderRemovedFromGitIsMadeAgainBeforeItIsApplied` in [`applier_folder_apply_test.go`](../../internal/git/applier_folder_apply_test.go) |
 | One refused object keeps its stage from being written | `TestScenario_OneBadObjectAmongGoodOnesWritesNothingOfItsStage` in [`dry_run_test.go`](../../internal/folderapply/dry_run_test.go) |
 | `spec.ignore` adds to the default exclusions | `TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
 | Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads`, in the same file, against what kustomize reads |

@@ -3,18 +3,15 @@
 package folderapply
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/fluxcd/pkg/ssa"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
 
 // A field that left the folder stays in the cluster as long as another manager holds it: server-side
@@ -23,8 +20,9 @@ import (
 // it back to Git. As kustomize-controller does, the applier takes over every field of the managers it
 // does not respect, and the apply after it removes what the folder dropped.
 //
-// That is a write of its own, which changes who holds the fields and no value, so it is done only for an
-// object where such a manager holds a field the folder does not set.
+// That is a write of its own, which changes who holds the fields and no value. It is done at every apply, for each
+// object where such a manager holds any field, so once after each edit. The dry run comes before it, and a commit that
+// is only valid without a field kubectl holds fails there: the sooner the fields are taken over, the rarer that is.
 
 // takenManagers are the managers whose fields the applier takes over, matched by prefix:
 // kustomize-controller's, those extra names, and every other FolderApplier. An object that names another
@@ -44,44 +42,10 @@ func takenManagers(extra []string) []ssa.FieldManager {
 	return out
 }
 
-// leftover reports whether a manager of managers other than own holds a field, in managed, that obj
-// does not set.
-func leftover(obj *unstructured.Unstructured, managed []metav1.ManagedFieldsEntry, managers []ssa.FieldManager,
-	own string) bool {
-	for _, entry := range managed {
-		if entry.Subresource != "" || entry.FieldsV1 == nil || !isOf(entry, managers) ||
-			(entry.Manager == own && entry.Operation == metav1.ManagedFieldsOperationApply) {
-			continue
-		}
-		held := &fieldpath.Set{}
-		if err := held.FromJSON(bytes.NewReader(entry.FieldsV1.GetRawBytes())); err != nil {
-			continue
-		}
-		found := false
-		held.Leaves().Iterate(func(p fieldpath.Path) { found = found || !holdsField(obj.Object, p) })
-		if found {
-			return true
-		}
-	}
-	return false
-}
-
-func isOf(entry metav1.ManagedFieldsEntry, managers []ssa.FieldManager) bool {
-	for _, m := range managers {
-		if entry.Operation == m.OperationType && strings.HasPrefix(entry.Manager, m.Name) {
-			return true
-		}
-	}
-	return false
-}
-
-// takeFields takes the fields other managers hold over, for an object of the stage that needs it, before the
+// takeFields takes the fields other managers hold over, for an object where they hold any, before the
 // object's own write. Both are sent at the version last read. When somebody writes the object in between,
 // the conflict has it read again, and looked at again.
 func (r *recorder) takeFields(ctx context.Context, obj *unstructured.Unstructured, managers []ssa.FieldManager) error {
-	if !leftover(obj, r.state(keyOf(obj)).managed, managers, r.manager) {
-		return nil
-	}
 	err := r.send(ctx, obj, errUnknownWriter, func(at string) (client.Object, error) {
 		answer := &metav1.PartialObjectMetadata{}
 		answer.SetGroupVersionKind(obj.GroupVersionKind())

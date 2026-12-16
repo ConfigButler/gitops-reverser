@@ -143,8 +143,8 @@ type FolderApplierSpec struct {
 	//   everything in them would go too.
 	// - Deleting the FolderApplier deletes none of its objects.
 	//
-	// As in Flux, a folder that is still in Git and holds no object has
-	// everything deleted, and one that is not in Git fails the apply.
+	// As in Flux, a folder that holds no object any more has everything
+	// deleted.
 	// +optional
 	// +kubebuilder:default=true
 	Prune *bool `json:"prune,omitempty"`

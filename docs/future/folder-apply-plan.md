@@ -85,11 +85,9 @@ As in Flux, the fields that `kubectl` managers hold are taken over before the ap
 removed from Git also leaves the cluster. `--override-manager` names more managers. The patch that
 takes them over makes a version of its own, and is listed in the answer like any other write.
 
-That patch is a write, so it comes after the dry run. A commit that is only valid without a field `kubectl`
-holds is then refused: an `env` entry that goes from `value` to `valueFrom`, after somebody edited the value.
-Flux refuses it too, unless an apply came between the edit and that commit, since each of its applies takes
-the fields over. folder-apply does so once the folder drops one, to save a write
-([what to do](../bi-directional-folder-apply.md#when-an-apply-fails)).
+That patch is a write, so it comes after the dry run. A commit that is only valid without a field `kubectl` set is
+then refused, when no apply came between the edit and it, as with Flux
+([an example](../bi-directional-folder-apply.md#a-commit-is-refused-over-a-field-that-is-not-in-it)).
 
 ### The answer
 
@@ -166,15 +164,10 @@ object that left the folder is deleted when its `uid` is unchanged and it still 
 Deleting a `FolderApplier` deletes nothing in the cluster. Flux
 deletes more here, and [the README](../../cmd/folder-apply/README.md#if-you-know-flux) says why we do not.
 
-**A folder without objects, and no folder,** are told apart by the operator, which knows the tree. It sends no
-files for a folder that is in the commit and has nothing to build, and everything that was applied from it is
-deleted. For a folder that is not in the commit it sends no request, and the apply has failed. Flux has the same
-two rules.
-
-A folder that was never applied and is not in Git yet fails nothing: its `GitTarget`'s resync commits it before
-the first apply, [as for every applier](../bi-directional.md#when-gitops-reverser-asks-for-an-apply). Once the
-`FolderApplier` has run, GitOps Reverser no longer makes a missing folder: with only a `README.md` in it, it would
-be a folder without objects, and everything would be deleted.
+**An emptied folder has everything that was applied from it deleted,** as with Flux. The operator sends an empty
+list for it. It sends none for a folder the commit does not hold, since that would look the same. The operator owns
+the folder, so a missing one is made again by its `GitTarget`'s resync before any apply goes,
+[as for every applier](../bi-directional.md#when-gitops-reverser-asks-for-an-apply).
 
 An object the apply just wrote or read is never deleted, whatever name the inventory has for it. kustomize
 puts a namespace on a cluster-scoped custom resource it does not know, so after a change of the namespace the

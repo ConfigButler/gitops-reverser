@@ -213,7 +213,7 @@ func (w *BranchWorker) executeResyncPendingWrite(
 // fails it, so the resync then commits it even with no object (resyncActions.bootstrap).
 func stageResyncFolder(repo *gogit.Repository, base string, target ResolvedTargetMetadata) (bool, error) {
 	// Read before the bootstrap creates the directory.
-	createsFolder := target.CreatesFolder && base != "" && !headHasDir(repo, base)
+	createsFolder := target.Applied && base != "" && !headHasDir(repo, base)
 	if err := ensureBootstrapTemplateInPath(repo, base, target.BootstrapOptions); err != nil {
 		return false, err
 	}

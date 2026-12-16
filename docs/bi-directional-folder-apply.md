@@ -37,9 +37,9 @@ side reaches the other, and folder-apply leaves what nobody clearly asked to del
 - **`spec.ignore` adds to the files left out by default.** In a Flux `GitRepository` it replaces them, and
   `.sops.yaml` is then a file of the source.
 
-**An emptied folder is no exception.** When the folder is still in Git and no object is left in it,
-everything it applied is deleted, as with Flux. When the folder itself is gone from the commit, the apply fails
-and deletes nothing ([what is sent](../cmd/folder-apply/README.md#what-is-sent)).
+**An emptied folder is no exception.** When no object is left in it, everything it applied is deleted, as with
+Flux. A folder that is removed as a whole is made again by GitOps Reverser, from what the cluster runs
+([what is sent](../cmd/folder-apply/README.md#what-is-sent)).
 
 [If you know Flux](../cmd/folder-apply/README.md#if-you-know-flux) has the reason for each, how to delete
 those objects yourself, and the smaller differences, such as the names of the annotations.
@@ -452,15 +452,20 @@ GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs
 | `TooLarge` | Split the folder, with a `FolderApplier` for each part: one holds about 7,000 objects |
 | `NoAnswer`, `StateNotStored`, `Interrupted` | Nothing, when it passes: the API server or folder-apply was away |
 
-Two failures need more than the table says:
+### A commit is refused over a field that is not in it
 
-- **"The folder apps/checkout is not in commit 1f0c2d3".** Only the claim says this, since folder-apply was not
-  asked. Put the folder back in Git, or delete the `FolderApplier`. Nothing was deleted from the cluster, and
-  nothing is until the folder is back. An edit made in the cluster puts it back too, with that one object in
-  it, and the next apply then deletes the others. So act on this before people edit on.
-- **A valid commit is refused over a field that is not in it,** such as "may not be specified when `value` is
-  not empty". Somebody set that field with `kubectl`, which still holds it. Make the change of the commit once
-  with `kubectl edit`, and the next apply succeeds.
+The reason says, for instance, that `valueFrom` "may not be specified when `value` is not empty", while the commit
+holds no `value`. It takes three steps to get there:
+
+1. Somebody sets a field with `kubectl edit`, such as the `value` of an `env` entry. GitOps Reverser commits it.
+2. No apply of the folder follows for a while. None is needed, since the cluster runs the edit already.
+3. A commit replaces that field with one that cannot stand beside it, here `valueFrom`.
+
+Kubernetes remembers that `kubectl` set the field, and keeps it until somebody takes it over. Each apply does
+that, but only after its dry run, and the dry run meets both fields. Flux refuses such a commit in the same way.
+
+**To get past it,** make the change of the commit once with `kubectl edit`, and the next apply succeeds. An apply
+between step 1 and step 3 prevents it, so it is rare in a folder that is applied often.
 
 | Condition | Cause | Fix |
 | --- | --- | --- |
@@ -491,8 +496,8 @@ here are ones Flux has too, or are listed in [what we do not do](what-we-do-not-
 | Without audit facts the `GitTarget` is `AuditRequired`, and no apply is asked for | [`gittarget_applier_claim_test.go`](../internal/controller/gittarget_applier_claim_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [Manager folder-apply](../test/e2e/folder_apply_e2e_test.go) |
 | What Flux decrypts is decrypted; a missing or wrong key names the file and writes nothing; no reason holds a decrypted value, when SOPS, kustomize or the API server quotes one | [`decrypt_test.go`](../internal/folderapply/decrypt_test.go) |
 | An object whose annotation was removed moves in one commit and keeps its `uid`, whichever folder is applied first; an apply of the old folder in between puts the annotation back | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
-| One refused object keeps its stage from being written; a commit over a field `kubectl` holds is refused, until it is changed with `kubectl` | [`dry_run_test.go`](../internal/folderapply/dry_run_test.go) |
-| An emptied folder has everything deleted; a folder missing from the commit deletes nothing, and the claim says why | [`scenarios_test.go`](../internal/folderapply/scenarios_test.go), [`applier_folder_apply_test.go`](../internal/git/applier_folder_apply_test.go) |
+| One refused object keeps its stage from being written; a commit over a field `kubectl` set is refused only when no apply came in between | [`dry_run_test.go`](../internal/folderapply/dry_run_test.go) |
+| An emptied folder has everything deleted; one that is removed from Git is made again first | [`scenarios_test.go`](../internal/folderapply/scenarios_test.go), [`applier_folder_apply_test.go`](../internal/git/applier_folder_apply_test.go) |
 | A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
 | An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
 | A folder is applied, changed and pruned in the cluster of a kubeconfig, at the process's request rate, as the user that kubeconfig impersonates; one that reaches into the pod is refused | [`target_test.go`](../internal/folderapply/target_test.go) |

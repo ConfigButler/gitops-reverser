@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,8 +27,8 @@ import (
 //   - a commit the API server refuses fails the apply and says why, writes nothing of it, and the next good commit is
 //     applied;
 //   - an object whose file leaves Git leaves the cluster;
-//   - a folder that is gone from Git fails the apply and deletes nothing, and one that is back with no object in it has
-//     everything deleted;
+//   - a folder somebody removes from Git is made again from what the cluster runs, and nothing is deleted; one whose
+//     objects leave Git has them deleted, and only its README.md stays;
 //   - an encrypted Secret fails the apply without a key, and is applied with one; its write does not come back to
 //     Git, and an edit of it is committed encrypted;
 //   - a ConfigMap generated from a plain file is applied, and an edit of it lands in that file;
@@ -342,9 +343,9 @@ data:
 		show()
 	})
 
-	// A folder of its own, of ServiceAccounts, which nothing else of this spec mirrors. GitOps Reverser must not make the
-	// folder again by itself once it is gone: with only a README.md in it, it is an emptied folder.
-	It("deletes nothing when the folder is gone from Git, and everything when it is back and empty", func() {
+	// A folder of its own, of ServiceAccounts, which nothing else of this spec mirrors. GitOps Reverser owns the folder: it
+	// is there as long as its GitTarget is.
+	It("makes a folder again that is removed from Git, and deletes the objects of one that is emptied", func() {
 		const (
 			gone     = "folder-apply-gone"
 			gonePath = "apps/folder-apply-gone"
@@ -394,38 +395,52 @@ spec:
 			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, gone).Phase).To(Equal("Succeeded"))
 		}, 3*time.Minute, time.Second).Should(Succeed())
 
-		By("removing the whole folder from Git: the claim says what is missing, and nothing is deleted")
-		pushFilesFromOutside(repo, map[string]string{
-			gonePath + "/one.yaml":   "",
-			gonePath + "/two.yaml":   "",
-			gonePath + "/README.md":  "",
-			gonePath + "/.sops.yaml": "",
-		}, "e2e: another writer removes the folder")
-		applyConfigMap(testNs, "folder-apply-tenth-edit")
-		Eventually(func(g Gomega) {
-			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, gone).Phase).To(Equal("Failed"))
-			why, err := kubectlRunInNamespace(testNs, "get", folderApplyClaimResource, gone, "-o",
-				"jsonpath={.status.operation.message}")
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(why).To(ContainSubstring("the folder " + gonePath + " is not in commit"))
-			GinkgoWriter.Printf("\n  the claim says: %s\n\n", why)
-		}, 3*time.Minute, time.Second).Should(Succeed())
-		Consistently(func(g Gomega) {
-			g.Expect(accounts(g)).To(ConsistOf("gone-one", "gone-two"))
+		manifests := func(g Gomega) []string {
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			tree, err := gitRun(repo.CheckoutDir, "ls-tree", "-r", "--name-only", "origin/main", "--", gonePath)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(strings.TrimSpace(tree)).To(BeEmpty(), "GitOps Reverser does not make the folder again")
-		}, 30*time.Second, 3*time.Second).Should(Succeed())
+			return slices.DeleteFunc(strings.Fields(tree), func(path string) bool {
+				return !strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".sops.yaml")
+			})
+		}
+		remove := func(paths []string, message string) string {
+			files := map[string]string{}
+			for _, path := range paths {
+				files[path] = ""
+			}
+			return pushFilesFromOutside(repo, files, message)
+		}
 
-		By("bringing it back with only a README.md: everything it applied is deleted")
-		pushFilesFromOutside(repo, map[string]string{gonePath + "/README.md": "# Nothing here any more\n"},
-			"e2e: another writer empties the folder")
+		By("removing the whole folder from Git: it is made again, and nothing is deleted")
+		uids := func(g Gomega) string {
+			out, err := kubectlRunInNamespace(testNs, "get", "serviceaccount", "-l", "demo="+gone, "-o",
+				"jsonpath={.items[*].metadata.uid}")
+			g.Expect(err).NotTo(HaveOccurred())
+			return out
+		}
+		before := uids(Default)
+		removed := remove(append(manifests(Default), gonePath+"/README.md", gonePath+"/.sops.yaml"),
+			"e2e: another writer removes the folder")
+		applyConfigMap(testNs, "folder-apply-tenth-edit")
+		Eventually(func(g Gomega) {
+			g.Expect(manifests(g)).To(HaveLen(2))
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, gone)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(isAncestor(repo.CheckoutDir, removed, op.Commit)).To(BeTrue())
+		}, 4*time.Minute, 2*time.Second).Should(Succeed())
+		Expect(uids(Default)).To(Equal(before), "the same two objects")
+
+		By("removing its objects from Git: both are deleted, and the folder stays")
+		emptied := remove(manifests(Default), "e2e: another writer empties the folder")
 		applyConfigMap(testNs, "folder-apply-eleventh-edit")
 		Eventually(func(g Gomega) {
 			g.Expect(accounts(g)).To(BeEmpty())
-			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, gone).Phase).To(Equal("Succeeded"))
-		}, 4*time.Minute, time.Second).Should(Succeed())
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, gone)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(manifests(g)).To(BeEmpty())
+			g.Expect(isAncestor(repo.CheckoutDir, emptied, op.Commit)).To(BeTrue())
+		}, 4*time.Minute, 2*time.Second).Should(Succeed())
+		Expect(inGit(Default, gonePath+"/README.md")).NotTo(BeEmpty())
 	})
 
 	// A folder of its own: the GitTarget encrypts for the age key in the Secret sops-age-key, and the FolderApplier

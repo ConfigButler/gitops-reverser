@@ -22,8 +22,7 @@ import (
 //     claim has its folder created by its resync even with no object, but one that named its claim
 //     after its snapshots settled empty has none, and Argo CD retries a sync of a missing path for
 //     minutes while Flux fails it. A fresh snapshot of it is asked for once, and its resync creates
-//     the folder. A FolderApplier is held for it only before its first apply: later the folder is one
-//     somebody removed, and its apply goes, to fail and say so (createsFolder).
+//     the folder.
 //
 // The hold is approved; the silence was the defect. Every applier the barrier holds a reason back
 // for is logged at Info when the hold begins, changes reason or lifts, and counted in the
@@ -77,7 +76,7 @@ func (l *branchWorkerEventLoop) missingFolders(state *applierState) string {
 			}
 			repo = opened
 		}
-		if !target.createsFolder || headHasDir(repo, target.folder) {
+		if headHasDir(repo, target.folder) {
 			delete(l.awaitingFolders, target.ref)
 			continue
 		}

@@ -167,43 +167,51 @@ func TestScenario_AnObjectThatIsLeftAloneGetsNoDryRun(t *testing.T) {
 	require.Len(t, run.Written, 2)
 }
 
-// The dry run is made while kubectl still holds its fields. So a commit that is only valid without a field kubectl holds
-// is refused, here an env entry that goes from a value to a reference. Somebody makes the change with kubectl once, and
-// the commit is applied. Flux refuses such a commit too, unless an apply came between the edit and it: each of its
-// applies takes over what kubectl holds, where takeFields waits until the folder drops a field.
-func TestScenario_ACommitThatIsOnlyValidWithoutAFieldKubectlHoldsIsRefused(t *testing.T) {
-	fx := newFixture(t, "d-kubectl-field", true)
-	withEnv := func(entry string) map[string]string {
-		files := webFolder(fx.ns, 1)
-		files["apps/web/deployment.yaml"] += "          env: [" + entry + "]\n"
-		return files
-	}
+// Somebody sets the value of an env entry with kubectl, and a later commit makes it a reference, which is only valid
+// without that value. An apply in between took the field over, and the commit is applied. Without one kubectl still
+// holds the value at the dry run, and the commit is refused, until somebody makes the change with kubectl too. Flux does
+// the same in both cases.
+func TestScenario_ACommitThatDropsAFieldKubectlSetNeedsAnApplyInBetween(t *testing.T) {
 	const value, reference = `{name: COLOR, value: "red"}`,
 		`{name: COLOR, valueFrom: {configMapKeyRef: {name: settings, key: color}}}`
-	require.Equal(t, protocol.PhaseSucceeded, fx.run(withEnv(strings.Replace(value, "red", "blue", 1))).Phase)
-	byHand := func(entry map[string]any) {
-		web := fx.live("Deployment", "web")
-		containers, _, err := unstructured.NestedSlice(web.Object, "spec", "template", "spec", "containers")
-		require.NoError(t, err)
-		containers[0].(map[string]any)["env"] = []any{entry}
-		require.NoError(
-			t,
-			unstructured.SetNestedSlice(web.Object, containers, "spec", "template", "spec", "containers"),
-		)
-		require.NoError(t, fx.env.client.Update(t.Context(), web, client.FieldOwner("kubectl-edit")))
+	for name, between := range map[string]bool{"an apply in between": true, "none in between": false} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t, "d-kubectl-field", true)
+			withEnv := func(entry string) map[string]string {
+				files := webFolder(fx.ns, 1)
+				files["apps/web/deployment.yaml"] += "          env: [" + entry + "]\n"
+				return files
+			}
+			byHand := func(entry map[string]any) {
+				web := fx.live("Deployment", "web")
+				containers, _, err := unstructured.NestedSlice(web.Object, "spec", "template", "spec", "containers")
+				require.NoError(t, err)
+				containers[0].(map[string]any)["env"] = []any{entry}
+				require.NoError(t,
+					unstructured.SetNestedSlice(web.Object, containers, "spec", "template", "spec", "containers"))
+				require.NoError(t, fx.env.client.Update(t.Context(), web, client.FieldOwner("kubectl-edit")))
+			}
+			require.Equal(t, protocol.PhaseSucceeded, fx.run(withEnv(strings.Replace(value, "red", "blue", 1))).Phase)
+			byHand(map[string]any{"name": "COLOR", "value": "red"})
+			if between {
+				require.Equal(t, protocol.PhaseSucceeded, fx.run(withEnv(value)).Phase)
+			}
+
+			run := fx.run(withEnv(reference))
+			if between {
+				require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+				return
+			}
+			require.Equal(t, protocol.CauseWriteRefused, run.Cause, run.Reason)
+			require.Contains(t, run.Reason, "may not be specified when `value` is not empty")
+			require.Empty(t, run.Written)
+
+			byHand(map[string]any{"name": "COLOR", "valueFrom": map[string]any{
+				"configMapKeyRef": map[string]any{"name": "settings", "key": "color"}}})
+			run = fx.run(withEnv(reference))
+			require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+		})
 	}
-	byHand(map[string]any{"name": "COLOR", "value": "red"})
-	require.Equal(t, protocol.PhaseSucceeded, fx.run(withEnv(value)).Phase, "the commit that mirrors the edit")
-
-	run := fx.run(withEnv(reference))
-	require.Equal(t, protocol.CauseWriteRefused, run.Cause, run.Reason)
-	require.Contains(t, run.Reason, "may not be specified when `value` is not empty")
-	require.Empty(t, run.Written)
-
-	byHand(map[string]any{"name": "COLOR", "valueFrom": map[string]any{
-		"configMapKeyRef": map[string]any{"name": "settings", "key": "color"}}})
-	run = fx.run(withEnv(reference))
-	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 }
 
 // What an apply costs in requests, beside the library Flux applies with on the same folder: two for each object and

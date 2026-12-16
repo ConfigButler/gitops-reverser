@@ -117,8 +117,7 @@ answered, and the applier refuses any other.
 ([which those are](folder-apply-plan.md#one-list-of-files)). It is never a diff: what the applier applied
 before and the files no longer hold is deleted. So `files` is required. An empty object is a folder that holds
 nothing to build, and has everything deleted. A request where it is missing or `null` is refused, and starts no
-run. For a folder that is not in the commit at all, the operator sends no request: the claim's operation has
-`Failed`, and says which folder and which commit.
+run. For a folder that is not in the commit at all the operator sends no request: it makes the folder again first.
 
 The files are as Git holds them: an encrypted file is sent encrypted, and the applier alone reads the key
 ([encrypted files](../configuration.md#encrypted-files-specdecryption)). A request may be 8 MiB, in

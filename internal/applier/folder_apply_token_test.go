@@ -81,36 +81,6 @@ func TestFolderApply_AnEmptyFolderIsSentAsAnEmptyList(t *testing.T) {
 	assert.Empty(t, stub.applied[0].Files)
 }
 
-// A folder the commit does not hold is not asked for: the apply is recorded, and has failed at once, for that reason.
-// One that was read for another folder, or that is no longer the tip's, is tried again instead.
-func TestFolderApply_AFolderMissingFromTheCommitFailsWithoutARequest(t *testing.T) {
-	w, stub := newApplierFixture(t)
-	missing := &git.RequestFiles{Path: "apps/web", Err: &git.FolderMissingError{Folder: "apps/web", Commit: "c0ffee1"}}
-	recorded := 0
-	ask := Ask{Want: want(), Commit: "c0ffee1", Token: "tok-1", Files: missing,
-		Record: func(context.Context) error { recorded++; return nil }}
-
-	started, err := w.Request(context.Background(), applierRef, ask)
-	require.NoError(t, err)
-	assert.Equal(t, OutcomeFolderMissing, started.Outcome)
-	assert.Equal(t, 1, recorded)
-	progress, err := w.Progress(context.Background(), applierRef, &started)
-	require.NoError(t, err)
-	assert.Equal(t, git.ApplyFailed, progress.Outcome)
-	assert.Equal(t, "the folder apps/web is not in commit c0ffee1: nothing was applied, and nothing deleted",
-		progress.Message)
-	assert.Empty(t, progress.Wrote)
-
-	ask.Current = func() bool { return false }
-	_, err = w.Request(context.Background(), applierRef, ask)
-	require.ErrorIs(t, err, errStale)
-	missing.Path, ask.Current = "apps/other", nil
-	_, err = w.Request(context.Background(), applierRef, ask)
-	require.ErrorContains(t, err, "the files were read for folder apps/other")
-	assert.Equal(t, 1, recorded)
-	assert.Empty(t, stub.applied)
-}
-
 // The token and the request's files go to the endpoint the installation names and nowhere else: a redirect
 // is an answer like any other refusal, for every call a claim's FolderApplier gets.
 func TestFolderApply_ARedirectIsNeverFollowedWithTheToken(t *testing.T) {
