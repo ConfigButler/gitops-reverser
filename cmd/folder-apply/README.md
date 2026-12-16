@@ -8,7 +8,7 @@ It is for a folder that people change from both sides, in Git and in the cluster
 for Flux: it does what a Flux `Kustomization` does for such a folder, and no more.
 
 - **To use it,** follow [Bi-directional GitOps with folder-apply](../../docs/bi-directional-folder-apply.md):
-  installing it, a complete example, decryption, and what to do when an apply fails.
+  installing it, a complete example, decryption, another cluster, and what to do when an apply fails.
 - **If you know Flux,** read [what is different](#if-you-know-flux) first.
 
 ## How it works
@@ -23,9 +23,9 @@ flowchart LR
   gr -- "commits those edits" --> git
 ```
 
-Each folder is a `FolderApplier`. It says what to apply (`repository`, `branch`, `path`) and as whom
-(`serviceAccountName`). Its status holds the last apply and the inventory, which is the list of objects it
-applied.
+Each folder is a `FolderApplier`. It says what to apply (`repository`, `branch`, `path`, `ignore`), where
+(`kubeConfig`, `targetNamespace`), and as whom (`serviceAccountName`). Its status holds the last apply and
+the inventory, which is the list of objects it applied.
 
 - **It applies only when asked.** A commit in Git is what makes GitOps Reverser ask. Between two applies it
   does nothing: an edit made in the cluster goes to Git, and is not reverted.
@@ -37,12 +37,12 @@ applied.
 
 ## If you know Flux
 
-Most of a `Kustomization` carries over: `path`, `prune`, `serviceAccountName`, `decryption` with age keys, and
-`timeout` mean what they mean in Flux.
+Most of a `Kustomization` carries over: `path`, `prune`, `targetNamespace`, `serviceAccountName`,
+`kubeConfig` with a Secret, `decryption` with age keys, and `timeout` mean what they mean in Flux.
 
-### Three defaults that were chosen for safety
+### Four defaults that were chosen for safety
 
-In each of these cases Flux deletes something, and folder-apply does not. GitOps Reverser writes
+In each of these cases Flux deletes or applies something, and folder-apply does not. GitOps Reverser writes
 the folder too, and people edit it from the cluster, so a mistake on either side reaches the other. Where
 Flux's default can delete objects that nobody meant to delete, folder-apply leaves them for a person to
 decide.
@@ -52,6 +52,7 @@ decide.
 | You delete the applier's object | Deletes every object the `Kustomization` applied, when `prune` is on | **Leaves them all** | Some fields can only be changed by deleting the `FolderApplier` and creating it again. That must not take the workloads down |
 | A `Namespace` or a CRD leaves the folder | Deletes it | **Leaves it, always** | Everything inside goes with it: each object of the namespace, or each custom resource of the type, also those that were never in Git |
 | The folder no longer holds any object | Deletes everything it applied | **Deletes nothing** | An emptied folder is more often a wrong path or a bad merge than a wish to delete it all |
+| You set `spec.ignore`, or add a `.sourceignore` | Replaces the default exclusions | **Adds to them** | `.sops.yaml` and CI files such as `.github/` are not manifests. Otherwise the first line you write makes them part of a folder that has no `kustomization.yaml` |
 
 None of these is a setting. To get what Flux does, do it by hand:
 
@@ -74,9 +75,18 @@ None of these is a setting. To get what Flux does, do it by hand:
 | A change of the spec takes effect | At once | With the next apply, so with the next commit |
 | Drift in the cluster | Is reverted every `interval` | Is an edit: it goes to Git |
 | To keep one object from being pruned | `kustomize.toolkit.fluxcd.io/prune: disabled` | `configbutler.ai/prune: disabled`. Flux's annotation has no effect |
+| To leave one object as it is | `kustomize.toolkit.fluxcd.io/reconcile: disabled` | `configbutler.ai/reconcile: disabled`. Flux's annotation has no effect |
 | Two appliers with the same object | Take it from each other | The apply fails with `OwnedByAnother`, unless `takeOverFrom` names the other one |
-| `path` and the source | Can change | Are immutable: create a new `FolderApplier` |
-| `kubeConfig`, `targetNamespace`, Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
+| `path`, `kubeConfig` and the source | Can change | Are immutable: create a new `FolderApplier`. `targetNamespace` can change |
+| Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
+
+### Change the target namespace
+
+`targetNamespace` can change, as in Flux. The next apply creates the objects in the new namespace, and then
+deletes them from the old one. A cluster-scoped object stays as it is. What an object holds is not copied, so
+a `PersistentVolumeClaim` starts empty in the new namespace.
+[Move a folder to another namespace](../../docs/bi-directional-folder-apply.md#move-a-folder-to-another-namespace)
+has the steps, since the `WatchRule` has to follow.
 
 ## Files that are not manifests
 
@@ -122,15 +132,23 @@ good to know:
 - **Size counts.** One apply carries about 5 MiB of files, and an input over 1 MiB (10 MiB for YAML and JSON)
   is refused in the folder of a `GitTarget`.
 
-**When a file is missing, the apply fails** with `BuildFailed` and deletes nothing. A patch that SOPS
-encrypted as a whole, its `kind` and `name` included, can cause that: GitOps Reverser has no key, so it cannot
-build that folder, and sends what the kustomizations and their generator and transformer configurations name.
-With `encrypted_regex: '^(data|stringData)$'` it can build the folder, and knows the files exactly.
+**When a file is missing, the apply fails** with `BuildFailed` and deletes nothing. `spec.ignore` can cause
+that, by naming an input. So can a patch that SOPS encrypted as a whole, its `kind` and `name` included: GitOps
+Reverser has no key, so it cannot build that folder, and sends what the kustomizations and their generator and
+transformer configurations name. With `encrypted_regex: '^(data|stringData)$'` it can build the folder, and
+knows the files exactly.
 
 ## Who it applies as
 
-With `serviceAccountName`, that ServiceAccount, for every read and write of an apply. Without it, folder-apply's
-own ServiceAccount. Flux does the same.
+| `kubeConfig` | `serviceAccountName` | Applies as |
+| --- | --- | --- |
+| omitted | omitted | folder-apply's own ServiceAccount |
+| omitted | set | That ServiceAccount, in folder-apply's own cluster |
+| set | omitted | The user of the kubeconfig. When that kubeconfig impersonates a user (`as`), the one it impersonates |
+| set | set | That ServiceAccount, in the other cluster. It replaces a user the kubeconfig impersonates |
+
+Flux does the same. What differs is that a kubeconfig that runs a command, names a file or skips TLS
+verification is refused with `KubeConfigInvalid`: it has to hold its credentials itself.
 
 ## Work on it
 
@@ -148,6 +166,7 @@ repository of its own.
 ```bash
 go test ./internal/folderapply/... ./cmd/folder-apply/    # a real API server, no cluster
 E2E_LABEL_FILTER=folder-apply task test-e2e               # with GitOps Reverser, in k3d
+SOURCE_CLUSTER_LABEL_FILTER='folder-apply && source-cluster' task test-e2e-source-cluster   # into kcp
 ```
 
 Each default above, and each claim about generator inputs, has a test that fails when it changes:
@@ -158,5 +177,6 @@ Each default above, and each claim about generator inputs, has a test that fails
 | A CRD is left | `TestScenario_ACustomResourceDefinitionThatLeavesTheFolderIsLeftBehind`, in the same file |
 | A `Namespace` is left | `TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind` in [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go) |
 | An emptied folder deletes nothing | `TestScenario_AnEmptiedFolderPrunesNothing`, in the same file |
-| Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
+| `spec.ignore` adds to the default exclusions | `TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
+| Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads`, in the same file, against what kustomize reads |
 | A generated `ConfigMap` is applied, and an edit lands in its file | [`folder_apply_e2e_test.go`](../../test/e2e/folder_apply_e2e_test.go) |

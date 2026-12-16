@@ -44,18 +44,21 @@ func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {
 	require.ErrorIs(t, files.Err, errFolderNotPublished)
 }
 
-// The folder is the one a FolderApplyClaim publishes in status.source.path. Until the claim read it, it is not known; a
-// FluxClaim's never is.
+// The folder is the one a FolderApplyClaim publishes in status.source.path, with the files its declaration leaves
+// out. Until the claim read both since this process started, it is not known; a FluxClaim's never is.
 func TestRequestFolderOf_IsWhatTheFolderApplyClaimReadLast(t *testing.T) {
+	w := &BranchWorker{observed: &ObservedAppliers{}}
 	claim := &configv1alpha3.FolderApplyClaim{}
-	assert.Nil(t, requestFolderOf(claim), "nothing published")
+	assert.Nil(t, w.requestFolderOf(claim), "nothing published")
 	claim.Status.Source = &configv1alpha3.FolderApplyClaimSource{
 		Repository: "r",
 		Branch:     "main",
 		Path:       "./apps/web/",
 	}
-	assert.Equal(t, &requestFolder{path: "apps/web"}, requestFolderOf(claim))
-	assert.Nil(t, requestFolderOf(&configv1alpha3.FluxClaim{}))
+	assert.Nil(t, w.requestFolderOf(claim), "published by an earlier process: what is left out is not known")
+	w.observed.Observe(claim, `{"spec":{"sourceRef":{"ignore":"/docs/"}}}`, "./apps/web/", ApplierWriters{})
+	assert.Equal(t, &requestFolder{path: "apps/web", ignore: "/docs/"}, w.requestFolderOf(claim))
+	assert.Nil(t, w.requestFolderOf(&configv1alpha3.FluxClaim{}))
 }
 
 // A file the commit does not hold sends nothing, since the applier would prune what it held; nor does a commit the

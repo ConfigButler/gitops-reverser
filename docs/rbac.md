@@ -168,8 +168,9 @@ namespace:
 |---|---|---|
 | `impersonate` | The ServiceAccount named in `spec.serviceAccountName` | To apply as it |
 | `get` | The `Secret` named in `spec.decryption.secretRef` | To read the private age key. It reads it as itself, so the team's ServiceAccount needs no access to it |
+| `get` | The `Secret` named in `spec.kubeConfig.secretRef` | To reach another cluster. What a folder may hold there is what the user of that kubeconfig may write |
 
-[The complete example](bi-directional-folder-apply.md#a-complete-example) has both as a `Role`. As with any
+[The complete example](bi-directional-folder-apply.md#a-complete-example) has the first two as a `Role`. As with any
 applier, a folder that holds a `Role` or a `RoleBinding` needs `escalate` and `bind`, or the permissions it
 hands out.
 

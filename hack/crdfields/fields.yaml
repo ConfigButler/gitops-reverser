@@ -363,7 +363,26 @@ kinds:
         default: the applier's own ServiceAccount
         doc: >-
           A ServiceAccount in this namespace the applier impersonates for every read and write of an
-          apply
+          apply. With `kubeConfig` and without this, it applies as the user of that kubeconfig, or the one
+          it impersonates
+      - path: kubeConfig.secretRef
+        default: the cluster folder-apply runs in
+        doc: >-
+          The Secret, in this namespace, that holds the kubeconfig of the cluster to apply to, and its
+          `key`: `value`, then `value.yaml`, when omitted. Read for each apply; folder-apply's own
+          ServiceAccount needs `get` on it. Immutable. See
+          [another cluster](#another-cluster-speckubeconfig)
+      - path: targetNamespace
+        default: each object goes where its file says
+        doc: >-
+          Put every namespaced object of the folder in this namespace, as a Flux `Kustomization`'s field
+          does. A change [moves the folder](bi-directional-folder-apply.md#move-a-folder-to-another-namespace)
+          with the next apply. Goes with a `GitTarget`'s `serializeNamespace: false`
+      - path: ignore
+        default: "`.sourceignore` files alone"
+        doc: >-
+          Files to leave out, in the `.gitignore` format, with paths from the repository's root. See
+          [what is left out](#what-is-left-out-specignore)
       - path: timeout
         doc: >-
           How long one apply may take before it fails: `10s` to `1h`

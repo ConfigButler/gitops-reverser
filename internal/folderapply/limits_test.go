@@ -359,7 +359,7 @@ func measureMemory() error {
 				errs <- err
 				return
 			}
-			objects, err := buildFolder(context.Background(), req.Files, "apps", nil)
+			objects, err := buildFolder(context.Background(), req.Files, "apps", "", nil)
 			built.Done()
 			built.Wait() // a run holds its objects while the others build
 			if err == nil && len(objects) != want {

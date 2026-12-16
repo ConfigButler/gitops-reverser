@@ -926,7 +926,7 @@ func (b *builder) fluxKustomization(in instance) {
 		}
 		ignoreMissing, _, _ := unstructured.NestedBool(spec, "ignoreMissingComponents")
 		outputs = b.applyFluxPath(dep, strings.TrimPrefix(path.Clean(nestedStr(spec, "path")), "/"),
-			nestedStringList(spec, "components"), ignoreMissing, sourceFilterOf(spec))
+			nestedStringList(spec, "components"), ignoreMissing, b.sourceFilterOf(dep, nestedStr(spec, "path"), spec))
 	} else {
 		b.g.gapf(dep, "%s: source %s/%s is not one of this tree's URLs, and no observed applier binds it", dep,
 			srcKind, srcName)
@@ -1155,12 +1155,12 @@ func applierKindOf(obj *unstructured.Unstructured) string {
 
 // applyFluxPath lists what a Flux Kustomization builds from dir: the build of dir when it holds a
 // kustomization, or else what kustomize-controller generates, every YAML file under dir plus
-// the build of every top-level kustomization below it. Of the second, filter leaves files out.
+// the build of every top-level kustomization below it. Of either, filter leaves files out.
 func (b *builder) applyFluxPath(dep, dir string, components []string, ignoreMissing bool,
 	filter *sourceFilter,
 ) []string {
 	dir = cmp.Or(dir, ".")
-	if _, ok := b.buildOf(dir); ok {
+	if file, ok := b.buildOf(dir); ok && !filter.leavesOut(file) {
 		return b.applyBuildOrComponents(dep, dir, components, ignoreMissing, "spec.path",
 			"spec.path with spec.components")
 	}

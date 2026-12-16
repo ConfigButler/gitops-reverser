@@ -17,26 +17,27 @@ import (
 
 // What folder-apply leaves in the cluster where Flux deletes it (cmd/folder-apply/README.md, "What a Flux user should
 // know"). Two more have a test elsewhere: TestScenario_AnEmptiedFolderPrunesNothing, and
-// TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind.
+// TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind. What spec.ignore adds to is in internal/depgraph,
+// TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo.
 
 // Deleting a FolderApplier leaves every object it applied. Flux deletes the objects of a Kustomization that prunes.
 func TestProcess_DeletingAFolderApplierLeavesItsObjects(t *testing.T) {
 	ctx := context.Background()
 	s := startAPIServer(t)
 	ns := s.namespace(t, "process-deleted")
-	p := startProcess(t)
-	key := p.folderApplier(t, ns)
-	p.reconcile(t, key)
+	p, apply := remoteApplier(t, ns, inCluster("self"))
+	require.NoError(t, p.client.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "self"},
+		Data:       map[string][]byte{"value": kubeConfigOf(t, s.config, nil)}}))
+	key := types.NamespacedName{Namespace: ns, Name: "web"}
 	files := map[string]string{
 		"apps/kustomization.yaml": kustomizationYAML("cm.yaml") + "namespace: " + ns + "\n",
 		"apps/cm.yaml":            configMapYAML("kept"),
 	}
-	da := p.get(t, key)
-	run, err := p.host.Applier(key).Run(ctx, protocol.Request{Protocol: protocol.Version, ID: "run-1",
-		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Commit: "c1", Files: toBytes(files)}, nil)
-	require.NoError(t, err)
+	run := apply(files)
 	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 
+	da := p.get(t, key)
 	require.True(t, da.Prunes())
 	require.NoError(t, p.client.Delete(ctx, &da))
 	p.reconcile(t, key)
