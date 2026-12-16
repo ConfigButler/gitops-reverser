@@ -171,7 +171,7 @@ folderApply:
   # and the folder no longer holds is removed from the cluster. kubectl's are always taken over. Name the one
   # your own UI writes as, for instance. As Flux's --override-manager.
   overrideManagers: []
-  # Serves folder_apply_runs_total and folder_apply_run_duration_seconds, over plain HTTP, at the port
+  # Serves the folder_apply_* metrics of its runs, their objects and their steps, over plain HTTP, at the port
   # "applier-metrics" of the applier's Service. With monitoring.serviceMonitor.enabled, a ServiceMonitor of its own.
   metrics:
     enabled: true

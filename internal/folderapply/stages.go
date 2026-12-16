@@ -64,8 +64,10 @@ func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstruc
 				continue
 			}
 			set := object.UnstructuredSetToObjMetadataSet(written)
-			if err := rm.WaitForSetWithContext(ctx, set, ssa.WaitOptions{
-				Interval: waitInterval, Timeout: r.cfg.WaitTimeout,
+			if err := r.timed(stepWait, func() error {
+				return rm.WaitForSetWithContext(ctx, set, ssa.WaitOptions{
+					Interval: waitInterval, Timeout: r.cfg.WaitTimeout,
+				})
 			}); err != nil {
 				return failed(protocol.CauseTimedOut, err)
 			}
@@ -75,7 +77,7 @@ func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstruc
 }
 
 func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructured.Unstructured) error {
-	if err := rec.listFor(ctx, stage); err != nil {
+	if err := r.timed(stepRead, func() error { return rec.listFor(ctx, stage) }); err != nil {
 		return err
 	}
 	if err := rec.refuseAny(stage); err != nil {
@@ -85,22 +87,28 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	for i, obj := range stage {
 		todo[i] = &pending{obj: obj}
 	}
-	err := each(todo, r.cfg.Concurrency, func(p *pending) error {
-		var err error
-		if p.changes, err = rec.dryRun(ctx, p.obj); err != nil {
-			return fmt.Errorf("%s dry run failed: %w", refOf(p.obj), err)
-		}
-		return nil
+	err := r.timed(stepDryRun, func() error {
+		return each(todo, r.cfg.Concurrency, func(p *pending) error {
+			var err error
+			if p.changes, err = rec.dryRun(ctx, p.obj); err != nil {
+				return fmt.Errorf("%s dry run failed: %w", refOf(p.obj), err)
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return err
 	}
 	managers := takenManagers(r.cfg.OverrideManagers)
-	return each(todo, r.cfg.Concurrency, func(p *pending) error {
-		if err := rec.applyPending(ctx, p, managers); err != nil {
-			return fmt.Errorf("%s apply failed: %w", refOf(p.obj), err)
-		}
-		return nil
+	return r.timed(stepWrite, func() error {
+		return each(todo, r.cfg.Concurrency, func(p *pending) error {
+			err := rec.applyPending(ctx, p, managers)
+			rec.count(p.obj, err)
+			if err != nil {
+				return fmt.Errorf("%s apply failed: %w", refOf(p.obj), err)
+			}
+			return nil
+		})
 	})
 }
 
@@ -122,6 +130,16 @@ func (r *recorder) applyPending(ctx context.Context, p *pending, managers []ssa.
 	}
 	r.keep(p.obj)
 	return nil
+}
+
+// count counts what was done with an object, whose writes ended with err: also one that failed after the first of them
+// made a version. One that is left alone is not counted.
+func (r *recorder) count(u *unstructured.Unstructured, err error) {
+	if made := r.state(keyOf(u)).made; made != "" {
+		r.did(made)
+	} else if err == nil && !r.leavesAlone(u) {
+		r.did(actionUnchanged)
+	}
 }
 
 // each calls do for every item, atOnce at a time: within a stage no request waits for another. After the

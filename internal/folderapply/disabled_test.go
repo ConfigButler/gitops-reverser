@@ -4,6 +4,7 @@ package folderapply
 
 import (
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -94,14 +95,16 @@ func TestScenario_AnObjectAnnotatedReconcileDisabledMeanwhileIsNotWritten(t *tes
 // write one namespace is often not allowed to.
 func TestScenario_ANamespaceLeftAsItIsIsNotWaitedFor(t *testing.T) {
 	fx := newFixture(t, "s-disabled-namespace", false)
-	var listed bool
+	var listed atomic.Bool
 	wrapped := fx.config.WrapTransport
 	fx.config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
 		if wrapped != nil {
 			rt = wrapped(rt)
 		}
 		return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-			listed = listed || (r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces")
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces" {
+				listed.Store(true)
+			}
 			return rt.RoundTrip(r)
 		})
 	}
@@ -110,10 +113,10 @@ func TestScenario_ANamespaceLeftAsItIsIsNotWaitedFor(t *testing.T) {
 	files["apps/web/kustomization.yaml"] += "  - namespace.yaml\n"
 	files["apps/web/namespace.yaml"] = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: x\n"
 	require.Equal(t, protocol.PhaseSucceeded, fx.run(files).Phase)
-	require.True(t, listed, "one that is written is")
-	listed = false
+	require.True(t, listed.Load(), "one that is written is")
+	listed.Store(false)
 	files["apps/web/namespace.yaml"] += "  annotations: {" + ReconcileAnnotation + ": disabled}\n"
 	run := fx.run(files)
 	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
-	require.False(t, listed)
+	require.False(t, listed.Load())
 }

@@ -289,6 +289,7 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 			series("Succeeded", "")+series("Failed", "BuildFailed")+series("Interrupted", "Interrupted")),
 		"folder_apply_runs_total"))
 	require.Equal(t, 2, testutil.CollectAndCount(metrics.duration), "how long the interrupted one took is not known")
+	require.Equal(t, 1, testutil.CollectAndCount(metrics.objects))
 
 	_, err = NewMetrics(reg)
 	require.Error(t, err)
@@ -297,6 +298,7 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 	p.reconcile(t, key)
 	require.Zero(t, testutil.CollectAndCount(metrics.runs))
 	require.Zero(t, testutil.CollectAndCount(metrics.duration))
+	require.Zero(t, testutil.CollectAndCount(metrics.objects))
 }
 
 // memoryChildEnv makes the test binary measure a folder-apply process's memory instead of testing

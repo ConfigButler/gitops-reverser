@@ -124,6 +124,7 @@ func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured
 		r.recordMu.Lock()
 		defer r.recordMu.Unlock()
 		r.out.Deleted = append(r.out.Deleted, e.UID)
+		r.metrics.object(actionDeleted)
 		return true, nil
 	case apierrors.IsNotFound(err):
 		return true, nil

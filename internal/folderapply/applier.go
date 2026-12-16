@@ -249,7 +249,7 @@ func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, started
 	if err != nil {
 		return protocol.Run{}, fmt.Errorf("load state: %w", err)
 	}
-	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, st: st}
+	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, st: st, steps: make(map[step]time.Duration)}
 	r.out.Operation = protocol.Operation{ID: req.ID, Commit: req.Commit, Phase: protocol.PhaseRunning}
 	a.recordMu.Lock()
 	a.record = &r.out
@@ -268,7 +268,7 @@ func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, started
 	a.recordMu.Unlock()
 	r.st.Operation = &op
 	a.saveEnd(ctx, r.st)
-	a.metrics.ended(op, time.Since(at))
+	a.metrics.ended(op, time.Since(at), r.steps)
 	return r.out, nil
 }
 
@@ -325,6 +325,8 @@ type run struct {
 	st  State
 	// out is the run's answer so far. recordMu guards it, since Record reads it.
 	out protocol.Run
+	// steps is how long each step the run reached took so far.
+	steps map[step]time.Duration
 
 	dead atomic.Bool
 	// faultMu serializes calls to the fault hook.
@@ -349,6 +351,13 @@ func (r *run) stage(name string) error {
 	return nil
 }
 
+// timed does s, and adds how long that took to what the run spent on it.
+func (r *run) timed(s step, do func() error) error {
+	at := time.Now()
+	defer func() { r.steps[s] += time.Since(at) }()
+	return do()
+}
+
 // save stores the run's state, unless the run is dead.
 func (r *run) save(ctx context.Context) error {
 	if r.dead.Load() {
@@ -371,8 +380,12 @@ func (r *run) do(ctx context.Context) error {
 		r.client, r.poller = c, polling.NewStatusPoller(c, mapper, polling.Options{})
 	}
 	dec := newDecryptor(r.cfg.Decryption)
-	objects, err := r.build(ctx, dec)
-	if err != nil {
+	var objects []*unstructured.Unstructured
+	if err := r.timed(stepBuild, func() error {
+		var err error
+		objects, err = r.build(ctx, dec)
+		return err
+	}); err != nil {
 		return err
 	}
 	rec := newRecorder(r.client, fieldManagerOf(r.cfg.Owner), func(w protocol.Write) {
@@ -380,7 +393,7 @@ func (r *run) do(ctx context.Context) error {
 		defer r.recordMu.Unlock()
 		r.out.Written = append(r.out.Written, w)
 	})
-	rec.owner = r.cfg.Owner
+	rec.owner, rec.did = r.cfg.Owner, r.metrics.object
 	rec.confidential = func(obj client.Object) bool { return isSecret(obj) || dec.holds(obj) }
 	rec.afterAnswer = func() error { return r.stage("answered") }
 	if err := rec.pack(objects); err != nil {
@@ -436,7 +449,12 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 	if !r.cfg.Prune {
 		return r.saveInventory(ctx, inventory)
 	}
-	kept, pruneErr := r.prune(ctx, rec, old, objects)
+	var kept []InventoryEntry
+	pruneErr := r.timed(stepPrune, func() error {
+		var err error
+		kept, err = r.prune(ctx, rec, old, objects)
+		return err
+	})
 	if errors.Is(pruneErr, errKilled) {
 		return pruneErr
 	}

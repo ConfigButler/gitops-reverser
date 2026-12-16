@@ -3,6 +3,7 @@
 package folderapply
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ type recorder struct {
 	manager string
 	// wrote records a write that made a version.
 	wrote func(protocol.Write)
+	// did counts what was done with an object, once for each.
+	did func(action)
 	// retries bounds how often one write is sent again after a conflict or a lost answer.
 	retries int
 	// owner is the FolderApplier applying. It writes no object that names another one
@@ -83,6 +86,8 @@ type objectState struct {
 	// appliedUID is the uid of an object that is this FolderApplier's: the one a write was answered with, or that of
 	// an object that needed no write (keep). One that was only read is none of its.
 	appliedUID string
+	// made is whether the writes of this run created the object or updated it; empty when none made a version.
+	made action
 }
 
 func stateOfObject(obj client.Object) objectState {
@@ -125,7 +130,7 @@ const writeRetries = 3
 func newRecorder(c client.Client, manager string, wrote func(protocol.Write)) *recorder {
 	return &recorder{
 		client: c, manager: manager, wrote: wrote, retries: writeRetries, objects: map[objectKey]*objectState{},
-		confidential: isSecret,
+		confidential: isSecret, did: func(action) {},
 	}
 }
 
@@ -161,8 +166,9 @@ func (r *recorder) state(key objectKey) objectState {
 func (r *recorder) see(key objectKey, s objectState) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if known, ok := r.objects[key]; ok && s.appliedUID == "" {
-		s.appliedUID = known.appliedUID
+	if known, ok := r.objects[key]; ok {
+		s.appliedUID = cmp.Or(s.appliedUID, known.appliedUID)
+		s.made = cmp.Or(known.made, s.made) // the first one: an object that was created and then updated is new
 	}
 	r.objects[key] = &s
 }
@@ -288,6 +294,13 @@ func (r *recorder) answered(u *unstructured.Unstructured, answer client.Object, 
 	s.managed = nil // a folder's managedFields are not kept
 	if s.owner == r.owner {
 		s.appliedUID = string(answer.GetUID())
+	}
+	switch {
+	case s.version == at:
+	case at == "":
+		s.made = actionCreated
+	default:
+		s.made = actionUpdated
 	}
 	r.see(keyOf(u), s)
 	if s.version != at {
