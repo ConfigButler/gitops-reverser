@@ -1,6 +1,7 @@
 # Design: field-owned windows, and holding an apply for an incoming commit
 
-Status: **proposal, not built.** [concurrent-author-windows.md](concurrent-author-windows.md) lets
+Status: **proposal, not built.** [Merge edits by field](../future/merge-edits-by-field-plan.md) is a simpler
+proposal for what part 1 is about. [concurrent-author-windows.md](concurrent-author-windows.md) lets
 two authors' windows stay open side by side when they write different files. This page sets out two
 follow-ups that would reduce conflicts further, in this order:
 

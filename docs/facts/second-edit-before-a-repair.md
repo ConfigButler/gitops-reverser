@@ -47,12 +47,9 @@ So the raw log has the answer for some writes and not for others. For the writes
 Reverser would have to work out each patch format and merge the result into Git itself. That is a merge of two
 people's edits, and no longer a question of who wrote.
 
-The request is not even needed for that merge. The watch delivered all three versions, and comparing step 3
-with step 2 shows that only `b` changed. GitOps Reverser worked that way for a while, and it was removed with
-the rest of the `managedFields` judging in
-[#554](https://github.com/ConfigButler/gitops-reverser/pull/554). It had to guess in the same places: a
-person who sets `a1` on purpose looks like one who left it alone, and a list counts as one field. Every guess
-is a chance to write something to Git that nobody asked for.
+The request is not even needed for that merge. The watch delivered all three versions, and comparing step 3 with step
+2 shows that only `b` changed. [The plan](../future/merge-edits-by-field-plan.md) is to do that for every edit: write
+the fields it changed, and leave the rest as Git has it.
 
 ## Why nobody is stopped by a 409
 
@@ -144,13 +141,12 @@ With a custom commit template that leaves out `{{.Trailers}}`, the audit IDs are
 | Idea | Verdict |
 |---|---|
 | Hold the second edit until the `Repair` wrote the object, then mirror what is there | **Moves the loss.** The `Repair` carries `b1`, so it writes over Bob's `b2`. Only a field that Git does not hold survives. |
-| Merge the two edits | Possible with the versions the watch delivers, without audit. Removed in #554, for the guesses above ([compared](../future/stop-a-stale-apply-write-plan.md#the-other-way-merge-as-krm-stream-does)). |
-| folder-apply leaves an object alone that changed since the apply was asked for | **Prevents it, and is the plan:** the edit never disappears, so there is nothing to put back ([plan](../future/stop-a-stale-apply-write-plan.md)). |
+| Write only the fields an edit changed | **Prevents it, for every applier, and is the plan:** Bob's edit changed `b`, so `a2` stays in Git. An encrypted `Secret` is left out ([plan](../future/merge-edits-by-field-plan.md)). |
+| folder-apply leaves an object alone that changed since the apply was asked for | Prevents it for folder-apply alone. A possible refinement of the plan. |
 | Refuse the applier's write in step 2, at the API server | Prevents it for Flux and Argo CD too, with more to set up. It is open, as #62 in [TODO.md](../TODO.md). |
 | Make it rarer | Faster applies shorten the time. folder-apply, like Flux, also [skips the write](../../cmd/folder-apply/README.md) of an object that would not change. Neither makes it impossible. |
 
-Until then, two people who edit one object while a
-push is being applied should look at the result.
+Until then, two people who edit one object while a push is being applied should look at the result.
 
 ## Where this is tested
 
