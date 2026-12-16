@@ -548,7 +548,8 @@ spec:
 			g.Expect(inGit(g, file)).To(Equal("Open every day\n"))
 			tree, err := gitRun(repo.CheckoutDir, "ls-tree", "-r", "--name-only", "origin/main", "--", sitePath)
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(strings.Fields(tree)).To(ConsistOf(file, sitePath+"/kustomization.yaml"),
+			g.Expect(strings.Fields(tree)).To(ConsistOf(file, sitePath+"/kustomization.yaml",
+				sitePath+"/README.md", sitePath+"/.sops.yaml"), // the last two GitOps Reverser adds to each folder
 				"no manifest of the ConfigMap beside its generator")
 		}, 15*time.Second, 3*time.Second).Should(Succeed())
 	})
