@@ -632,9 +632,10 @@ tasks:
     sources:
       - .devcontainer/Dockerfile
       - Dockerfile
+      - cmd/folder-apply/Dockerfile
       - .hadolint.yaml
     cmds:
-      - hadolint .devcontainer/Dockerfile Dockerfile
+      - hadolint .devcontainer/Dockerfile Dockerfile cmd/folder-apply/Dockerfile
 
   lint-helm:
     desc: Lint the Helm chart with helm lint

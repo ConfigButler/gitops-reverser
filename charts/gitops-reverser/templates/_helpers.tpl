@@ -134,6 +134,41 @@ true
 {{- end }}
 
 {{/*
+"true" when cert-manager mints folder-apply's serving certificate.
+*/}}
+{{- define "gitops-reverser.folderApplyCertificate" -}}
+{{- if and .Values.folderApply.enabled .Values.folderApply.tls.enabled .Values.certManager.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+folder-apply's name: its Deployment, ServiceAccount and Service. The name before the suffix is cut, never
+the suffix: without it, they would be rendered over the operator's own. 50 leaves room for
+"-folder-apply" in the 63 characters a Service name may have.
+*/}}
+{{- define "gitops-reverser.folderApplyName" -}}
+{{- printf "%s-folder-apply" (include "gitops-reverser.fullname" . | trunc 50 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
+Where GitOps Reverser reaches folder-apply: its Service. The only place it sends its folder-apply token.
+*/}}
+{{- define "gitops-reverser.folderApplyURL" -}}
+{{- printf "%s://%s.%s.svc:%d" (ternary "https" "http" .Values.folderApply.tls.enabled) (include "gitops-reverser.folderApplyName" .) .Release.Namespace (int .Values.folderApply.port) }}
+{{- end }}
+
+{{/*
+folder-apply's pod labels: its own, so no selector of the operator's matches its pods. The name is cut
+as folderApplyName's is, since a label value is 63 characters too.
+*/}}
+{{- define "gitops-reverser.folderApplySelectorLabels" -}}
+app.kubernetes.io/name: {{ include "gitops-reverser.name" . | trunc 50 | trimSuffix "-" }}-folder-apply
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: folder-apply
+{{- end }}
+
+{{/*
 "true" when cert-manager mints the metrics serving certificate.
 */}}
 {{- define "gitops-reverser.metricsCertificate" -}}
