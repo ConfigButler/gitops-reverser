@@ -234,8 +234,8 @@ These pages change too:
 
 It also replaces the reason for [field-owned
 windows](../design/window-field-ownership-and-apply-hold.md#part-1-a-window-owns-fields) for the most part. Two people
-editing one object still get their windows closed one after the other, and each commit then holds only its own change. One rule is
-different: that design drops a field that is set back in the same window, and this plan
+editing one object still get their windows closed one after the other, and each commit then holds only its own change.
+One rule is different: that design drops a field that is set back in the same window, and this plan
 [writes it](#several-edits-in-one-commit-window).
 
 ## What to build
