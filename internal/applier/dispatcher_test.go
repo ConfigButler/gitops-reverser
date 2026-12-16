@@ -785,7 +785,7 @@ func TestDispatcher_AnApplyPastItsBudgetIsUnresolvedAndStillFollowed(t *testing.
 // what stops Flux's own retryInterval retry; the worker decides the retry, after a flush.
 func TestDispatcher_AFailedApplyIsSuspendedAgain(t *testing.T) {
 	f := newDispatcherFixture(t, []client.Object{gitTarget("a", checkoutRef(), "")}, behindSource()...)
-	f.sim.FailApplies("ConfigMap/apps/x dry-run failed")
+	f.sim.FailApplies("ConfigMap/apps/x dry-run failed (Invalid): too long")
 
 	reports := f.carryOut(context.Background(), request(checkout, v1alpha3.ApplyReasonForeignCommit, "a"))
 	res := next(t, reports)
@@ -793,6 +793,11 @@ func TestDispatcher_AFailedApplyIsSuspendedAgain(t *testing.T) {
 		res = next(t, reports)
 	}
 	assert.Equal(t, git.ApplyFailed, res.Outcome)
+	assert.Equal(
+		t,
+		[]git.RefusedObject{{Kind: "ConfigMap", Namespace: "apps", Name: "x", Reason: "too long"}},
+		res.Refused,
+	)
 	require.ErrorContains(t, res.Err, "ConfigMap/apps/x dry-run failed")
 	assert.NotEmpty(t, res.SuspendToken)
 	assert.True(t, suspended(f.sim.Kustomization(checkoutKey)), "no retryInterval retry can fire")

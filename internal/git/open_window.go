@@ -172,6 +172,7 @@ func (w *openWindow) add(e Event) (Event, Event, bool) {
 	if !exists {
 		w.pathOrder = append(w.pathOrder, key)
 	} else {
+		e = foldEdits(replaced, e)
 		e.Requests = mergeObservedRequests(replaced.Requests, e.Requests)
 		if !replaced.WatchedAt.IsZero() && (e.WatchedAt.IsZero() || replaced.WatchedAt.Before(e.WatchedAt)) {
 			e.WatchedAt = replaced.WatchedAt

@@ -2,9 +2,15 @@
 
 > **reference**: durable background. Index: [`../INDEX.md`](../INDEX.md)
 
-In a folder that is applied back, one case still loses an edit. Somebody edits an object while an apply
-runs, the applier writes its older value over the edit, and the object is edited again before a `Repair` put
-the first edit back. Git and the cluster then agree, on the older value.
+In a folder that is applied back, somebody edits an object while an apply runs, the applier writes its older value
+over the edit, and the object is edited again before a `Repair` put the first edit back. The second edit then carries
+the applier's older value. Written to Git as a whole object, it takes the first edit away, and Git and the cluster
+agree on the older value.
+
+**For most objects that does not happen:** GitOps Reverser compares the second edit with the version before it, and
+writes [only the fields it changed](../spec/merge-edits-by-field.md). It still happens for an object that is
+[written whole](../spec/merge-edits-by-field.md#when-the-whole-object-is-still-written), such as an encrypted
+`Secret`. This page is about that case, and about why audit alone is not enough.
 
 **Audit does its job here: it names the right author for every write.** What gets lost is a value. The
 second edit is somebody's own edit, and the object it leaves behind contains the applier's older value. Audit
@@ -48,8 +54,8 @@ Reverser would have to work out each patch format and merge the result into Git 
 people's edits, and no longer a question of who wrote.
 
 The request is not even needed for that merge. The watch delivered all three versions, and comparing step 3 with step
-2 shows that only `b` changed. [The plan](../future/merge-edits-by-field-plan.md) is to do that for every edit: write
-the fields it changed, and leave the rest as Git has it.
+2 shows that only `b` changed. GitOps Reverser does that for every edit it can: it writes the fields that changed, and
+leaves the rest as Git has it. It cannot read Git's version of an encrypted file, so such an object is written whole.
 
 ## Why nobody is stopped by a 409
 
@@ -105,11 +111,13 @@ to notice.
 ## What GitOps Reverser does: it says so
 
 At step 3 the branch worker knows that the applier wrote over the object's last edit, and that no `Repair` has
-written the object since. It then:
+written the object since. When it writes Bob's version as the whole object, it then:
 
 - **logs** `An edit may be lost`, with the object, both authors, both audit IDs and both `resourceVersion`s. The
   fields that start with `lost` are of the first edit;
 - **counts** one in `gitopsreverser_apply_edits_possibly_lost_total`, by `GitBranch`.
+
+A deletion counts for every object: the applier makes a deleted object again, and an edit of it brings it back to Git.
 
 It says *may*. Bob can have set `a2` again himself, and nothing compares the values. It also stays silent in a
 few cases where an edit can be lost:
@@ -141,18 +149,18 @@ With a custom commit template that leaves out `{{.Trailers}}`, the audit IDs are
 | Idea | Verdict |
 |---|---|
 | Hold the second edit until the `Repair` wrote the object, then mirror what is there | **Moves the loss.** The `Repair` carries `b1`, so it writes over Bob's `b2`. Only a field that Git does not hold survives. |
-| Write only the fields an edit changed | **Prevents it, for every applier, and is the plan:** Bob's edit changed `b`, so `a2` stays in Git. An encrypted `Secret` is left out ([plan](../future/merge-edits-by-field-plan.md)). |
-| folder-apply leaves an object alone that changed since the apply was asked for | Prevents it for folder-apply alone. A possible refinement of the plan. |
+| Write only the fields an edit changed | **Built.** It prevents it for every applier: Bob's edit changed `b`, so `a2` stays in Git. An encrypted `Secret` is left out ([how it works](../spec/merge-edits-by-field.md)). |
+| folder-apply leaves an object alone that changed since the apply was asked for | Prevents it for folder-apply alone, for encrypted objects too. Possible later. |
 | Refuse the applier's write in step 2, at the API server | Prevents it for Flux and Argo CD too, with more to set up. It is open, as #62 in [TODO.md](../TODO.md). |
 | Make it rarer | Faster applies shorten the time. folder-apply, like Flux, also [skips the write](../../cmd/folder-apply/README.md) of an object that would not change. Neither makes it impossible. |
 
-Until then, two people who edit one object while a push is being applied should look at the result.
+Two people who edit one `Secret` while a push is being applied should look at the result.
 
 ## Where this is tested
 
-- [`second_edit_test.go`](../../internal/git/second_edit_test.go) runs the first table with a real Git
-  repository: for two people, for one, for a deletion, and for folder-apply. An edit after the `Repair`, and one
-  that sets the first value again, lose nothing.
+- [`second_edit_test.go`](../../internal/git/second_edit_test.go) runs the first table for an encrypted object, and for
+  a deletion. [`merge_edits_test.go`](../../internal/git/merge_edits_test.go) runs it for an object that is written by
+  field, with a real Git repository: for two people, for one, and for folder-apply. Nothing is lost there.
 - [`apiserver_facts_test.go`](../../internal/folderapply/apiserver_facts_test.go) shows on a real API server that
   Bob's version holds the applier's value, also when a 409 made him read again, and that a `Repair` writes over
   his edit if he is made to wait.

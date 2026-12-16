@@ -28,12 +28,24 @@ var ApplyOwnershipConflictsTotal metric.Int64Counter
 // Registered in registerCounters (exporter.go) with every other counter.
 var StaleSnapshotsTotal metric.Int64Counter
 
-// EditsPossiblyLostTotal counts the edits an applier wrote over during an apply whose object was edited
-// again before a Repair put them back. The second edit carries the whole object, the applier's older value
-// included, and is mirrored as it came, so the first edit may be gone from Git and the cluster alike
-// (docs/facts/second-edit-before-a-repair.md). Labelled by {gitbranch_*, provider_*}. It counts what can be
-// lost, not what was: a second edit that sets the same value again loses nothing, and counts. The worker's
-// log line names the object, both authors and both audit IDs.
+// EditsPossiblyLostTotal counts the edits an applier wrote over during an apply whose object was edited again before a
+// Repair put them back, and was then written as a whole object: one that is encrypted, or whose version before the edit
+// was not known. That object carries the applier's older value, so the first edit may be gone from Git and the cluster
+// alike (docs/facts/second-edit-before-a-repair.md). An edit that is written by field leaves the first one in Git, and
+// does not count. Labelled by {gitbranch_*, provider_*}. It counts what can be lost, not what was: a second edit that
+// sets the same value again loses nothing, and counts. The worker's log line names the object, both authors and both
+// audit IDs.
 //
 // Registered in registerCounters (exporter.go) with every other counter.
 var EditsPossiblyLostTotal metric.Int64Counter
+
+// ApplyMergedObjectsTotal counts the merged objects: an edit written beside other values that Git held, so the cluster
+// never ran the two together. Labelled by {gitbranch_*, provider_*, outcome}. outcome is a frozen enum:
+//
+//	written   - the merged object was pushed.
+//	applied   - an apply of a commit that held it succeeded: the two fit together.
+//	fell_back - the API server refused it, and the worker put it back to the version the cluster runs. What was pushed
+//	            to the object is gone from Git; the log line and the commit name the fields.
+//
+// Registered in registerCounters (exporter.go) with every other counter.
+var ApplyMergedObjectsTotal metric.Int64Counter

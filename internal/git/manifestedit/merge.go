@@ -296,7 +296,18 @@ func isPreservableStringStyle(s yaml.Style) bool {
 
 // nodeEqualsValue reports whether a node already represents the desired scalar
 // value, comparing through a JSON round-trip so int/float typing does not matter.
+//
+// A plain value that the tools that apply the file read another way than this library (DocumentObject) also
+// represents what they read: a date, and yes or on for true. It is left as it is spelled.
 func nodeEqualsValue(node *yaml.Node, desired interface{}) bool {
+	if node.Kind == yaml.ScalarNode {
+		if read, err := scalarValue(
+			node,
+		); err == nil &&
+			reflect.DeepEqual(normalizeJSON(read), normalizeJSON(desired)) {
+			return true
+		}
+	}
 	var got interface{}
 	if err := node.Decode(&got); err != nil {
 		return false

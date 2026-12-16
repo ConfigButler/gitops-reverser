@@ -548,7 +548,7 @@ func TestFluxRequest_TakesSuspendBackFromAnUpdate(t *testing.T) {
 // retry.
 func TestFluxProgress_AFailedApplyIsSuspendedAgain(t *testing.T) {
 	sim := simCluster(t, "main@sha1:"+olderCommit, true)
-	sim.FailApplies("ConfigMap/apps/x dry-run failed")
+	sim.FailApplies("ConfigMap/apps/x dry-run failed (Invalid): too long")
 	flux := simFlux(sim)
 	started, err := flux.Request(context.Background(), checkoutKey, ask(v1alpha3.ApplyReasonForeignCommit))
 	require.NoError(t, err)
@@ -557,6 +557,7 @@ func TestFluxProgress_AFailedApplyIsSuspendedAgain(t *testing.T) {
 	done := steps[len(steps)-1]
 	assert.Equal(t, git.ApplyFailed, done.Outcome)
 	assert.Contains(t, done.Message, "ConfigMap/apps/x dry-run failed")
+	assert.Equal(t, []string{"ConfigMap/apps/x"}, refusedNames(done.Refused))
 	assert.True(t, suspended(sim.Kustomization(checkoutKey)))
 
 	sim.FailApplies("")

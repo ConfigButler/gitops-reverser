@@ -196,7 +196,7 @@ func (l *branchWorkerEventLoop) materialize() error {
 		if i == len(l.pendingWrites) {
 			return nil
 		}
-		if refetch != "" && l.discardIfFetchFoundForeign(i, tipBefore) {
+		if refetch != "" && (l.discardIfFetchFoundForeign(i, tipBefore) || l.dropFallBackIfForeign(i, tipBefore)) {
 			continue
 		}
 		// A write is planned under the policy in force when it is committed, exactly as a replay is:
@@ -379,6 +379,7 @@ func (l *branchWorkerEventLoop) settleResyncApplied(i int) {
 	answered := l.pendingWrites[i].origin.answered
 	stats := l.pendingWrites[i].ResyncStats
 	committed := l.pendingWrites[i].retained()
+	l.snapshotWritten(&l.pendingWrites[i])
 	if stats.Created > 0 {
 		// An object a resync adds to Git runs on the cluster already, and its applier never applied
 		// it: it is adopted (S2 in docs/design/applier-echoes.md).
@@ -430,6 +431,12 @@ func (l *branchWorkerEventLoop) settleFailed(i int, err error) {
 
 // settleDropped settles a write already taken out of the pending writes whose commit failed for good.
 func (l *branchWorkerEventLoop) settleDropped(pendingWrite PendingWrite, err error) {
+	if len(pendingWrite.fallBack) > 0 {
+		l.fallBackNotMade(pendingWrite, err)
+		return
+	}
+	l.didNotReachGit(unwrittenObjects(pendingWrite,
+		l.clusterOf(itypes.NewResourceReference(pendingWrite.GitTargetName, pendingWrite.GitTargetNamespace))))
 	switch {
 	case pendingWrite.origin.resync != nil && !pendingWrite.origin.answered:
 		req := pendingWrite.origin.resync

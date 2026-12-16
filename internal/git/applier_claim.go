@@ -442,6 +442,9 @@ type inflightAttempt struct {
 	// edits are the open edits the commit it applies holds, by the number each had when it was sent
 	// (editsHeldBy): an apply of its that ends closes them.
 	edits map[clusterObject]uint64
+	// merged are the merged objects the commit it applies holds, by the number each had when it was sent
+	// (merged_objects.go).
+	merged map[clusterObject]uint64
 	// recorded is set, on the requester's goroutine and before its reports, once the requester
 	// called the attempt's Record: from then on the applier claim may hold its operation, so an ending
 	// that asked for no apply withdraws it.
@@ -974,6 +977,7 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 		listed[target.ref] = true
 	}
 	l.forgetFolders(listed)
+	defer l.forgetVersions()
 	for ref, state := range l.appliers {
 		if _, ok := named[ref]; !ok {
 			if state.inflight != nil {
@@ -1109,6 +1113,7 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 	state.inflight = attempt
 	state.lastTurn = attempt.id
 	attempt.edits = l.editsHeldBy(state)
+	attempt.merged = l.mergedHeldBy(state)
 	for key := range refusals {
 		delete(l.unsentRefusals, key)
 	}
@@ -1181,6 +1186,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		l.w.raiseApplyEpoch()
 		recordApplyDuration(state, attempt, res.Outcome, now)
 		recordApplyFailure(state, attempt, res)
+		l.settleMerged(state, attempt, res)
 		if res.Outcome.Operated() {
 			// An apply of the commit ran to its end: a later write of the applier's writes what it holds.
 			l.closeEdits(attempt)

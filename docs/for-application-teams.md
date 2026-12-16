@@ -101,7 +101,7 @@ status before you depend on it.
 - **Live views in the browser:** [krm-stream](https://github.com/ConfigButler/krm-stream) keeps a
   live, recoverable view of resources in a page, and merges incoming changes with a user's local
   edits. Use a watch, through krm-stream or your own, when the folder is applied back: an apply can put an
-  older value over a save, and [only a watch shows that](facts/second-edit-before-a-repair.md#use-a-watch-so-somebody-can-see-it).
+  older value over a save until a `Repair` brings it back, and [only a watch shows that](facts/second-edit-before-a-repair.md#use-a-watch-so-somebody-can-see-it).
 - **Settings for a workload:** an application can watch its settings live through the API. Or
   [settings-image](https://github.com/ConfigButler/settings-image) builds the Git folder into a small
   OCI image that a pod mounts by digest, so a settings change rolls out, and rolls back, like any

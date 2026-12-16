@@ -16,18 +16,26 @@ links to. Where this page and the source disagree, the source wins.
 ## Ground rules
 
 **The Kubernetes API is the source of truth for what GitOps Reverser writes.** Watch is the only
-source of object state. Git is a mirror of the API's desired state, and GitOps Reverser never reads Git
-as object state. Other authors may push to the same branch, and their commits stay; only where an API
-edit and a Git commit touch the same object does the API's version win.
+source of object state. Other authors may push to the same branch, and their commits stay. Git is a mirror
+of the API's desired state: at once in a folder that is only mirrored, where the API's version of an object
+wins as a whole, and as soon as the apply is done in a folder that is applied back.
+
+**An edit writes the fields it changed.** In a folder that is applied back, the fields an edit did not change
+stay as Git has them, and the API wins only where both sides changed one field. What an edit changed comes
+from the watch alone: the object before it and the object after it. The version before is kept in memory, and
+[where it is not known](spec/merge-edits-by-field.md#when-the-whole-object-is-still-written) the whole
+object is written.
 
 **GitOps Reverser writes Git; an applier deploys.** It never puts the cluster in line with Git,
-and never works out what an object should be. Where a folder is applied back, it decides only when the
-applier applies. folder-apply is an applier like the others: a process of its own, which holds the write
-access to the cluster, where GitOps Reverser holds the Git credentials.
+and never checks whether an object is right: the API server does. An object in Git that holds an edit beside
+a push goes back to the version the cluster runs when the API server refuses the two together. Where a folder
+is applied back, it decides only when the applier applies. folder-apply is an applier like the others: a
+process of its own, which holds the write access to the cluster, where GitOps Reverser holds the Git
+credentials.
 
 **Audit decides who wrote a version, never what changed.** The audit fact of a write names its author.
 For a folder that Flux or Argo CD applies back, it also decides whether a write is the applier's;
-folder-apply says itself what it wrote. Object content comes from the watch alone.
+folder-apply says itself what it wrote. What an edit changed comes from the watch alone.
 
 **Applying back requires audit, whichever applier it is.** Until a cluster's facts arrive, no apply is asked
 for (`AuditRequired`).
@@ -289,10 +297,11 @@ the applier's. For Flux and Argo CD, the audit fact says so:
   holds the edit once the hold ends. Order is the watch's: an edit, then the applier's write, in that
   object's stream. No clock decides, so a write the watch delivers late costs at most one apply too
   many, never an edit.
-- **What it gives up.** A second edit to the same object before the `Repair` lands carries the
-  reverted value of the first, and is mirrored as it came: Git and the cluster end with the older
-  value. Audit names both authors right, and not which fields they changed. The worker logs and counts
-  it ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
+- **A second edit to the same object before the `Repair` lands** carries the reverted value of the first. Audit
+  names both authors right, and not which fields they changed. The versions say that, so Git gets only what the
+  second edit changed, and the `Repair` applies both. An object that is written whole, such as an encrypted one,
+  loses the first edit: the worker logs and counts it
+  ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
 
 **folder-apply lists its writes.** Its answer names the uid and `resourceVersion` of every version an apply
 made, and the uid of every object it deleted, so nobody has to know who it writes as. The answer comes when
@@ -337,7 +346,9 @@ due. Commits wait out a 5-second push cooldown; an apply's flush and a save push
 
 **The writer edits documents, not files.** Each commit scans the folder into a manifest index keyed by
 object identity, resolves each event to one action, and touches only the files that change. An existing
-document is patched in place wherever it lives, so comments, ordering and sibling documents survive. A
+document is patched in place wherever it lives, so comments, ordering and sibling documents survive. In a
+folder that is applied back, the patch is what the edit changed
+([how it merges](spec/merge-edits-by-field.md)). A
 live value produced by a kustomize `images:` or `replicas:` entry is written back to that entry. A new
 object is placed by the folder's declared `spec.placement`, else beside its one kustomize root (with a
 `resources:` entry), else at `{namespace}/{group}/{resource}/{name}.yaml`. The layout of the folder's
@@ -477,7 +488,7 @@ label. The instrument list, queries and alerts are in [interpreting-metrics.md](
 - **Only Flux, Argo CD and folder-apply can be appliers.** The identity Flux or Argo CD writes as must be
   readable.
 - **An apply cannot reserve time.** An edit made during an apply is reverted on the cluster until the
-  `Repair` lands, and a second edit to the same object before then loses the first.
+  `Repair` lands. A second edit to the same object before then loses the first when the object is written whole.
 - **The hold is branch-wide.** Every `GitTarget` and save on the branch waits for the slowest apply,
   up to 5 minutes, so the branch layout is also a performance choice.
 - **No pull requests;** the operator writes directly to branches.

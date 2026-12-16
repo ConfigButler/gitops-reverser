@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"time"
@@ -95,6 +96,11 @@ func (w *BranchWorker) runPendingWrites(
 		}
 		if err != nil && skipRefused && undoRefusedWrite(repo, before, err) {
 			refusals[i] = err
+			// The edits of it are in no commit: a later write of the same object has to bring them.
+			unwritten := objectsOf(pendingWrites[i].Events)
+			for j := i + 1; j < len(pendingWrites); j++ {
+				writtenWhole(pendingWrites[j].Events, unwritten)
+			}
 			continue
 		}
 		if err != nil {
@@ -133,12 +139,12 @@ func headOr(repo *gogit.Repository, fallback plumbing.Hash) plumbing.Hash {
 	return fallback
 }
 
-// undoRefusedWrite reports whether err is the acceptance gate refusing a write, and that write was
-// undone back to before, the commit it started on. A refusal that cannot be undone fails the batch
+// undoRefusedWrite reports whether err is the acceptance gate refusing a write, or a write that puts an
+// object back and was overtaken by a newer push (errFallBackOvertaken), and that write was undone back to before, the commit it started on. A refusal that cannot be undone fails the batch
 // like any other error.
 func undoRefusedWrite(repo *gogit.Repository, before plumbing.Hash, err error) bool {
 	var refused *manifestanalyzer.AcceptanceRefusedError
-	return errors.As(err, &refused) && restoreWorktree(repo, before) == nil
+	return (errors.As(err, &refused) || errors.Is(err, errFallBackOvertaken)) && restoreWorktree(repo, before) == nil
 }
 
 // windowTarget is the GitTarget a window's write belongs to: the target its events were routed
@@ -428,11 +434,12 @@ func (w *BranchWorker) executeEventWrite(
 	first := !pendingWrite.actionsDecided
 	w.decidedNoOpsStayNoOps(ctx, pendingWrite, func() (*treeView, error) { return w.worktreeView(worktree) })
 	planned := pendingWrite.plannedEvents()
-	anyChanges, plannedChangedBy, err := w.planPendingWriteEvents(
+	anyChanges, plannedChangedBy, kept, err := w.planPendingWriteEvents(
 		ctx, repo, worktree, planned, pendingWrite.Targets)
 	if err != nil {
 		return 0, plumbing.ZeroHash, messageResolutionUnsupported, err
 	}
+	pendingWrite.keptFromGit = kept
 	changedBy := pendingWrite.byEvent(plannedChangedBy)
 	if first {
 		pendingWrite.actionsDecided = true
@@ -657,21 +664,23 @@ func (w *BranchWorker) viewAfter(p *PendingWrite) *treeView {
 }
 
 // planPendingWriteEvents plans a write's events onto the worktree, one GitTarget base at a time, and
-// reports whether the tree changed and, per event and in order, whether that event changed it. An
-// event of a suspended target changes nothing.
+// reports whether the tree changed and, per event and in order, whether that event changed it, and
+// what an edit left as Git has it (PendingWrite.keptFromGit). An event of a suspended target changes
+// nothing.
 func (w *BranchWorker) planPendingWriteEvents(
 	ctx context.Context,
 	repo *gogit.Repository,
 	worktree *gogit.Worktree,
 	events []Event,
 	targets map[pendingTargetKey]ResolvedTargetMetadata,
-) (bool, []bool, error) {
+) (bool, []bool, map[string][]string, error) {
 	// Plan-then-flush each GitTarget subtree once: build the structure model, resolve
 	// every event to a single-identity action, apply to hydrated file buffers, and
 	// flush dirty/deleted files. A grouped window is single-target, so this is usually
 	// one base path.
 	byBase, indexes := groupEventsByBaseWithIndex(events)
 	changedBy := make([]bool, len(events))
+	kept := map[string][]string{}
 	anyChanges := false
 	for _, base := range sortedBaseKeys(byBase) {
 		// A suspended target scans and publishes what it resolved, and writes nothing. The scan
@@ -682,7 +691,7 @@ func (w *BranchWorker) planPendingWriteEvents(
 		// ones.
 		if md, ok := targetForBase(targets, base); ok && md.Suspend {
 			if err := w.refuseUnsafeWorktree(ctx, worktree, base, md); err != nil {
-				return false, nil, err
+				return false, nil, nil, err
 			}
 			log.FromContext(ctx).V(1).Info("live write suppressed: GitTarget is suspended",
 				"gitTarget", md.Namespace+"/"+md.Name, "path", base, "events", len(byBase[base]))
@@ -699,11 +708,11 @@ func (w *BranchWorker) planPendingWriteEvents(
 		// including one it did not author. The resync path already had this ordering.
 		for _, event := range byBase[base] {
 			if err := ensureBootstrapTemplateInPath(repo, base, event.BootstrapOptions); err != nil {
-				return false, nil, err
+				return false, nil, nil, err
 			}
 		}
 
-		changed, baseChangedBy, err := w.planEventsToWorktree(
+		changed, baseChangedBy, baseKept, err := w.planEventsToWorktree(
 			ctx,
 			worktree,
 			base,
@@ -713,8 +722,9 @@ func (w *BranchWorker) planPendingWriteEvents(
 			pruneModeForBase(targets, base),
 		)
 		if err != nil {
-			return false, nil, err
+			return false, nil, nil, err
 		}
+		maps.Copy(kept, baseKept)
 		if changed {
 			anyChanges = true
 		}
@@ -722,7 +732,7 @@ func (w *BranchWorker) planPendingWriteEvents(
 			changedBy[i] = baseChangedBy[j]
 		}
 	}
-	return anyChanges, changedBy, nil
+	return anyChanges, changedBy, kept, nil
 }
 
 // executeEmptyCommit commits a CommitRequest's message with an untouched tree: what a request that

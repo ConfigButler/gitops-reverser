@@ -464,7 +464,12 @@ func (s *Started) judge(ks *unstructured.Unstructured) (Progress, bool) {
 		// apply, so the two agree whichever completes the record.
 		return read, true
 	}
-	if s.ranResumed(ks) || (read.Outcome != git.ApplySucceeded && !s.unseen) {
+	if s.ranResumed(ks) {
+		return read, true
+	}
+	// What it says of objects may be of an apply of an earlier commit.
+	read.Refused = nil
+	if read.Outcome != git.ApplySucceeded && !s.unseen {
 		return read, true
 	}
 	message := "no reconcile applied anything after the resume: the Kustomization was suspended again " +
@@ -549,7 +554,7 @@ func applyVerdict(ks *unstructured.Unstructured, commit string) Progress {
 			Message: "a dependency is not ready: " + ready.Message}
 	case found:
 		return Progress{Outcome: git.ApplyFailed, AppliedRevision: applied,
-			Message: fmt.Sprintf("%s: %s", ready.Reason, ready.Message)}
+			Message: fmt.Sprintf("%s: %s", ready.Reason, ready.Message), Refused: refusedByFlux(ready.Message)}
 	default:
 		return Progress{Outcome: git.ApplyFailed, AppliedRevision: applied,
 			Message: "the Kustomization reports no Ready condition"}

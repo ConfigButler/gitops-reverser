@@ -1,7 +1,7 @@
 # Three-way comparison for concurrent Git and API edits
 
 Status: **deferred**. Initial investigation recorded on 2026-09-22.
-[Merge edits by field](merge-edits-by-field-plan.md) proposes a simpler way: the API wins every field
+[An edit writes the fields it changed](../spec/merge-edits-by-field.md) does this in a simpler way: the API wins every field
 conflict, so no common baseline is needed.
 
 We are developing GitOps Reverser for API-first publication. We are not implementing three-way

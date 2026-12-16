@@ -97,8 +97,8 @@ burst of edits, and recovery after a restart records the cluster as it is then.
 
 ## Decide who wins when Git and the cluster change one field together
 
-There is no conflict policy. The outcome depends on which change arrives first. See
-[what is still exposed](bi-directional.md#what-is-still-exposed-and-what-it-costs).
+There is no conflict policy: the API side wins, and only for that field. A push that reached the cluster before the
+edit was made is no conflict. See [what is still exposed](bi-directional.md#what-is-still-exposed-and-what-it-costs).
 
 **Instead:** agree which side people edit for a given field.
 

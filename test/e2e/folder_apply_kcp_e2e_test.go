@@ -313,7 +313,7 @@ spec:
 			Expect(live(Default, "more", "{.metadata.name}")).To(BeEmpty())
 			Expect(live(Default, "web", "{.data.color}")).To(Equal("blue"))
 			for _, path := range []string{file, folder + "/more.yaml"} {
-				expectNoCommitBy(repo.CheckoutDir, path, kcpFluxUser)
+				expectNoCommitByKcpFlux(repo.CheckoutDir, path)
 			}
 		},
 	)

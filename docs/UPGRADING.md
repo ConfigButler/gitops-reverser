@@ -7,6 +7,24 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## In a folder that is applied back, an edit writes only the fields it changed
+
+An edit through the Kubernetes API no longer writes the whole object to Git when an applier applies the folder. It
+writes the fields it changed, and every other field stays as Git has it. Nothing has to be set, and a folder that is
+only mirrored works as before. What you can notice:
+
+- **A push to another field of the object is kept,** also when it was not applied yet. Before, the edit undid it.
+- **Fields the API server fills in no longer come to Git with every edit.** A short file stays short. They still come
+  when the whole object is written: the first time an object is seen after a start, and for a new object.
+- **A push can be taken back by GitOps Reverser.** When the API server refuses a push and an edit of one object
+  together, the object goes back to the version in the cluster, in a commit `Put back ...` by GitOps Reverser.
+  Alert on `gitopsreverser_apply_merged_objects_total{outcome="fell_back"}`.
+- **`gitopsreverser_apply_edits_possibly_lost_total` counts less:** only objects that are written whole.
+
+Lists merge by the keys that their type declares, which GitOps Reverser reads from the source cluster at `/openapi/v3`.
+Every authenticated user may read that by default (`system:discovery`). Without it, a list is one field. See
+[how an edit merges](spec/merge-edits-by-field.md).
+
 ## The operator needs the `FolderApplyClaim` CRD, also without folder-apply
 
 GitOps Reverser watches `FolderApplyClaim`s whether or not you use folder-apply. Since 0.64.0 it does not stay

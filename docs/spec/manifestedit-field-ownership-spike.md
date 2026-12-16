@@ -2,7 +2,9 @@
 
 > **spec** — current behaviour. The code depends on this document; change one, change the other. Index: [`../INDEX.md`](../INDEX.md)
 >
-> Status: decided
+> Status: decided, for a folder that is only mirrored, and for every write of a whole object. In a folder that is
+> applied back, an edit writes [the fields it changed](merge-edits-by-field.md): the API still wins every
+> conflict, and there is still no setting and no list of fields that somebody owns.
 > Related: [manifest-system.md](manifest-system.md), which replaced the abstraction plan and the
 > file-agnostic-placement plan this page answered, [bi-directional.md](../bi-directional.md),
 > POC decision record: `internal/git/manifestedit/DECISION.md`

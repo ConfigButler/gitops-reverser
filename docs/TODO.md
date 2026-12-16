@@ -66,8 +66,8 @@ green in CI on PR #476.
   With the hold, the applier applies the commit it was asked for; what is left is an edit made during the
   apply, which a `Repair` puts back, unless the object is edited again first
   ([facts](facts/second-edit-before-a-repair.md)). `apply_edits_possibly_lost_total` says how often that
-  happens. Decide whether it is still worth it, after an edit writes only
-  the fields it changed: [the plan](future/merge-edits-by-field-plan.md).
+  happens. An edit now writes only [the fields it changed](spec/merge-edits-by-field.md), so that is
+  left for objects that are written whole, such as a `Secret`. Decide whether it is still worth it.
 - [x] **#64: an edit lost to a second edit before its `Repair` is logged and counted.**
 - [x] **A no-op write's fact took over a person's version.** The exact `(uid, resourceVersion)` tier of
   the fact index keeps the first fact of a version, which is usually the maker's. Not always: a no-op

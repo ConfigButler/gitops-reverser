@@ -313,7 +313,7 @@ func (r *echoRun) editsDuringASlowApply(claim string) {
 	})
 	Eventually(everywhere, slowApplyBudget, 2*time.Second).Should(Succeed())
 	for _, name := range names {
-		expectNoCommitBy(r.repo.CheckoutDir, r.cmFile(name), kcpFluxUser)
+		expectNoCommitByKcpFlux(r.repo.CheckoutDir, r.cmFile(name))
 	}
 
 	By("pushing another Git-side change, whose apply must bring nothing back")

@@ -40,6 +40,7 @@ three lifecycle classes and was unreadable spread across them. The rows below st
 | [`../layout/contextual-namespace.md`](../layout/contextual-namespace.md) | kustomize graph-aware namespace inference; the supported subset |
 | [`reconcile-via-watchlist-mark-and-sweep.md`](reconcile-via-watchlist-mark-and-sweep.md) | initial reconcile; **no bookmark, no sweep** |
 | [`../layout/new-file-placement-rules.md`](../layout/new-file-placement-rules.md) | where a brand-new resource's file goes |
+| [`merge-edits-by-field.md`](merge-edits-by-field.md) | what an edit writes in a folder that is applied back, how lists and maps merge, and what happens when the API server refuses the result |
 | [`manifestedit-field-ownership-spike.md`](manifestedit-field-ownership-spike.md) | "the API wins" — full-object ownership, and the do-not-build list |
 | [`type-followability.md`](type-followability.md) | is a type followable, and if not, the single reason |
 | [`type-lifecycle-events-and-wobble-settling.md`](type-lifecycle-events-and-wobble-settling.md) | removal grace and flap coalescing |

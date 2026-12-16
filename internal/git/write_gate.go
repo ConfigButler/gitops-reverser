@@ -69,11 +69,13 @@ func (w *BranchWorker) requestWriteRefusal(ctx context.Context, pcr *pendingComm
 func (l *branchWorkerEventLoop) leaveOutUnwatchedNamespaces(pendingWrite *PendingWrite) bool {
 	target := pendingWrite.Target()
 	kept := make([]Event, 0, len(pendingWrite.Events))
+	leftOut := map[clusterObject]bool{}
 	for _, event := range pendingWrite.Events {
 		if target.Namespaces.admits(event.Identifier.Namespace) {
 			kept = append(kept, event)
 			continue
 		}
+		leftOut[clusterObjectOf(event)] = true
 		l.recordWriteDropped(writeDropNamespaceNotWatched)
 	}
 	left := len(pendingWrite.Events) - len(kept)
@@ -84,6 +86,7 @@ func (l *branchWorkerEventLoop) leaveOutUnwatchedNamespaces(pendingWrite *Pendin
 		"gitTarget", target.Namespace+"/"+target.Name, "events", left, "kept", len(kept),
 		"watched", target.Namespaces.declaredNamespace())
 	pendingWrite.Events, pendingWrite.ByteSize = kept, l.w.estimateEventsSize(kept)
+	l.didNotReachGit(leftOut)
 	l.rerequestSnapshot(itypes.NewResourceReference(target.Name, target.Namespace))
 	return true
 }

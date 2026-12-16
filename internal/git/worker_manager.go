@@ -119,6 +119,9 @@ type WorkerManager struct {
 	// registry — never a union. Set once at startup (SetClusterMapper); nil in the CLI and
 	// in tests, which fall back to `mapper`.
 	clusterMapper func(clusterID string) typeset.Lookup
+	// mergeDeclarations is how the lists and maps of a kind merge in a source cluster. Set once at startup
+	// (SetMergeDeclarations); nil in the CLI and in tests.
+	mergeDeclarations MergeDeclarations
 
 	// sshHostKeys configures SSH host-key resolution for every worker's credential reads. Set
 	// once at startup (SetSSHHostKeyConfig) before any worker is created.
@@ -269,6 +272,14 @@ func (m *WorkerManager) SetMapper(mapper typeset.Lookup) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.mapper = mapper
+}
+
+// SetMergeDeclarations injects where the workers learn how the lists and maps of a kind merge, per source cluster. Call
+// it before the first worker starts.
+func (m *WorkerManager) SetMergeDeclarations(declarations MergeDeclarations) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.mergeDeclarations = declarations
 }
 
 // SetClusterMapper injects the per-source-cluster GVK->GVR resolver used by every worker's
@@ -580,6 +591,7 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.SetParentBranch(parentBranch)
 	worker.mapper = m.mapper
 	worker.clusterMapper = m.clusterMapper
+	worker.mergeDeclarations = m.mergeDeclarations
 	worker.sshHostKeys = m.sshHostKeys
 	worker.credentialPolicy = m.credentialPolicy
 	worker.pathRefusal = m.pathRefusal

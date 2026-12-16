@@ -227,6 +227,15 @@ type ApplyResult struct {
 	// Only a FolderApplier says either.
 	Cause string
 	Wrote AppliedWrites
+	// Refused are the objects a Failed apply could not write, as the API server refused them.
+	Refused []RefusedObject
+}
+
+// RefusedObject is an object an applier named as refused. Namespace is empty for a cluster-scoped one.
+type RefusedObject struct {
+	Kind, Namespace, Name string
+	// Reason is what the applier said of it.
+	Reason string
 }
 
 // ApplierClaimStatus is what a branch worker publishes on an applier claim: the operation it last

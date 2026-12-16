@@ -8,14 +8,13 @@ captures selected live objects, writes their desired state into Git, and publish
 grouping bursts into useful commits. Another writer moving the remote branch is an expected
 exception: the worker fetches that new base and replays the writes it has not yet published.
 
-**The short version.** A captured object, meaning the live resource as the watch saw it, is the
-complete desired content of the YAML document that holds it. When an API change and a Git change
-reach the same object, publication writes the API object over it, including the fields only Git
-changed; every other document keeps what Git says. There is no merge and no conflict state to
-clear, and a branch that someone else moved costs a replay within the three-attempt cycle.
-[Story 2](#story-2-another-writer-moves-the-remote-branch) walks that case, and the
-[deferred merge investigation](future/git-api-three-way-comparison.md) records what preserving both
-sides would require.
+**The short version.** In a folder that is only mirrored, a captured object, meaning the live resource as the
+watch saw it, is the complete desired content of the YAML document that holds it. In a folder that is
+applied back, an edit writes the fields it changed, and every other field keeps what Git says
+([how an edit merges](spec/merge-edits-by-field.md)). Where an API change and a Git change reach the same
+field, the API wins. There is no conflict state to clear, and a branch that someone else moved costs a
+replay within the three-attempt cycle.
+[Story 2](#story-2-another-writer-moves-the-remote-branch) walks that case.
 
 **How the rest is arranged.** [The structures](#the-structures-and-their-responsibilities) name the
 moving parts once. Four stories then follow a single change each: a normal publication, a branch
@@ -227,15 +226,14 @@ write with no action left settles at once and is never replayed. A resync keeps 
 the documents its sweep removed, and never sweeps again on R. A save keeps every object it
 captured. Replay can change unpublished commit SHAs or turn a write into a no-op. It retains the
 captured author, target, and resolved write configuration; prune permissions can tighten before
-replay. It does not perform a three-way field merge.
+replay.
 
 For example, Alice changes `replicas` through the API while Bob changes `image` in Git on the
-same object. Alice's captured object contains both fields. Replaying it writes her `replicas` and
-also the `image` she was looking at, so **Bob's change to that object does not survive**, and a
-field Bob added that the cluster never had is removed outright. Bob's commit remains in history.
-Separate objects are independent; separate fields of one object are not. Unrelated files are
-preserved within the supported layout rules. See
-[shared-path behavior](bi-directional.md#what-a-write-does-to-the-file).
+same object. In a folder that is applied back, replaying her write sets `replicas` and leaves Bob's `image`.
+In a folder that is only mirrored, nothing would bring Bob's `image` to the cluster, so Git keeps
+matching the cluster: her captured object is written whole, with the `image` she was looking at, and
+Bob's change remains in history alone. Unrelated files are preserved within the supported layout
+rules. See [shared-path behavior](bi-directional.md#what-a-write-does-to-the-file).
 
 This is the consequence of API-first ownership: the captured API object drives the supported
 manifest edit. A Git-side change reaches the cluster through an applier such as Flux or Argo CD.
@@ -243,14 +241,14 @@ Reverser does not apply Git to Kubernetes itself; with an applier claim it decid
 does.
 
 The [deferred three-way comparison investigation](future/git-api-three-way-comparison.md) records
-the exact merge rules and the alternatives: timestamps, retained API contents, Git field
-differences, applier confirmation, and audit request intent. Implementation is deferred while
-development remains API-first.
+the alternatives that keep both sides of a conflict: timestamps, retained API contents, Git field
+differences, applier confirmation, and audit request intent. None is needed while the API wins a
+conflict.
 
 Kubernetes apply and field-ignore policies govern the other reconciliation direction. Ignoring
-replicas during apply can preserve an API scale change, but Reverser still captures the whole
-object, including an old image. The [Flux and Argo CD source review](facts/gitops-apply-and-field-ignore.md)
-explains why these policies help with field authority without providing a concurrent-edit merge.
+replicas during apply can preserve an API scale change, and says nothing about what is written to
+Git. The [Flux and Argo CD source review](facts/gitops-apply-and-field-ignore.md)
+explains why these policies help with field authority without merging concurrent edits.
 
 ### Three separate recovery questions
 

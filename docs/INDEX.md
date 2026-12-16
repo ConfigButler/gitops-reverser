@@ -79,8 +79,9 @@ migration inventory must be taken BEFORE the upgrade); and a previously-defaulte
 removed by `kubectl apply`, which makes refusing one an upgrade nobody can complete.
 
 **Before you promise that an edit is never lost:**
-[`facts/second-edit-before-a-repair.md`](facts/second-edit-before-a-repair.md) covers the one case that still
-loses one in a folder that is applied back, why audit does not save it, and how it is logged and counted.
+[`spec/merge-edits-by-field.md`](spec/merge-edits-by-field.md) says what an edit writes in a folder that is applied
+back, and where the whole object is still written. [`facts/second-edit-before-a-repair.md`](facts/second-edit-before-a-repair.md)
+covers the case that loses an edit then, why audit does not save it, and how it is logged and counted.
 
 **Before you write a CRD description:**
 [`facts/crd-descriptions-in-kubectl-explain.md`](facts/crd-descriptions-in-kubectl-explain.md)

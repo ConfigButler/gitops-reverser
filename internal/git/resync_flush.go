@@ -67,7 +67,7 @@ func (l *branchWorkerEventLoop) applyResync(req *ResyncRequest) {
 	l.relistReports(req)
 	pendingWrite.Desired, pendingWrite.ownedElsewhere = l.withoutOwnedElsewhere(req)
 	pendingWrite.Committed = new(bool)
-	pendingWrite.origin.resync = req
+	pendingWrite.origin.resync, pendingWrite.unwrittenSeq = req, l.unwrittenSeq
 	l.decide(*pendingWrite)
 }
 
@@ -236,6 +236,10 @@ func commitResync(
 	if err != nil {
 		return err
 	}
+	if len(pendingWrite.fallBack) > 0 {
+		// It says what was taken out of Git, which no template knows of (merged_objects.go).
+		rendered = pendingWrite.CommitMessage
+	}
 	committed := *pendingWrite
 	committed.CommitMessage = rendered
 	message, options, _, err := committed.commitMetadata()
@@ -291,7 +295,7 @@ func (w *BranchWorker) decideOrReplayResync(
 	createsFolder bool,
 ) (ResyncStats, bool, error) {
 	if pendingWrite.actionsDecided {
-		return w.applyResyncActionsToWorktree(ctx, worktree, base, target, pendingWrite.resyncActions)
+		return w.applyResyncActionsToWorktree(ctx, worktree, base, target, pendingWrite)
 	}
 	stats, anyChanges, actions, err := w.planResyncToWorktree(
 		ctx, worktree, base, target, pendingWrite.Desired, pendingWrite.Scope, pendingWrite.ownedElsewhere,
@@ -418,14 +422,18 @@ func (w *BranchWorker) applyResyncActionsToWorktree(
 	worktree *gogit.Worktree,
 	base string,
 	target ResolvedTargetMetadata,
-	actions *resyncActions,
+	pendingWrite *PendingWrite,
 ) (ResyncStats, bool, error) {
+	actions := pendingWrite.resyncActions
 	target.PruneMode = target.PruneMode.OrDefault()
 	if actions == nil || actions.empty() {
 		return ResyncStats{PruneMode: target.PruneMode}, false, nil
 	}
 	batch, scoped, err := w.resyncBatch(ctx, worktree, base, target)
 	if err != nil {
+		return ResyncStats{}, false, err
+	}
+	if err := batch.checkFallBack(pendingWrite); err != nil {
 		return ResyncStats{}, false, err
 	}
 	stats, err := batch.applyResyncActions(ctx, actions, target.PruneMode)
