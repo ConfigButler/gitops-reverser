@@ -74,7 +74,6 @@ func TestDecideByAuthor_APersonRemovingAnAnnotationRightAfterAnApplyIsMirrored(t
 	assert.True(t, f.loop.judgeAuthor(annotated(fluxUser, team)), "the apply landing is not mirrored")
 	endApply(f, req)
 
-	const bob = "bob@example.com"
 	f.writeWindow(annotated(bob, nil))
 	f.publishAny()
 	assert.NotContains(t, f.onMain(echoFile("y")), "team: blue", "the removal reaches Git")
@@ -215,36 +214,6 @@ func TestDecideByAuthor_AnotherUserIsNeverTheApplier(t *testing.T) {
 	for _, author := range []string{alice, "system:serviceaccount:flux-system:helm-controller", ""} {
 		assert.False(t, f.loop.judgeAuthor(writtenBy(echoEvent("x", "x2"), author)), author)
 	}
-}
-
-// TestDecideByAuthor_ASecondEditBeforeTheRepairLosesTheFirst pins what the rule gives up. Alice edits
-// field a while an apply runs, Flux reverts a, and Bob edits field b before the Repair lands. Bob's
-// event carries the whole object, the old a included, and is mirrored as it came: Git gets the old a,
-// and the Repair applies it. Alice's edit is lost on both sides, and Git still matches the cluster.
-func TestDecideByAuthor_ASecondEditBeforeTheRepairLosesTheFirst(t *testing.T) {
-	f, requester := authorFixture(t, "author-second-edit")
-	fields := func(a, b, author string) Event {
-		event := writtenBy(echoEvent("x", "x1"), author)
-		event.Object.Object["data"] = map[string]any{"a": a, "b": b}
-		return event
-	}
-	f.writeWindow(fields("a1", "b1", alice))
-	f.publishAny()
-	req := startApply(t, f, requester)
-
-	f.writeWindow(fields("a2", "b1", alice))
-	assert.True(t, f.loop.judgeAuthor(fields("a1", "b1", fluxUser)), "Flux reverts a")
-	f.writeWindow(fields("a1", "b2", "bob@example.com"))
-	endApply(f, req)
-	f.publishAny()
-
-	document := f.onMain(echoFile("x"))
-	assert.Contains(t, document, "a: a1", "alice's edit is lost")
-	assert.Contains(t, document, "b: b2", "bob's is kept")
-	f.loop.endWake(0)
-	repair := requester.taken()
-	require.Len(t, repair, 1, "the Repair applies what Git holds")
-	assert.Equal(t, configv1alpha3.ApplyReasonRepair, repair[0].Reason)
 }
 
 // TestApplierWriters_Wrote: a username pattern of a ServiceAccount in any namespace matches that

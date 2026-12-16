@@ -291,7 +291,8 @@ the applier's. For Flux and Argo CD, the audit fact says so:
   many, never an edit.
 - **What it gives up.** A second edit to the same object before the `Repair` lands carries the
   reverted value of the first, and is mirrored as it came: Git and the cluster end with the older
-  value.
+  value. Audit names both authors right, and not which fields they changed. The worker logs and counts
+  it ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
 
 **folder-apply lists its writes.** Its answer names the uid and `resourceVersion` of every version an apply
 made, and the uid of every object it deleted, so nobody has to know who it writes as. The answer comes when

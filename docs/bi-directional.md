@@ -343,8 +343,10 @@ nothing else.
   still asks for a `Repair`: it costs one apply too many at most, never an edit.
 - **A second edit to the same object before the `Repair` loses the first.** Somebody edits field
   `a` during an apply, the applier reverts it, and somebody edits field `b` of the same object before
-  the `Repair`. That write carries the old `a`, and it is mirrored as it came: Git and the cluster
-  end with the old `a`. It needs two edits of one object inside one apply.
+  the `Repair` has written it. That write carries the old `a`, and it is mirrored as it came: Git and
+  the cluster end with the old `a`. The log line `An edit may be lost` names the object and both
+  authors, and `apply_edits_possibly_lost_total` counts it
+  ([why audit cannot save it](facts/second-edit-before-a-repair.md)).
 - **A failed operation is decided again from scratch**, after that applier's own backoff (2 seconds
   doubling to 5 minutes), after a flush, at the tip as it is then.
 - **An operation still in flight after 5 minutes is `Unresolved`.** It is still followed, nothing
@@ -492,6 +494,9 @@ returns to `Ready=True` only after a resync covering the refused scope. The elig
 - **An edit made after the flush, while a requested apply runs,** is reverted on the cluster until
   the `Repair`. It keeps its value in Git. It can happen only during an apply GitOps Reverser asked
   for: after a foreign push, a refusal with `Reapply`, a `Repair`, or a `CatchUp`.
+- **An object edited again before that `Repair`** loses the first edit, in Git and on the cluster. GitOps
+  Reverser logs and counts it, and does not prevent it
+  ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
 - **Pushes wait for the apply.** A save made during an apply is committed and reported `Committed`
   only after the apply ends and its commit is pushed.
 - **A write whose audit fact is late or missing is mirrored.** If it was the applier's, Git gets a

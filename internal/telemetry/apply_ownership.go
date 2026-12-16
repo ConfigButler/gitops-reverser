@@ -27,3 +27,13 @@ var ApplyOwnershipConflictsTotal metric.Int64Counter
 //
 // Registered in registerCounters (exporter.go) with every other counter.
 var StaleSnapshotsTotal metric.Int64Counter
+
+// EditsPossiblyLostTotal counts the edits an applier wrote over during an apply whose object was edited
+// again before a Repair put them back. The second edit carries the whole object, the applier's older value
+// included, and is mirrored as it came, so the first edit may be gone from Git and the cluster alike
+// (docs/facts/second-edit-before-a-repair.md). Labelled by {gitbranch_*, provider_*}. It counts what can be
+// lost, not what was: a second edit that sets the same value again loses nothing, and counts. The worker's
+// log line names the object, both authors and both audit IDs.
+//
+// Registered in registerCounters (exporter.go) with every other counter.
+var EditsPossiblyLostTotal metric.Int64Counter

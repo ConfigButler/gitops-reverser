@@ -80,6 +80,10 @@ Two habits caused more of these than any single gap in knowledge. They are liste
   `Repair` put `tmp=1` back in the cluster and in Git. Fixed in #420 (519b483e), and again for a
   removal after the apply wrote the object, until #554 stopped reading `managedFields`: the audit fact
   of each write names its author.
+- **With audit deciding who wrote, no edit can be lost any more.** Audit names the author of a version,
+  not the fields they changed. An edit the applier wrote over is lost when the object is edited again
+  before the `Repair`: the second author's version holds the applier's older value
+  ([facts](facts/second-edit-before-a-repair.md)). It is logged and counted, not prevented.
 - **An applier write in the same second as a recorded edit is ambiguous, so mirror it.** Events
   arrive in `resourceVersion` order, so it is the apply over the edit. Mirroring it reverted the edit
   (caught by e2e E6, #425).

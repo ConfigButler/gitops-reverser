@@ -6,9 +6,8 @@ In a folder that is applied back, one case still loses an edit. Somebody edits a
 runs, the applier writes its older value over the edit, and the object is edited again before a `Repair` put
 the first edit back. Git and the cluster then agree, on the older value.
 
-**Audit does its job here: it names the right author for every write.** The loss is not about who wrote. The
-second edit is a real edit by a real person, and the object it leaves behind contains the applier's older
-value. Audit says whose version it is. It does not say which fields that person meant to change.
+**Audit does its job here: it names the right author for every write.** What gets lost is a value. The
+second edit is somebody's own edit, and the object it leaves behind contains the applier's older value. Audit says whose version it is. It does not say which fields that person meant to change.
 
 ## What happens, write by write
 
@@ -68,6 +67,7 @@ few cases where an edit can be lost:
 
 - the operator restarted between the two edits, because open edits live in memory;
 - the second edit was seen in a snapshot, after a watch had to start over, and not as an event;
+- the audit fact of the applier's write did not arrive in time, so that write was taken for an edit;
 - an apply that holds the first edit was already running when a late write of an earlier apply came in.
 
 ### Finding the lost value
@@ -93,7 +93,7 @@ With a custom commit template that leaves out `{{.Trailers}}`, the audit IDs are
 | Hold the second edit until the `Repair` wrote the object, then mirror what is there | **Moves the loss.** The `Repair` carries `b1`, so it writes over Bob's `b2`. Only a field that Git does not hold survives. |
 | Put the first value back into the second edit | Removed in #554, for the guesses above. It would work for plain fields. |
 | Refuse the applier's write in step 2, at the API server | **The one that prevents it:** the edit never disappears, so there is nothing to put back. It is open, as #62 in [TODO.md](../TODO.md). |
-| Make it rarer | Faster applies shorten the time. folder-apply also [skips the write](../bi-directional-folder-apply.md) of an object that Git and the cluster agree on. Neither makes it impossible. |
+| Make it rarer | Faster applies shorten the time. folder-apply, like Flux, also [skips the write](../../cmd/folder-apply/README.md) of an object that would not change. Neither makes it impossible. |
 
 A steady count is the argument for building the third one. Until then, two people who edit one object while a
 push is being applied should look at the result.

@@ -3,8 +3,12 @@
 package git
 
 import (
+	"context"
 	"slices"
 
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/ConfigButler/gitops-reverser/internal/telemetry"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
@@ -36,7 +40,10 @@ import (
 // Given up: a second edit to the same object before the Repair lands loses the first. A person edits
 // field a while an apply runs, the applier reverts a, and someone edits field b. That event carries the
 // whole object, with the old a, and it is mirrored as it came: Git gets the old a, and the Repair applies
-// it. Git still matches the cluster.
+// it. Git still matches the cluster. Audit names the writer of all three versions right, and that does not
+// help: what is missing is which fields the second author changed
+// (docs/facts/second-edit-before-a-repair.md). So the loss is not prevented, but it is said: the log and
+// apply_edits_possibly_lost_total name it (sayEditMayBeLost).
 
 // objectKey is an event's object without its API version: a preferred-version bump is still the same
 // object. It names an object within one GitTarget, which watches one cluster; a key that spans
@@ -123,7 +130,8 @@ func (l *branchWorkerEventLoop) judgeAuthor(event Event) bool {
 func (l *branchWorkerEventLoop) decideAuthor(event Event, writers []*applierState) bool {
 	key := clusterObjectOf(event)
 	if len(writers) == 0 {
-		l.openEdit(key, itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace))
+		l.sayEditMayBeLost(key, event)
+		l.openEdit(key, event)
 		return false
 	}
 	l.applierWrote(event, writers)
@@ -141,6 +149,9 @@ func (l *branchWorkerEventLoop) applierWrote(event Event, writers []*applierStat
 		l.w.Log.V(1).Info("Not mirrored: the applier wrote it", "branch", l.w.Branch,
 			"object", event.Identifier.String(), "author", event.UserInfo.Username)
 	case slices.ContainsFunc(writers, func(state *applierState) bool { return state.inflight.holds(key, seq) }):
+		// The cluster has the edit again: the next one is made on top of it.
+		edit.overwritten = false
+		l.openEdits[key] = edit
 		l.w.Log.V(1).Info("Not mirrored: the applier wrote it, during an apply of a commit that holds the "+
 			"object's last edit", "branch", l.w.Branch, "object", event.Identifier.String(),
 			"author", event.UserInfo.Username)
@@ -148,6 +159,8 @@ func (l *branchWorkerEventLoop) applierWrote(event Event, writers []*applierStat
 		for _, state := range writers {
 			state.repair = true
 		}
+		edit.overwritten = true
+		l.openEdits[key] = edit
 		l.w.Log.Info("The applier wrote over an edit that no apply it made holds yet; asking it to apply the "+
 			"commit that holds the edit", "branch", l.w.Branch, "object", event.Identifier.String(),
 			"author", event.UserInfo.Username, "appliers", len(writers))
@@ -159,6 +172,44 @@ func (l *branchWorkerEventLoop) applierWrote(event Event, writers []*applierStat
 type openEdit struct {
 	seq    uint64
 	target itypes.ResourceReference
+	// author, auditID and version are the edit's own, for the log: who made it, the audit ID of the
+	// request that did, empty when no fact matched, and the resourceVersion it made.
+	author  string
+	auditID string
+	version string
+	// overwritten says the applier wrote over the edit, and no write of an apply that holds it was seen
+	// since: the cluster runs the older value.
+	overwritten bool
+}
+
+// sayEditMayBeLost logs and counts an update of an object whose last edit the applier wrote over, when no
+// Repair put that edit back yet. The update carries the whole object, so it carries the applier's value of
+// whatever its author did not set again, and is mirrored as it came. It says "may": its author can have set
+// the same value again, and nothing here compares the versions. A create or a delete carries no older value
+// of an object that was there. It is called before the update takes the edit's place, so each overwrite
+// counts once.
+func (l *branchWorkerEventLoop) sayEditMayBeLost(key clusterObject, event Event) {
+	lost := l.openEdits[key]
+	if !lost.overwritten || event.Operation != string(itypes.OperationUpdate) || !l.appliedTarget(event) {
+		return
+	}
+	l.w.Log.Info("An edit may be lost: the applier wrote over it, and the object was edited again before a "+
+		"Repair put it back", "branch", l.w.Branch, "object", event.Identifier.String(),
+		"gitTarget", itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace).String(),
+		"lostAuthor", lost.author, "lostAuditID", lost.auditID, "lostResourceVersion", lost.version,
+		"author", event.UserInfo.Username, "auditID", lastAuditID(event), "resourceVersion", event.ResourceVersion)
+	if telemetry.EditsPossiblyLostTotal != nil {
+		telemetry.EditsPossiblyLostTotal.Add(context.WithoutCancel(l.w.ctx), 1,
+			metric.WithAttributes(l.w.gitBranchAttrs()...))
+	}
+}
+
+// lastAuditID is the audit ID of the request that made a live event's version, empty when no fact matched.
+func lastAuditID(event Event) string {
+	if len(event.Requests) == 0 {
+		return ""
+	}
+	return event.Requests[len(event.Requests)-1].AuditID
 }
 
 // appliedTarget reports whether an applier on the branch applies the GitTarget an event is for.
@@ -166,12 +217,13 @@ func (l *branchWorkerEventLoop) appliedTarget(event Event) bool {
 	return slices.ContainsFunc(l.sortedAppliers(), func(ref ApplierRef) bool { return l.appliers[ref].covers(event) })
 }
 
-// openEdit records an edit of an object of target's folder, in a cluster an applier applies to, when an
+// openEdit records event, an edit of an object of its GitTarget's folder, in a cluster an applier applies to, when an
 // applier applies that folder. Its number replaces an earlier edit's: an apply that holds the earlier one
 // does not hold this one. An edit of a GitTarget no applier applies is not recorded: no apply would ever
 // close it (editsHeldBy), and the same object seen through such a GitTarget must not replace the edit
 // an applier's GitTarget recorded.
-func (l *branchWorkerEventLoop) openEdit(key clusterObject, target itypes.ResourceReference) {
+func (l *branchWorkerEventLoop) openEdit(key clusterObject, event Event) {
+	target := itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace)
 	if !slices.ContainsFunc(l.sortedAppliers(), func(ref ApplierRef) bool {
 		state := l.appliers[ref]
 		return state.appliesIn(key.cluster) && slices.ContainsFunc(state.targets, func(listed branchTarget) bool {
@@ -184,7 +236,10 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject, target itypes.Resour
 		l.openEdits = map[clusterObject]openEdit{}
 	}
 	l.editSeq++
-	l.openEdits[key] = openEdit{seq: l.editSeq, target: target}
+	l.openEdits[key] = openEdit{
+		seq: l.editSeq, target: target,
+		author: event.UserInfo.Username, auditID: lastAuditID(event), version: event.ResourceVersion,
+	}
 }
 
 // editsHeldBy is the open edits an attempt for state, sent for the tip just pushed, holds: those of the
