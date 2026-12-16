@@ -3,6 +3,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,45 @@ const maxRequestFileBytes = protocol.MaxRequestBytes / 4 * 3 / 10 * 9
 // FolderApplier applies yet, since this process started.
 var errFolderNotPublished = errors.New("the FolderApplyClaim has not read the folder its FolderApplier " +
 	"applies yet")
+
+// FolderMissingError is a folder an applier applies that the commit does not hold. Nothing is applied then, and nothing
+// deleted, as with Flux: the folder was moved or removed, or the applier names a wrong one. A folder that the commit
+// holds, with nothing in it to apply, is no such error: what was applied from it is deleted.
+type FolderMissingError struct {
+	// Folder is the slash path from the repository root, and Commit the commit's hash.
+	Folder, Commit string
+}
+
+func (e *FolderMissingError) Error() string {
+	return fmt.Sprintf("the folder %s is not in commit %s: nothing was applied, and nothing deleted", e.Folder,
+		short(e.Commit))
+}
+
+// createsFolder reports whether the folder of a GitTarget that names claim is made in Git while the branch does not
+// hold it: by the GitTarget's resync, with a README.md when there is no object to write, before the applier is asked
+// (barrier.go).
+//
+// For a FolderApplier that is only before its first apply. Later a missing folder is one that somebody removed, which
+// fails the apply (FolderMissingError). Made again with nothing but a README.md, it would be an emptied folder, and
+// everything that was applied from it would be deleted. So it is not made either while it is not known whether there
+// was an apply, which the claim tells from what the FolderApplier answers.
+func createsFolder(claim v1alpha3.ApplierClaim) bool {
+	folderApply, ok := claim.(*v1alpha3.FolderApplyClaim)
+	if !ok {
+		return true
+	}
+	return folderApply.Status.Source != nil && folderApply.Operation() == nil &&
+		claimAppliedRevision(claim) == "" && claimAttemptedRevision(claim) == ""
+}
+
+// createsFolderOf is createsFolder for the claim a GitTarget names, false for one that names none.
+func (w *BranchWorker) createsFolderOf(ctx context.Context, target *v1alpha3.GitTarget) (bool, error) {
+	if ref := target.Spec.ApplierClaimRef; ref == nil || ref.Kind != v1alpha3.ApplierClaimKindFolderApply {
+		return ref != nil, nil
+	}
+	claim, err := ResolveApplierClaim(ctx, w.Client, target)
+	return err == nil && claim != nil && createsFolder(claim), err
+}
 
 // requestFolder is what an applier that builds from the request applies: the folder, "" for the root of the
 // repository, and the files it leaves out (spec.ignore).
@@ -89,8 +129,12 @@ func (l *branchWorkerEventLoop) requestFiles(state *applierState, commit string)
 	return &RequestFiles{Path: state.folder.path, Ignore: state.folder.ignore, Files: files, Err: err}
 }
 
-// sourceFiles are the files folder is built from at commit, with their content.
+// sourceFiles are the files folder is built from at commit, with their content: none for a folder that holds nothing to
+// build, and a FolderMissingError for one the commit does not hold.
 func (w *BranchWorker) sourceFiles(commit string, folder requestFolder) (map[string][]byte, error) {
+	if err := w.folderInCommit(commit, folder.path); err != nil {
+		return nil, err
+	}
 	g, err := w.graphOf(commit)
 	if err != nil {
 		return nil, err
@@ -100,6 +144,30 @@ func (w *BranchWorker) sourceFiles(commit string, folder requestFolder) (map[str
 		return nil, err
 	}
 	return w.commitFiles(commit, paths)
+}
+
+// folderInCommit errs when commit does not hold folder. It always holds its root, "".
+func (w *BranchWorker) folderInCommit(commit, folder string) error {
+	if folder == "" {
+		return nil
+	}
+	repo, err := gogit.PlainOpen(w.repoPath())
+	if err != nil {
+		return fmt.Errorf("open the checkout: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
+	root, err := commitTree(repo, commit)
+	if err != nil {
+		return fmt.Errorf("read the tree of %s: %w", short(commit), err)
+	}
+	_, err = root.Tree(folder)
+	switch {
+	case errors.Is(err, object.ErrDirectoryNotFound):
+		return &FolderMissingError{Folder: folder, Commit: commit}
+	case err != nil:
+		return fmt.Errorf("read %s at %s: %w", folder, short(commit), err)
+	}
+	return nil
 }
 
 // graphOf is the graph of the tree of commit, and of no other: a file the graph does not hold is one the request

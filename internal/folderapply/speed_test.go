@@ -202,7 +202,7 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int) []time.Durat
 		}
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: value, Repository: testRepo, Branch: testBranch, Commit: value,
-			Files: map[string][]byte{},
+			Path: "apps/web", Files: map[string][]byte{},
 		}
 		for p, content := range speedFiles(t, ns, value) {
 			req.Files[p] = []byte(content)

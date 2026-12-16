@@ -29,18 +29,40 @@ the inventory, which is the list of objects it applied.
 
 - **It applies only when asked.** A commit in Git is what makes GitOps Reverser ask. Between two applies it
   does nothing: an edit made in the cluster goes to Git, and is not reverted.
-- **It builds and applies as Flux does:** the same kustomize build, order, server-side apply, SOPS
-  decryption (age keys only), and treatment of fields that leave Git.
+- **It builds and applies as Flux does:** the same kustomize build, order, server-side apply, and SOPS
+  decryption (age keys only).
+- **It checks before it writes.** Namespaces, CRDs and cluster roles come first, then classes, then the rest.
+  Each of these stages starts with a dry run of all its objects, and when the API server refuses one,
+  nothing of that stage is written.
 - **The answer lists every version it wrote.** GitOps Reverser uses that to tell the applier's writes from
   edits people make, so an apply never comes back as a commit.
 - **It holds no Git credential,** and GitOps Reverser needs no write access to the cluster.
+
+## What is sent
+
+**Every request holds all the files the build reads at that commit,** also those outside the folder, such as
+a shared base. It is never a diff. folder-apply keeps no copy of the folder: it builds what it is sent, and
+compares the result with its inventory.
+
+So **a missing file means its objects are deleted.** When GitOps Reverser cannot read the list of files, it
+sends nothing and tries again. folder-apply refuses a request without its files, or for another repository,
+branch or folder than its own.
+
+| The commit has | What the apply does |
+| --- | --- |
+| The folder, with objects | Applies them, and then deletes what left the folder |
+| The folder, with no object to build: `resources: []`, or only a `README.md` | Deletes everything it applied, with the checks of any prune. A `Namespace` and a CRD stay |
+| No such folder | Fails, and deletes nothing. The `FolderApplyClaim` says which folder is missing from which commit |
+
+Flux does the same. The root of the repository always exists. The folder of a new `GitTarget` is not in Git
+yet: GitOps Reverser commits it, with a `README.md`, before it asks for the first apply.
 
 ## If you know Flux
 
 Most of a `Kustomization` carries over: `path`, `prune`, `targetNamespace`, `serviceAccountName`,
 `kubeConfig` with a Secret, `decryption` with age keys, and `timeout` mean what they mean in Flux.
 
-### Four defaults that were chosen for safety
+### Three defaults that were chosen for safety
 
 In each of these cases Flux deletes or applies something, and folder-apply does not. GitOps Reverser writes
 the folder too, and people edit it from the cluster, so a mistake on either side reaches the other. Where
@@ -51,7 +73,6 @@ decide.
 | --- | --- | --- | --- |
 | You delete the applier's object | Deletes every object the `Kustomization` applied, when `prune` is on | **Leaves them all** | Some fields can only be changed by deleting the `FolderApplier` and creating it again. That must not take the workloads down |
 | A `Namespace` or a CRD leaves the folder | Deletes it | **Leaves it, always** | Everything inside goes with it: each object of the namespace, or each custom resource of the type, also those that were never in Git |
-| The folder no longer holds any object | Deletes everything it applied | **Deletes nothing** | An emptied folder is more often a wrong path or a bad merge than a wish to delete it all |
 | You set `spec.ignore`, or add a `.sourceignore` | Replaces the default exclusions | **Adds to them** | `.sops.yaml` and CI files such as `.github/` are not manifests. Otherwise the first line you write makes them part of a folder that has no `kustomization.yaml` |
 
 None of these is a setting. To get what Flux does, do it by hand:
@@ -65,8 +86,6 @@ None of these is a setting. To get what Flux does, do it by hand:
   ```
 
 - **To remove a `Namespace` or a CRD,** take it out of Git, and then delete it with `kubectl delete`.
-- **To empty a folder,** keep one object in it, a small `ConfigMap` for instance. Everything else is then
-  pruned as usual.
 
 ### What else is different
 
@@ -76,7 +95,8 @@ None of these is a setting. To get what Flux does, do it by hand:
 | Drift in the cluster | Is reverted every `interval` | Is an edit: it goes to Git |
 | To keep one object from being pruned | `kustomize.toolkit.fluxcd.io/prune: disabled` | `configbutler.ai/prune: disabled`. Flux's annotation has no effect |
 | To leave one object as it is | `kustomize.toolkit.fluxcd.io/reconcile: disabled` | `configbutler.ai/reconcile: disabled`. Flux's annotation has no effect |
-| Two appliers with the same object | Take it from each other | The apply fails with `OwnedByAnother`, unless `takeOverFrom` names the other one |
+| Two appliers with the same object | Take it from each other | The apply fails with `OwnedByAnother`, until [the other one lets go of it](../../docs/bi-directional-folder-apply.md#move-an-object-to-another-folder) |
+| Fields set with `kubectl` | Are taken over at every apply | Are taken over once the folder drops one of them. Until then a commit that is only valid without such a field [is refused](../../docs/bi-directional-folder-apply.md#when-an-apply-fails) |
 | `path`, `kubeConfig` and the source | Can change | Are immutable: create a new `FolderApplier`. `targetNamespace` can change |
 | Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
 
@@ -169,14 +189,16 @@ E2E_LABEL_FILTER=folder-apply task test-e2e               # with GitOps Reverser
 SOURCE_CLUSTER_LABEL_FILTER='folder-apply && source-cluster' task test-e2e-source-cluster   # into kcp
 ```
 
-Each default above, and each claim about generator inputs, has a test that fails when it changes:
+Each default above, and each claim about what is sent, has a test that fails when it changes:
 
 | What | Test |
 | --- | --- |
 | Deleting the `FolderApplier` leaves its objects | `TestProcess_DeletingAFolderApplierLeavesItsObjects` in [`flux_differences_test.go`](../../internal/folderapply/flux_differences_test.go) |
 | A CRD is left | `TestScenario_ACustomResourceDefinitionThatLeavesTheFolderIsLeftBehind`, in the same file |
 | A `Namespace` is left | `TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind` in [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go) |
-| An emptied folder deletes nothing | `TestScenario_AnEmptiedFolderPrunesNothing`, in the same file |
+| An emptied folder has everything deleted | `TestScenario_AnEmptiedFolderIsPruned`, in the same file |
+| A folder missing from the commit deletes nothing | `TestFolderApply_AFolderRemovedFromGitFailsItsApplyAndIsNotMadeAgain` in [`applier_folder_apply_test.go`](../../internal/git/applier_folder_apply_test.go) |
+| One refused object keeps its stage from being written | `TestScenario_OneBadObjectAmongGoodOnesWritesNothingOfItsStage` in [`dry_run_test.go`](../../internal/folderapply/dry_run_test.go) |
 | `spec.ignore` adds to the default exclusions | `TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
 | Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads`, in the same file, against what kustomize reads |
 | A generated `ConfigMap` is applied, and an edit lands in its file | [`folder_apply_e2e_test.go`](../../test/e2e/folder_apply_e2e_test.go) |

@@ -27,8 +27,8 @@ import (
 // object where such a manager holds a field the folder does not set.
 
 // takenManagers are the managers whose fields the applier takes over, matched by prefix:
-// kustomize-controller's, those extra names, and every other FolderApplier. An object another one
-// applies is refused before this, unless it may be taken from that one.
+// kustomize-controller's, those extra names, and every other FolderApplier. An object that names another
+// one is refused before this, so that is one that was let go of, by removing its annotation.
 func takenManagers(extra []string) []ssa.FieldManager {
 	const apply, update = metav1.ManagedFieldsOperationApply, metav1.ManagedFieldsOperationUpdate
 	out := []ssa.FieldManager{
@@ -82,7 +82,7 @@ func (r *recorder) takeFields(ctx context.Context, obj *unstructured.Unstructure
 	if !leftover(obj, r.state(keyOf(obj)).managed, managers, r.manager) {
 		return nil
 	}
-	err := r.send(ctx, obj, func(at string) (client.Object, error) {
+	err := r.send(ctx, obj, errUnknownWriter, func(at string) (client.Object, error) {
 		answer := &metav1.PartialObjectMetadata{}
 		answer.SetGroupVersionKind(obj.GroupVersionKind())
 		answer.SetNamespace(obj.GetNamespace())

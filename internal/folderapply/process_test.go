@@ -132,7 +132,7 @@ func TestProcess_ServesAFolderApplierAndAppliesTheRequestsFiles(t *testing.T) {
 
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: "run-1", Repository: "https://git.example/team.git", Branch: "main",
-		Commit: "c1",
+		Path: "apps", Commit: "c1",
 		Files: map[string][]byte{
 			"apps/settings.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n" +
 				"  namespace: " + ns + "\ndata:\n  color: green\n"),
@@ -169,27 +169,52 @@ func TestProcess_ServesAFolderApplierAndAppliesTheRequestsFiles(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
-// A request for another branch is refused as an unknown path; a FolderApplier that is gone is no
-// longer served.
-func TestProcess_RefusesAnotherBranchAndStopsServingAGoneFolderApplier(t *testing.T) {
+// A request that is not for what the FolderApplier applies, or does not say what the folder holds, is refused as an
+// unknown path, and starts no run. Without its files it is no empty folder, whose objects would be deleted. A
+// FolderApplier that is gone is no longer served.
+func TestProcess_RefusesARequestForAnotherFolderOrWithoutItsFiles(t *testing.T) {
 	p := startProcess(t)
 	ns := startAPIServer(t).namespace(t, "process-refuse")
 	key := p.folderApplier(t, ns)
 	p.reconcile(t, key)
 
-	resp, _ := p.call(t, http.MethodPost, key, "/apply", protocol.Request{
-		Protocol: protocol.Version, ID: "run-1", Repository: "https://git.example/team.git", Branch: "other",
-		Commit: "c1",
-	})
-	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	asked := func(changes map[string]any) int {
+		t.Helper()
+		req := map[string]any{"protocol": protocol.Version, "id": "run-1", "repository": "https://git.example/team.git",
+			"branch": "main", "path": "apps", "commit": "c1", "files": map[string]any{}}
+		for field, value := range changes {
+			if req[field] = value; value == missing {
+				delete(req, field)
+			}
+		}
+		resp, _ := p.call(t, http.MethodPost, key, "/apply", req)
+		return resp.StatusCode
+	}
+	for name, changes := range map[string]map[string]any{
+		"another protocol":   {"protocol": 2},
+		"another repository": {"repository": "https://git.example/other.git"},
+		"another branch":     {"branch": "other"},
+		"another folder":     {"path": "apps/other"},
+		"no folder":          {"path": missing},
+		"no commit":          {"commit": ""},
+		"no files":           {"files": missing},
+		"null files":         {"files": nil},
+	} {
+		require.Equal(t, http.StatusNotFound, asked(changes), name)
+	}
+	require.Nil(t, p.get(t, key).Status.Operation, "no run was started")
+	require.Equal(t, http.StatusOK, asked(nil), "an empty folder")
 
 	require.NoError(t, p.client.Delete(context.Background(), &v1alpha3.FolderApplier{
 		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name},
 	}))
 	p.reconcile(t, key)
-	resp, _ = p.call(t, http.MethodGet, key, "", nil)
+	resp, _ := p.call(t, http.MethodGet, key, "", nil)
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
+
+// missing leaves a field out of a request.
+const missing = "(missing)"
 
 // The process restarted while a run was going: the FolderApplier's status still calls it Running.
 // Reconciled by the new process, it is Interrupted, and describe says so.
@@ -245,7 +270,7 @@ func twoAppliers(t *testing.T, ns string) (*process, func(name, value string, co
 		runs++
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", runs), Repository: testRepo, Branch: testBranch,
-			Commit: "c1", Files: map[string][]byte{},
+			Path: "apps/" + name, Commit: "c1", Files: map[string][]byte{},
 		}
 		for _, cm := range configMaps {
 			req.Files["apps/"+name+"/"+cm+".yaml"] = fmt.Appendf(nil, "apiVersion: v1\nkind: ConfigMap\n"+

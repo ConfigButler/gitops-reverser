@@ -429,8 +429,8 @@ the cluster it runs in, or to the one a kubeconfig names.
 
 **One applier per object.** folder-apply writes the name of its `FolderApplier` on each object, as Flux and
 Argo CD mark theirs. An apply that meets an object of another `FolderApplier` fails and changes nothing of
-it, and a prune leaves it alone. A person moves an object, in two commits, by naming the old owner in
-`spec.takeOverFrom`. See [bi-directional GitOps with folder-apply](bi-directional-folder-apply.md) and
+it, and a prune leaves it alone. A person moves an object by removing that name from it first. See
+[bi-directional GitOps with folder-apply](bi-directional-folder-apply.md) and
 [its protocol](future/folder-apply-protocol.md).
 
 ***

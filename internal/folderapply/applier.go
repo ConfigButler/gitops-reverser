@@ -32,8 +32,6 @@ type Config struct {
 	// Owner is the FolderApplier, as <namespace>/<name>: what its objects carry as
 	// protocol.OwnerAnnotation, and what its field manager is named after.
 	Owner string
-	// TakeOverFrom are other FolderAppliers whose objects this one may take, as <namespace>/<name>.
-	TakeOverFrom []string
 	// OverrideManagers are field managers whose fields the applier takes over, matched by prefix, beside
 	// those it always does (takenManagers).
 	OverrideManagers []string
@@ -56,8 +54,8 @@ type Config struct {
 }
 
 var (
-	// ErrRefused is a request this applier does not take: another repository or branch, or a
-	// protocol it does not speak.
+	// ErrRefused is a request this applier does not take: another repository, branch or folder, a
+	// protocol it does not speak, or one that does not say what it is for.
 	ErrRefused = errors.New("request refused")
 	// ErrBusy is a request while another run of the same FolderApplier is in progress.
 	ErrBusy = errors.New("another run is in progress")
@@ -302,8 +300,13 @@ func check(cfg Config, req protocol.Request) error {
 		return fmt.Errorf("%w: protocol %d, this applier speaks %d", ErrRefused, req.Protocol, protocol.Version)
 	case req.Repository != cfg.Repository || req.Branch != cfg.Branch:
 		return fmt.Errorf("%w: this applier applies %s at %s", ErrRefused, cfg.Repository, cfg.Branch)
+	case req.Path != cfg.Path:
+		return fmt.Errorf("%w: this applier applies %s", ErrRefused, displayDir(cfg.Path))
 	case req.ID == "" || req.Commit == "":
 		return fmt.Errorf("%w: a request needs an id and a commit", ErrRefused)
+	case req.Files == nil:
+		// Not an empty folder: that one is asked for with no file, and has everything it applied deleted.
+		return fmt.Errorf("%w: a request needs its files", ErrRefused)
 	}
 	return nil
 }
@@ -377,7 +380,7 @@ func (r *run) do(ctx context.Context) error {
 		defer r.recordMu.Unlock()
 		r.out.Written = append(r.out.Written, w)
 	})
-	rec.owner, rec.takeOverFrom = r.cfg.Owner, r.cfg.TakeOverFrom
+	rec.owner = r.cfg.Owner
 	rec.confidential = func(obj client.Object) bool { return isSecret(obj) || dec.holds(obj) }
 	rec.afterAnswer = func() error { return r.stage("answered") }
 	return r.apply(ctx, rec, objects)

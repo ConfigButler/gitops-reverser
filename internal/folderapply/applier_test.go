@@ -66,7 +66,8 @@ func (f *fixture) request(files map[string]string) protocol.Request {
 	f.runs++
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", f.runs), Repository: testRepo, Branch: testBranch,
-		Commit: fmt.Sprintf("c%04d", f.runs), Reason: "Test", Files: map[string][]byte{},
+		Commit: fmt.Sprintf("c%04d", f.runs), Path: "apps/web", Reason: "Test",
+		Files: map[string][]byte{},
 	}
 	for p, content := range files {
 		req.Files[p] = []byte(content)

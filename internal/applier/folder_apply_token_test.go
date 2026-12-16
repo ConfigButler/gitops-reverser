@@ -26,7 +26,8 @@ func TestFolderApply_ReadsTheTokenForEveryCall(t *testing.T) {
 	require.NoError(t, os.WriteFile(w.access.TokenFile, []byte(applierToken), 0o600))
 	verdict = w.Validate(context.Background(), applierRef)
 	require.True(t, verdict.OK, verdict.Message)
-	started, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-1"})
+	started, err := w.Request(context.Background(), applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles()})
 	require.NoError(t, err)
 	require.NoError(t, started.Unconfirmed)
 	require.Len(t, stub.applied, 1)
@@ -57,10 +58,57 @@ func TestFolderApply_TheRequestCarriesTheFilesReadForTheAppliersFolder(t *testin
 	require.ErrorContains(t, err, "the files were read for folder apps")
 	assert.False(t, isPermanent(err), "tried again once the claim publishes the folder")
 
-	_, err = w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-3",
-		Files: &git.RequestFiles{Err: os.ErrNotExist}})
-	require.Error(t, err)
+	for name, unread := range map[string]*git.RequestFiles{
+		"not read": nil, "no list": {Path: "apps/web"}, "could not be read": {Err: os.ErrNotExist},
+	} {
+		_, err = w.Request(context.Background(), applierRef,
+			Ask{Want: want(), Commit: "c1", Token: "tok-3", Files: unread})
+		require.Error(t, err, name)
+		assert.False(t, isPermanent(err), name)
+	}
 	assert.Len(t, stub.applied, 1, "nothing more was sent")
+}
+
+// A folder with nothing to build is asked for, with a list that is there and empty: folder-apply then deletes what it
+// applied, and refuses a request without the list.
+func TestFolderApply_AnEmptyFolderIsSentAsAnEmptyList(t *testing.T) {
+	w, stub := newApplierFixture(t)
+	_, err := w.Request(context.Background(), applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles()})
+	require.NoError(t, err)
+	require.Len(t, stub.applied, 1)
+	assert.NotNil(t, stub.applied[0].Files)
+	assert.Empty(t, stub.applied[0].Files)
+}
+
+// A folder the commit does not hold is not asked for: the apply is recorded, and has failed at once, for that reason.
+// One that was read for another folder, or that is no longer the tip's, is tried again instead.
+func TestFolderApply_AFolderMissingFromTheCommitFailsWithoutARequest(t *testing.T) {
+	w, stub := newApplierFixture(t)
+	missing := &git.RequestFiles{Path: "apps/web", Err: &git.FolderMissingError{Folder: "apps/web", Commit: "c0ffee1"}}
+	recorded := 0
+	ask := Ask{Want: want(), Commit: "c0ffee1", Token: "tok-1", Files: missing,
+		Record: func(context.Context) error { recorded++; return nil }}
+
+	started, err := w.Request(context.Background(), applierRef, ask)
+	require.NoError(t, err)
+	assert.Equal(t, OutcomeFolderMissing, started.Outcome)
+	assert.Equal(t, 1, recorded)
+	progress, err := w.Progress(context.Background(), applierRef, &started)
+	require.NoError(t, err)
+	assert.Equal(t, git.ApplyFailed, progress.Outcome)
+	assert.Equal(t, "the folder apps/web is not in commit c0ffee1: nothing was applied, and nothing deleted",
+		progress.Message)
+	assert.Empty(t, progress.Wrote)
+
+	ask.Current = func() bool { return false }
+	_, err = w.Request(context.Background(), applierRef, ask)
+	require.ErrorIs(t, err, errStale)
+	missing.Path, ask.Current = "apps/other", nil
+	_, err = w.Request(context.Background(), applierRef, ask)
+	require.ErrorContains(t, err, "the files were read for folder apps/other")
+	assert.Equal(t, 1, recorded)
+	assert.Empty(t, stub.applied)
 }
 
 // The token and the request's files go to the endpoint the installation names and nowhere else: a redirect

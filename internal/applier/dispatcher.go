@@ -400,13 +400,18 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		return d.failure(ctx, req, eligible, res, log), nil
 	}
 
-	d.count(ctx, req, outcomeSent)
-	log.Info("apply requested", "outcome", started.Outcome)
+	if started.Outcome == OutcomeFolderMissing {
+		// Nothing was sent. The operation has failed, and its first progress says why (completed).
+		d.count(ctx, req, outcomeFailed)
+	} else {
+		d.count(ctx, req, outcomeSent)
+		log.Info("apply requested", "outcome", started.Outcome)
+		d.delivered(req, eligible)
+	}
 	if started.Unconfirmed != nil {
 		log.Info("the request may not have reached the applier; following it by its token",
 			"error", started.Unconfirmed.Error())
 	}
-	d.delivered(req, eligible)
 	return report(
 		git.ApplyRequested,
 		nil,

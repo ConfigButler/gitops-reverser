@@ -33,12 +33,6 @@ const (
 // will not delete is dropped from the inventory, and the log says why.
 func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 	objects []*unstructured.Unstructured) ([]InventoryEntry, error) {
-	if len(objects) == 0 && len(old) > 0 {
-		// An emptied folder is more often a mistake than a wish to delete everything.
-		ctrl.Log.WithName("folder-apply").Info("the folder holds no object: nothing is pruned",
-			"folderApplier", r.cfg.Owner, "inventory", len(old))
-		return old, nil
-	}
 	inBuild := builtBy(rec, objects)
 	var kept []InventoryEntry
 	for i := len(old) - 1; i >= 0; i-- {

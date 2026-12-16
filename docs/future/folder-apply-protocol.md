@@ -62,7 +62,7 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
 | Status | Means | The operator |
 | --- | --- | --- |
 | `400` | The body is no request, or is longer than 8 MiB | Asks again, 15 seconds later at the earliest: only a change of configuration helps |
-| `404` | Not allowed, not known, or a request for another repository, branch or protocol version. One answer for all, so it tells a stranger nothing | As for `400` |
+| `404` | Not allowed, not known, a request for another repository, branch, path or protocol version, or one without its `files`. One answer for all, so it tells a stranger nothing | As for `400` |
 | `408` | The request took over a minute to arrive | As for `409` |
 | `409` | Another run is going: a `FolderApplier` runs one at a time | Asks again after its backoff |
 | `429` | As many runs are going as the process takes, 4 by default ([limits](folder-apply-plan.md#limits)) | As for `409` |
@@ -100,6 +100,7 @@ graph draws what they change.
   "id": "2026-12-15T10:07:40.12Z",
   "repository": "https://git.example.com/team-a/platform.git",
   "branch": "main",
+  "path": "apps/web",
   "commit": "c0ffee1",
   "reason": "ForeignCommit",
   "files": {
@@ -109,9 +110,17 @@ graph draws what they change.
 }
 ```
 
-`id` names the run in describe and in `runs/{id}`. `files` are the files the folder is built from, at that
-commit, by path from the repository root ([which those are](folder-apply-plan.md#one-list-of-files)). They are
-as Git holds them: an encrypted file is sent encrypted, and the applier alone reads the key
+`id` names the run in describe and in `runs/{id}`. `repository`, `branch` and `path` are the ones describe
+answered, and the applier refuses any other.
+
+`files` are all the files the folder is built from, at that commit, by path from the repository root
+([which those are](folder-apply-plan.md#one-list-of-files)). It is never a diff: what the applier applied
+before and the files no longer hold is deleted. So `files` is required. An empty object is a folder that holds
+nothing to build, and has everything deleted. A request where it is missing or `null` is refused, and starts no
+run. For a folder that is not in the commit at all, the operator sends no request: the claim's operation has
+`Failed`, and says which folder and which commit.
+
+The files are as Git holds them: an encrypted file is sent encrypted, and the applier alone reads the key
 ([encrypted files](../configuration.md#encrypted-files-specdecryption)). A request may be 8 MiB, in
 which base64 leaves room for 5.4 MiB of files.
 
@@ -151,8 +160,8 @@ The `cause` is the same in the answer, in describe and in the `FolderApplier`'s 
 | `BuildFailed` | The folder does not build, or a file of it cannot be decrypted. Nothing was written |
 | `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
 | `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
-| `WriteRefused` | The API server refused a write, or a read a write needs, or an object is being deleted and cannot be written yet |
-| `NoAnswer` | The API server did not answer a read or a write |
+| `WriteRefused` | The API server refused a write, in the dry run of its stage or after it, or a read a write needs. Or it does not serve the kind, or an object is being deleted and cannot be written yet. A `500` is such an answer too: it is what a number in a `ConfigMap` gets |
+| `NoAnswer` | The API server did not answer a read or a write: the connection broke, the call timed out, or a gateway answered `502`, `503` or `504`. Or a write got a `500`, and the object changed all the same |
 | `PruneFailed` | Every write succeeded, and a delete did not |
 | `TimedOut` | `spec.timeout` ran out, or a `Namespace` or a CRD of the folder was not ready within a minute |
 | `StateNotStored` | The inventory could not be stored before a write |
@@ -205,6 +214,7 @@ sequenceDiagram
     A-->>W: 200, the run started
     A->>A: record the run, build, store the inventory
     A->>K: read the metadata of the stage's objects
+    A->>K: dry run of each object of the stage
     A->>K: apply web, only at the version read
     K-->>W: watch event: web 48230
     A->>K: delete old-flags, only at its uid and version

@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,10 +29,9 @@ type recorder struct {
 	wrote func(protocol.Write)
 	// retries bounds how often one write is sent again after a conflict or a lost answer.
 	retries int
-	// owner is the FolderApplier applying. It writes an object another one applies
-	// (protocol.OwnerAnnotation) only when that one is in takeOverFrom.
-	owner        string
-	takeOverFrom []string
+	// owner is the FolderApplier applying. It writes no object that names another one
+	// (protocol.OwnerAnnotation).
+	owner string
 	// confidential reports whether an object can hold a decrypted value: what the API server says of it is then kept
 	// out of the error (withhold).
 	confidential func(client.Object) bool
@@ -133,26 +132,44 @@ func (r *recorder) see(key objectKey, s objectState) {
 
 // write applies u at the version last read.
 func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured) error {
-	return r.send(ctx, u, func(at string) (client.Object, error) {
-		answer := u.DeepCopy()
-		answer.SetResourceVersion(at)
-		opts := []client.PatchOption{client.FieldOwner(r.manager)}
-		if at != "" {
-			// A create is sent without force: an object somebody made since the read is then a conflict
-			// wherever it differs, and always when another FolderApplier made it, whose annotation is held
-			// by a field manager of its own.
-			opts = append(opts, client.ForceOwnership)
-		}
-		//nolint:staticcheck // client.Client.Apply takes typed apply configurations, and the folder holds any kind
-		return answer, r.client.Patch(ctx, answer, client.Apply, opts...)
+	return r.send(ctx, u, errUnknownWriter, func(at string) (client.Object, error) { return r.apply(ctx, u, at) })
+}
+
+// dryRun asks the API server whether it would take the write of u, at the version last read, by the rules of the
+// real one. It answers no write, so none is recorded; and since nothing can have landed, an object that moved on is
+// only asked about again.
+func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured) error {
+	return r.send(ctx, u, nil, func(at string) (client.Object, error) {
+		_, err := r.apply(ctx, u, at, client.DryRunAll)
+		return nil, err
 	})
 }
 
-// send makes one write of u, at the version last read; a do that answers nothing
-// found nothing to write. It sends the write again after a conflict, at the version there is then, and after
-// an answer that was lost, when the object is still at the version the write was sent at. An object that
-// moved on since is left as it is, and the run fails: what wrote it is not known.
-func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured,
+// apply sends u as a server-side apply at the version at, "" for an object that does not exist.
+func (r *recorder) apply(ctx context.Context, u *unstructured.Unstructured, at string,
+	opts ...client.PatchOption) (client.Object, error) {
+	answer := u.DeepCopy()
+	answer.SetResourceVersion(at)
+	opts = append(opts, client.FieldOwner(r.manager))
+	if at != "" {
+		// A create is sent without force: an object somebody made since the read is then a conflict
+		// wherever it differs, and always when another FolderApplier made it, whose annotation is held
+		// by a field manager of its own.
+		opts = append(opts, client.ForceOwnership)
+	}
+	//nolint:staticcheck // client.Client.Apply takes typed apply configurations, and the folder holds any kind
+	return answer, r.client.Patch(ctx, answer, client.Apply, opts...)
+}
+
+// errUnknownWriter ends a write that got no clear answer and whose object moved on since: it landed, or somebody
+// else's did.
+var errUnknownWriter = errors.New("write has no answer, and something wrote the object")
+
+// send makes one write of u, at the version last read; a do that answers nothing made none. It sends the write again
+// after a conflict, at the version there is then, and after an answer that was lost, when the object is still at the
+// version the write was sent at. An object that moved on since is left as it is, and the run fails with moved; a nil
+// moved sends again there too.
+func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured, moved error,
 	do func(at string) (client.Object, error)) error {
 	for attempt := 0; ; attempt++ {
 		// Before every send, the first and each after a read again: the object can have changed since.
@@ -170,15 +187,11 @@ func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured,
 		if r.confidential(u) {
 			err = withhold(err)
 		}
-		conflict := isConflict(err, at)
-		if !conflict && !isAmbiguous(err) {
+		if !isConflict(err, at) && !isAmbiguous(err) {
 			return err
 		}
-		if rerr := r.read(ctx, u); rerr != nil {
-			return errors.Join(err, rerr)
-		}
-		if !conflict && r.state(keyOf(u)).version != at {
-			return fmt.Errorf("%s: write has no answer, and something wrote the object: %w", refOf(u), err)
+		if end := r.readAgain(ctx, u, at, err, moved); end != nil {
+			return end
 		}
 		if attempt >= r.retries {
 			return err
@@ -186,8 +199,23 @@ func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured,
 	}
 }
 
+// readAgain reads u after its write at the version at failed with err, for the write to be sent again. It errs when it
+// cannot be: the read failed, or the object moved on without a conflict that says the write did not land (send).
+func (r *recorder) readAgain(ctx context.Context, u *unstructured.Unstructured, at string, err, moved error) error {
+	if rerr := r.read(ctx, u); rerr != nil {
+		if isUnanswered(rerr) {
+			return failed(protocol.CauseNoAnswer, errors.Join(err, rerr))
+		}
+		return errors.Join(err, rerr)
+	}
+	if moved != nil && !isConflict(err, at) && r.state(keyOf(u)).version != at {
+		return failed(protocol.CauseNoAnswer, fmt.Errorf("%s: %w: %w", refOf(u), moved, err))
+	}
+	return nil
+}
+
 // answered records a write's answer. An answer at the version it was sent at changed nothing, and makes no
-// version. No answer at all is a write that was not needed.
+// version. No answer at all is a write that was not needed, or a dry run.
 func (r *recorder) answered(u *unstructured.Unstructured, answer client.Object, at string) error {
 	if answer == nil {
 		return nil
@@ -219,7 +247,7 @@ var errTerminating = errors.New("terminating: written again once it is gone")
 var errOwnedByAnother = errors.New("applied by another")
 
 // refuse refuses u as the object was last read: with a deletionTimestamp, or applied by another
-// FolderApplier it may not be taken from.
+// FolderApplier.
 func (r *recorder) refuse(u *unstructured.Unstructured) error {
 	s := r.state(keyOf(u))
 	switch {
@@ -227,13 +255,14 @@ func (r *recorder) refuse(u *unstructured.Unstructured) error {
 		return nil
 	case s.terminating:
 		return failed(protocol.CauseWriteRefused, fmt.Errorf("%s: %w", refOf(u), errTerminating))
-	case s.owner == "" || s.owner == r.owner || slices.Contains(r.takeOverFrom, s.owner):
+	case s.owner == "" || s.owner == r.owner:
 		return nil
 	}
 	return &failure{
 		cause: protocol.CauseOwnedByAnother,
-		err: fmt.Errorf("%s: %w: FolderApplier %s applies it. Drop it from one of the two folders, or name that "+
-			"FolderApplier in spec.takeOverFrom", refOf(u), errOwnedByAnother, s.owner),
+		err: fmt.Errorf("%s: %w: FolderApplier %s applies it. Drop it from one of the two folders. To have that "+
+			"FolderApplier let go of it, remove its annotation %s with kubectl",
+			refOf(u), errOwnedByAnother, s.owner, protocol.OwnerAnnotation),
 		owned: []protocol.OwnedObject{{Object: *refOf(u), Owner: s.owner}},
 	}
 }
@@ -283,11 +312,19 @@ func isConflict(err error, at string) bool {
 // isAmbiguous reports whether a failed write may have been stored: anything but a clear answer
 // from the API server. A transport error, a timeout or a 5xx that does not say what happened.
 func isAmbiguous(err error) bool {
+	return isUnanswered(err) || apierrors.IsInternalError(err)
+}
+
+// isUnanswered reports whether the API server gave no answer: a connection that broke, a timeout, or a gateway that
+// could not reach it. Trying again later can help. A 500 is an answer: the API server sends one for an object it
+// cannot read as its type, such as a number in a ConfigMap. So is a kind it does not serve, which the client finds
+// out before it sends anything.
+func isUnanswered(err error) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
-		return true
+		return !meta.IsNoMatchError(err)
 	}
 	code := status.Status().Code
-	return apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || apierrors.IsInternalError(err) ||
+	return apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) ||
 		code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
 }

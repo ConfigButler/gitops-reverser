@@ -25,9 +25,10 @@ import (
 // waited for, then classes, then the rest.
 //
 // Each stage reads the metadata of each kind of each namespace with one list (a get when the stage
-// holds one object of it), and sends every object's write at the version read, with no dry run: an
-// apply that changes nothing makes no version, so skipping unchanged objects buys nothing. That is one
-// request per object, and one per kind and namespace.
+// holds one object of it), sends a dry run of every object, and then every object's write at the version
+// read. That is two requests per object, and one per kind and namespace. As in ssa.ApplyAll, one object the
+// API server refuses keeps the whole stage from being written, and not the stages before it: an object
+// whose CustomResourceDefinition is in the same folder can only be checked once that is applied.
 func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	sort.Sort(ssa.SortableUnstructureds(objects))
 	var defs, classes, rest []*unstructured.Unstructured
@@ -74,6 +75,15 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 		return err
 	}
 	if err := rec.refuseAny(stage); err != nil {
+		return err
+	}
+	err := each(stage, r.cfg.Concurrency, func(obj *unstructured.Unstructured) error {
+		if err := rec.dryRun(ctx, obj); err != nil {
+			return fmt.Errorf("%s dry run failed: %w", refOf(obj), err)
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	managers := takenManagers(r.cfg.OverrideManagers)

@@ -201,8 +201,7 @@ Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` i
 | `targetNamespace` | each object goes where its file says | Put every namespaced object of the folder in this namespace, as a Flux `Kustomization`'s field does. A change [moves the folder](bi-directional-folder-apply.md#move-a-folder-to-another-namespace) with the next apply. Goes with a `GitTarget`'s `serializeNamespace: false` |
 | `ignore` | `.sourceignore` files alone | Files to leave out, in the `.gitignore` format, with paths from the repository's root. See [what is left out](#what-is-left-out-specignore) |
 | `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
-| `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded. For safety it [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is deleted |
-| `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that moves to this folder, until it has left the other one |
+| `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded. For safety it [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a `Namespace` or a CRD, and nothing when the `FolderApplier` is deleted |
 | `decryption.provider` | **required** | How the folder's encrypted files are encrypted: `sops`, with age keys. Without `decryption`, a folder that holds an encrypted object fails. See [encrypted files](#encrypted-files-specdecryption) |
 | `decryption.secretRef` | **required** | The Secret, in this namespace, that holds the private age keys, in every entry named `*.agekey`. folder-apply's own ServiceAccount needs `get` on it |
 
@@ -2130,11 +2129,11 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
   `UnsupportedSource`, `TokenNotFound` or `FolderApplyNotInstalled` otherwise, and each `GitTarget`
   naming it must write that repository and branch, inside that folder.
-- **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `commit`, `reason`
-  and the `files` the folder is built from, and no other. It is answered once the apply has ended:
-  whether it succeeded, and the versions it wrote. When the connection breaks first,
-  `GET {url}/runs/{id}` is the same answer. A `4xx` answer other than `408`, `409` and `429` is a refusal no
-  retry changes; anything else is tried again by the branch worker.
+- **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `path`, `commit`, `reason`
+  and [all the `files`](../cmd/folder-apply/README.md#what-is-sent) the folder is built from, and no other.
+  It is answered once the apply has ended: whether it succeeded, and the versions it wrote. When the
+  connection breaks first, `GET {url}/runs/{id}` is the same answer. A `4xx` answer other than `408`, `409`
+  and `429` is a refusal no retry changes; anything else is tried again by the branch worker.
 - **One endpoint, and the token goes nowhere else.** `{url}` is `/appliers/<namespace>/<name>` at the
   operator's `--folder-apply-url`, which the chart sets to the Service it renders. No object a user
   creates can change it, a redirect is never followed, no proxy is used, and the certificate must be
@@ -2146,15 +2145,18 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   `status.operation` lists the objects and their owners; a prune leaves it alone. So two folders cannot
   share an object, through a common kustomize base for instance. In a folder that is applied back, what
   another applier does to an object is not mirrored.
-- **Moving an object to another folder takes two commits.** Name the old `FolderApplier` in the new
-  one's `takeOverFrom`, and add the object to the new folder. Then remove it from the old folder, and
-  the name from `takeOverFrom`. A move in one commit can delete the object and create it again
-  ([what that costs](bi-directional-folder-apply.md#move-an-object-to-another-folder)).
+- **To move an object to another folder,** remove that annotation with `kubectl` first, and then move the
+  object in one commit. Otherwise the move deletes the object and creates it again
+  ([the steps, and what that costs](bi-directional-folder-apply.md#move-an-object-to-another-folder)).
+- **An emptied folder has everything it applied deleted,** as with Flux. A folder that is no longer in the
+  commit fails the apply, and deletes nothing.
+- **One object the API server refuses keeps the others from being written.** Each stage starts with a dry run
+  of all its objects. The stages are those of Flux: definitions, then classes, then the rest.
 - **A field that leaves Git leaves the cluster.** An apply first takes over the fields `kubectl` set on
   an object, when one of them is not in the folder, so a field somebody added with `kubectl edit` and a
   commit then dropped is removed. The fields of any other manager stay, unless the installation names it
   in `folderApply.overrideManagers`. What was set through the `scale` subresource always stays, so
-  `replicas` can be handed to an autoscaler by removing it from Git. Flux does the same.
+  `replicas` can be handed to an autoscaler by removing it from Git.
 - **An object annotated `configbutler.ai/reconcile: disabled` is left as it is**: neither written nor
   deleted, whether the annotation is on the object in the cluster or in Git. Edits of it are still mirrored.
 - **An apply that fails says why as a code**, in `status.operation.cause`: `KubeConfigInvalid`,

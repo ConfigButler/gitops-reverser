@@ -34,6 +34,7 @@ func applyRequest(t *testing.T, id, ns string) protocol.Request {
 	t.Helper()
 	return protocol.Request{
 		Protocol: protocol.Version, ID: id, Repository: "https://git.example/team.git", Branch: "main", Commit: "c1",
+		Path: "apps",
 		Files: map[string][]byte{"apps/settings.yaml": []byte("apiVersion: v1\nkind: ConfigMap\n" +
 			"metadata:\n  name: settings\n  namespace: " + ns + "\ndata:\n  run: " + id + "\n")},
 	}
