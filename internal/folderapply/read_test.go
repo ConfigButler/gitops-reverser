@@ -186,7 +186,7 @@ func TestStageRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T)
 		})
 		applyAs(t, big, "helm")
 	}
-	objects, err := buildFolder(toBytes(sizedFolder(ns, 75, 64)), "apps/web")
+	objects, err := buildFolder(context.Background(), toBytes(sizedFolder(ns, 75, 64)), "apps/web", nil)
 	require.NoError(t, err)
 	for _, obj := range objects {
 		applyAs(t, obj.DeepCopy(), fieldManagerOf("test/web"))

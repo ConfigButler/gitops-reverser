@@ -33,6 +33,9 @@ type recorder struct {
 	// (protocol.OwnerAnnotation) only when that one is in takeOverFrom.
 	owner        string
 	takeOverFrom []string
+	// confidential reports whether an object can hold a decrypted value: what the API server says of it is then kept
+	// out of the error (withhold).
+	confidential func(client.Object) bool
 	// afterAnswer runs after a write is answered, and before it is recorded: a crash injected there lands the
 	// write and loses its answer, as a process dying at that moment does.
 	afterAnswer func() error
@@ -88,6 +91,7 @@ const writeRetries = 3
 func newRecorder(c client.Client, manager string, wrote func(protocol.Write)) *recorder {
 	return &recorder{
 		client: c, manager: manager, wrote: wrote, retries: writeRetries, objects: map[objectKey]*objectState{},
+		confidential: isSecret,
 	}
 }
 
@@ -144,7 +148,7 @@ func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured,
 		if err == nil {
 			return r.answered(u, answer, at)
 		}
-		if isSecret(u) {
+		if r.confidential(u) {
 			err = withhold(err)
 		}
 		conflict := isConflict(err, at)

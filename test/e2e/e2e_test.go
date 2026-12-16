@@ -78,6 +78,26 @@ func decryptWithControllerSOPS(ciphertext []byte, ageKey string) (string, error)
 	return string(output), nil
 }
 
+// encryptWithControllerSOPS encrypts the data of a Secret manifest for an age recipient, as a person does with the sops
+// command.
+func encryptWithControllerSOPS(manifest, recipient string) (string, error) {
+	podName, err := discoverControllerPodName(namespace)
+	if err != nil {
+		return "", err
+	}
+	cmd := kubectlCmdInNamespace(context.Background(), namespace, "exec", "-i", podName, "--",
+		"/usr/local/bin/sops", "--encrypt", "--age", recipient, "--encrypted-regex", "^(data|stringData)$",
+		"--input-type", "yaml", "--output-type", "yaml", "/dev/stdin")
+	cmd.Stdin = strings.NewReader(manifest)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("encrypt with controller sops failed: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
 func discoverControllerPodName(ns string) (string, error) {
 	deploymentsOutput, err := kubectlRunInNamespace(
 		ns,

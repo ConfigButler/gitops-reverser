@@ -107,7 +107,8 @@ other answer leaves the claim not `Configured`.
 
 `id` names the run in describe and in `runs/{id}`. `files` are the files the folder is built from, at that
 commit, by path from the repository root ([which those are](folder-apply-plan.md#one-list-of-files)). They are
-as Git holds them. A request may be 8 MiB, in
+as Git holds them: an encrypted file is sent encrypted, and the applier alone reads the key
+([encrypted files](../configuration.md#encrypted-files-specdecryption)). A request may be 8 MiB, in
 which base64 leaves room for 5.4 MiB of files.
 
 ### The answer
@@ -128,7 +129,7 @@ the run has ended:
 | Field | Meaning |
 | --- | --- |
 | `phase` | `Succeeded` or `Failed`. `runs/{id}` also answers `Running`, and `Interrupted` for a run the applier stopped in |
-| `cause`, `reason` | Why it failed, [as a code](#why-a-run-failed) and in words: at most 4 KiB, with no value of a `Secret` |
+| `cause`, `reason` | Why it failed, [as a code](#why-a-run-failed) and in words: at most 4 KiB, with no decrypted value |
 | `ownedByAnother` | The objects another `FolderApplier` applies, each with its `owner` |
 | `written` | The versions the run made, each as the object's `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
 | `deleted` | The `uid` of each object it deleted |
@@ -142,7 +143,7 @@ The `cause` is the same in the answer, in describe and in the `FolderApplier`'s 
 
 | `cause` | The run did not succeed because |
 | --- | --- |
-| `BuildFailed` | The folder does not build, or holds an object that is still encrypted. Nothing was written |
+| `BuildFailed` | The folder does not build, or a file of it cannot be decrypted. Nothing was written |
 | `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
 | `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
 | `WriteRefused` | The API server refused a write, or a read a write needs, or an object is being deleted and cannot be written yet |

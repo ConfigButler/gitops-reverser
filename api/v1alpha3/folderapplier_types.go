@@ -3,6 +3,7 @@
 package v1alpha3
 
 import (
+	meta "github.com/fluxcd/pkg/apis/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -98,6 +99,14 @@ type FolderApplierSpec struct {
 	// +kubebuilder:default=true
 	Prune *bool `json:"prune,omitempty"`
 
+	// Decryption opens the files of the folder that SOPS encrypted, as a Flux
+	// Kustomization's spec.decryption does: a manifest, an entry of a Secret's
+	// data, and the files a secretGenerator or a patch reads. Omitted, an
+	// apply of a folder that holds an encrypted object fails with
+	// "BuildFailed".
+	// +optional
+	Decryption *FolderApplierDecryption `json:"decryption,omitempty"`
+
 	// Why a person names the owner: a conflict alone does not say whether the
 	// object moved or two folders hold it by mistake.
 
@@ -113,6 +122,28 @@ type FolderApplierSpec struct {
 	// +kubebuilder:validation:items:MaxLength=317
 	// +kubebuilder:validation:items:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$"
 	TakeOverFrom []string `json:"takeOverFrom,omitempty"`
+}
+
+// Why no serviceAccountName, which Flux's spec.decryption has: it is for the
+// cloud key services, and only age is supported. Without one of those a
+// decryption with no secretRef has no key, so it is required.
+
+// FolderApplierDecryption is how the encrypted files of a folder are opened.
+type FolderApplierDecryption struct {
+	// Provider is how the files are encrypted. Only "sops" is supported, with
+	// age keys.
+	// +required
+	// +kubebuilder:validation:Enum=sops
+	Provider string `json:"provider"`
+
+	// SecretRef names the Secret, in this namespace, that holds the private
+	// age keys: every entry whose name ends in ".agekey". The applier reads it
+	// for each apply that meets an encrypted file, with its own
+	// ServiceAccount, which needs "get" on it. A missing or wrong key fails
+	// the apply with "BuildFailed" before anything is written.
+	// +required
+	// +kubebuilder:validation:XValidation:rule="self.name != ''",message="spec.decryption.secretRef.name must not be empty"
+	SecretRef meta.LocalObjectReference `json:"secretRef"`
 }
 
 // FolderApplierObjectRef names one object the applier applied, or is about
@@ -171,8 +202,8 @@ type FolderApplierOperation struct {
 
 	// Cause is the code of a run that did not succeed:
 	//
-	// - "BuildFailed": the folder does not build, or holds an object that is
-	//   still encrypted.
+	// - "BuildFailed": the folder does not build, or a file of it cannot be
+	//   decrypted.
 	// - "TooLarge": the folder holds more objects than this status can.
 	// - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
 	//   lists them.

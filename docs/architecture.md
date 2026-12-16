@@ -189,7 +189,7 @@ Thirteen kinds, group `configbutler.ai`, version `v1alpha3`, all namespaced exce
 | `FluxClaim` | the Flux `Kustomization` GitOps Reverser holds suspended and asks to apply |
 | `ArgoCDClaim` | the Argo CD `Application` whose automated sync it holds off, and whose syncs it starts |
 | `FolderApplyClaim` | the `FolderApplier` it asks to apply |
-| `FolderApplier` | one folder that folder-apply applies, and as whom; reconciled by folder-apply, and never read by GitOps Reverser |
+| `FolderApplier` | one folder that folder-apply applies, as whom, and with which decryption key; reconciled by folder-apply, and never read by GitOps Reverser |
 
 Connections are namespaced because a credential belongs in the namespace of whoever owns it, which lets
 a team start mirroring without a platform admin. Grants on each connection (`allowedGitTargets`,
@@ -421,9 +421,10 @@ retries on its own, and reports back;
 the worker decides any retry. See [the applier claim](design/apply-trigger.md).
 
 **folder-apply is a process of its own.** It is `kubectl apply -k` behind one HTTP call, and its bar is Flux: it
-builds, orders and prunes as kustomize-controller does, and accepts the same limits. The request carries the
-files the build reads, as Git holds them, so folder-apply needs no Git credential. GitOps Reverser proves who
-it is with its ServiceAccount token, and RBAC on the `FolderApplier` decides whether it may ask.
+builds, orders, prunes and decrypts as kustomize-controller does, and accepts the same limits. The request
+carries the files the build reads, as Git holds them, so folder-apply needs no Git credential. An encrypted
+file is sent encrypted, and folder-apply alone reads the key that opens it. GitOps Reverser proves who it is
+with its ServiceAccount token, and RBAC on the `FolderApplier` decides whether it may ask.
 
 **One applier per object.** folder-apply writes the name of its `FolderApplier` on each object, as Flux and
 Argo CD mark theirs. An apply that meets an object of another `FolderApplier` fails and changes nothing of

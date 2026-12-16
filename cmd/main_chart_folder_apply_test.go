@@ -171,9 +171,9 @@ func TestChartFolderApply_RendersTheApplierBesideTheOperator(t *testing.T) {
 	}
 }
 
-// Turning the applier on gives the operator nothing but the two verbs to ask with, and by itself the chart lets the
-// applier read no Secret.
-func TestChartFolderApply_GrantsTheOperatorTwoVerbsAndNobodyASecret(t *testing.T) {
+// The key that decrypts a folder is the install's to hand out: by itself the chart lets the applier read no
+// Secret, and turning the applier on gives the operator nothing but the two verbs to ask with.
+func TestChartFolderApply_HandsOutNoDecryptionKey(t *testing.T) {
 	objects := renderChart(t, "folderApply.enabled=true")
 	own, ok := named(objects, "ClusterRole", "gitops-reverser-folder-apply")
 	require.True(t, ok)
@@ -297,6 +297,8 @@ func TestFolderApplyClaimExamples_FitTogether(t *testing.T) {
 	require.Equal(t, provider.Spec.URL, applier.Spec.Repository)
 	require.Equal(t, branch.Spec.Branch, applier.Spec.Branch)
 	require.Equal(t, target.Spec.Path, applier.Spec.Path)
+	require.Equal(t, target.Spec.Encryption.SecretRef.Name, applier.Spec.Decryption.SecretRef.Name,
+		"what the one encrypts the other opens")
 }
 
 func readYAML(t *testing.T, path string, into any) {

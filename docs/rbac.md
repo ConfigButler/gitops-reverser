@@ -167,10 +167,15 @@ namespace:
 | Verb | On | Why |
 |---|---|---|
 | `impersonate` | The ServiceAccount named in `spec.serviceAccountName` | To apply as it |
+| `get` | The `Secret` named in `spec.decryption.secretRef` | To read the private age key. It reads it as itself, so the team's ServiceAccount needs no access to it |
 
-[The complete example](bi-directional-folder-apply.md#a-complete-example) has it as a `Role`. As with any
+[The complete example](bi-directional-folder-apply.md#a-complete-example) has both as a `Role`. As with any
 applier, a folder that holds a `Role` or a `RoleBinding` needs `escalate` and `bind`, or the permissions it
 hands out.
+
+**GitOps Reverser gets no grant on the key, and needs none:** it sends encrypted files as Git holds them. Its
+cluster-wide `get` on `secrets` ([above](#what-selected-does-not-remove)) does cover that `Secret`, as it
+covers every other.
 
 ## What happens if a read is denied
 
