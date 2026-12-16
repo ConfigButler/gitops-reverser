@@ -143,6 +143,23 @@ func TestSecondEdit_AfterTheRepairWroteTheObjectKeepsBoth(t *testing.T) {
 	assert.Empty(t, logged.matching("An edit may be lost"))
 }
 
+// Alice watches the object, sees her value go back, and sets it again before the Repair. The new version holds it, so
+// nothing is lost. It is counted all the same: the count says "may", and compares no values.
+func TestSecondEdit_SettingTheLostValueAgainKeepsIt(t *testing.T) {
+	f, requester, _, reader := secondEditFixture(t, "second-edit-set-again")
+	req := startApply(t, f, requester)
+	f.writeWindow(
+		versioned("a2", "b1", alice, "101"),
+		versioned("a1", "b1", fluxUser, "102"),
+		versioned("a2", "b1", alice, "103"),
+	)
+	endApply(f, req)
+	f.publishAny()
+
+	assert.Contains(t, f.onMain(echoFile("x")), "a: a2")
+	assert.Equal(t, int64(1), possiblyLost(reader))
+}
+
 // A Repair that was asked for and did not write the object yet changes nothing: the cluster still runs the older value,
 // and so does the edit made now.
 func TestSecondEdit_WhileTheRepairIsOnItsWayIsSaid(t *testing.T) {

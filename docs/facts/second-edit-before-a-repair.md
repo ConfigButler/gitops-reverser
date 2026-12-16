@@ -54,6 +54,57 @@ the rest of the `managedFields` judging in
 person who sets `a1` on purpose looks like one who left it alone, and a list counts as one field. Every guess
 is a chance to write something to Git that nobody asked for.
 
+## Why nobody is stopped by a 409
+
+Kubernetes refuses a write with `409 Conflict` when the write names a `resourceVersion` and the object has moved
+on since. That protects a newer version from a writer who has not seen it. Here the writer who has not seen the
+newer version is **the applier**, in step 2, and it does not ask for that protection:
+
+| Write | 409? | Why |
+|---|---|---|
+| 1. Alice sets `a2` | No | Nothing is wrong yet. Her save succeeds, and no 409 can reach her afterwards |
+| 2. Flux applies `a1` | No | It sends no `resourceVersion`, and forces its fields. An apply means that Git wins |
+| 2. folder-apply applies `a1` | Sometimes | It sends the version it read a moment before. After a 409 it reads again, and writes `a1` all the same |
+| 3. Bob, who read before step 2 | Only if he sends the version | He reads again, finds `a1`, sets `b2`, and that save succeeds |
+| 3. Bob, who read after step 2 | No | He has the newest version. It holds `a1` |
+
+So Bob's 409 keeps him from overwriting the applier. It does not bring Alice's value back, because the version he
+has to read again is the one that lost it. Many writes never get that far: `kubectl edit` and `kubectl patch` send
+no version unless you put one in the patch, and with an applier writing while the editor was open, `kubectl edit`
+saved without an error.
+
+## Use a watch, so somebody can see it
+
+A client that reads an object once keeps showing `a2` after the cluster went back to `a1`. A client with a
+**watch** gets the applier's write as it happens:
+
+```text
+$ kubectl get configmap x --watch -o jsonpath='{.metadata.resourceVersion} {.data}{"\n"}'
+239 {"a":"a2","b":"b1"}
+240 {"a":"a1","b":"b1"}
+```
+
+Alice sees her own value jump back. Then either of these keeps it:
+
+- **Wait for the `Repair`.** If nobody saves the object meanwhile, `a2` comes back by itself.
+- **Set `a2` again.** The new version holds `a2`, so that is what Git gets and what the `Repair` applies. It is
+  counted as possibly lost all the same, since nothing compares the values.
+
+For an application that edits objects, this comes down to three rules:
+
+1. Show the object from a watch, and not from one read at the start.
+2. Save only the fields that the person changed, with the `resourceVersion` the view holds. After a 409, show what
+   changed, and let the person save again. Sending the old save again with a newer version defeats the check.
+3. Remember what was saved last, and say so when the watch brings an older value back.
+
+[krm-stream](https://github.com/ConfigButler/krm-stream) does the first two for browser applications. The third is
+up to the application: once a save is done, the field has no unsaved change, so the view follows the server to
+`a1` without calling it a conflict.
+
+A watch makes the overwrite visible. It prevents nothing by itself: somebody, or the application, has to act
+on it. A program that writes without looking loses the value as before, and Bob, who never saw `a2`, has nothing
+to notice.
+
 ## What GitOps Reverser does: it says so
 
 At step 3 the branch worker knows that the applier wrote over the object's last edit, and that no `Repair` has
@@ -93,7 +144,7 @@ With a custom commit template that leaves out `{{.Trailers}}`, the audit IDs are
 |---|---|
 | Hold the second edit until the `Repair` wrote the object, then mirror what is there | **Moves the loss.** The `Repair` carries `b1`, so it writes over Bob's `b2`. Only a field that Git does not hold survives. |
 | Put the first value back into the second edit | Removed in #554, for the guesses above. It would work for plain fields. |
-| Refuse the applier's write in step 2, at the API server | **The one that prevents it:** the edit never disappears, so there is nothing to put back. It is open, as #62 in [TODO.md](../TODO.md). |
+| Refuse the applier's write in step 2, at the API server | **The one that prevents it:** the edit never disappears, so there is nothing to put back. This is the 409 that is missing in step 2. It is open, as #62 in [TODO.md](../TODO.md). |
 | Make it rarer | Faster applies shorten the time. folder-apply, like Flux, also [skips the write](../../cmd/folder-apply/README.md) of an object that would not change. Neither makes it impossible. |
 
 A steady count is the argument for building the third one. Until then, two people who edit one object while a
@@ -101,8 +152,9 @@ push is being applied should look at the result.
 
 ## Where this is tested
 
-- [`second_edit_test.go`](../../internal/git/second_edit_test.go) runs the table above with a real Git
-  repository: for two people, for one, for a deletion, for folder-apply, and for an edit after the `Repair`, which
-  loses nothing.
+- [`second_edit_test.go`](../../internal/git/second_edit_test.go) runs the first table with a real Git
+  repository: for two people, for one, for a deletion, and for folder-apply. An edit after the `Repair`, and one
+  that sets the first value again, lose nothing.
 - [`apiserver_facts_test.go`](../../internal/folderapply/apiserver_facts_test.go) shows on a real API server that
-  Bob's version holds the applier's value, and that a `Repair` writes over his edit if he is made to wait.
+  Bob's version holds the applier's value, also when a 409 made him read again, and that a `Repair` writes over
+  his edit if he is made to wait.

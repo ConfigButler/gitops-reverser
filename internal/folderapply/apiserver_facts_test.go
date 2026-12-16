@@ -130,3 +130,30 @@ func TestSecondEdit_TheVersionHoldsTheApplierValueAndARepairWritesOverIt(t *test
 	require.Equal(t, map[string]string{"a": "a2", "b": "b1", "c": "new"}, data(repaired),
 		"the Repair puts a back, writes over b, and keeps the field the commit does not name")
 }
+
+// A 409 does not bring the overwritten value back. Bob read the object before the applier wrote over Alice's a2, so his
+// update is refused. The version he has to read again is the applier's, and his next update succeeds with a1 in it.
+func TestSecondEdit_AConflictMakesTheSecondWriterReadTheApplierValue(t *testing.T) {
+	env := startAPIServer(t)
+	ctx := context.Background()
+	ns := env.namespace(t, "second-edit-conflict")
+	key := types.NamespacedName{Namespace: ns, Name: "web"}
+	applied := configMap(ns, "web", map[string]any{"a": "a1", "b": "b1"})
+	_, err := env.apply(t, applied)
+	require.NoError(t, err)
+
+	object := &corev1.ConfigMap{}
+	require.NoError(t, env.client.Get(ctx, key, object))
+	object.Data["a"] = "a2"
+	require.NoError(t, env.client.Update(ctx, object), "Alice's save succeeds")
+	bobs := object.DeepCopy()
+	_, err = env.apply(t, applied)
+	require.NoError(t, err, "the applier names no version, so nothing refuses it")
+
+	bobs.Data["b"] = "b2"
+	require.True(t, apierrors.IsConflict(env.client.Update(ctx, bobs)), "Bob's version is older than the applier's")
+	require.NoError(t, env.client.Get(ctx, key, bobs))
+	bobs.Data["b"] = "b2"
+	require.NoError(t, env.client.Update(ctx, bobs))
+	require.Equal(t, map[string]string{"a": "a1", "b": "b2"}, bobs.Data)
+}
