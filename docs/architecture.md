@@ -23,8 +23,9 @@ puts three things first:
   for a lock, for the Git host or for an applier.
 - **Ease of use.** People use the Kubernetes API they already have, and nobody resolves a merge conflict. One fixed
   rule decides: the API wins, for the field that both sides changed.
-- **Truth.** Git records what the API server accepted, under the identity it authenticated. When a change has to give
-  way, a commit, a log line or a metric is meant to say so. The known cases where nothing does are written down
+- **Truth.** Git records what the API server accepted. With [attribution](#optional-attribution) on, a commit names the
+  identity that the API server authenticated, or says that it is not known; nobody can type a name in. When a change
+  has to give way, a commit, a log line or a metric is meant to say so. The known cases where nothing does are written down
   ([an edit that may be lost](facts/second-edit-before-a-repair.md#what-gitops-reverser-does-it-says-so),
   [after a restart](spec/merge-edits-by-field.md#after-a-restart)).
 
@@ -332,7 +333,7 @@ the applier's. For Flux and Argo CD, the audit fact says so:
   names both authors right, and not which fields they changed. The versions say that, so Git gets only what the
   second edit changed, and the `Repair` applies both. When both edits changed one field, the second wins, and a list
   that does not merge by item, such as `args`, is one field. An object that is written whole, such as an encrypted
-  one, loses the first edit: the worker logs and counts it
+  one, loses the first edit: the worker logs and counts it, with a few exceptions
   ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
 
 **folder-apply lists its writes.** Its answer names the uid and `resourceVersion` of every version an apply

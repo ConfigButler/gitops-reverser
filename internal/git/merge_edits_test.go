@@ -558,6 +558,20 @@ func TestMergeEdits_AnEditThatIsWrittenWholeAfterAllSaysWhatItMayLose(t *testing
 	assert.Contains(t, lines[0], `"lostAuthor"="alice@example.com"`)
 }
 
+// Alice deleted the object, and the applier made it again. Bob's edit of the new one brings the object back to Git, which
+// is said at once. That his write turns out to be a whole object adds nothing to it.
+func TestMergeEdits_AnEditOverADeletionThatIsWrittenWholeAfterAllIsSaidOnce(t *testing.T) {
+	f := newSettingsFixture(t, "merge-deletion-said-once")
+	f.startsApply()
+	again := f.created(fluxUser, settings("a1", "b1"))
+	second := f.live(bob, settings("a1", "b2"))
+	second.UID = again.UID
+	f.writeWindow(f.deleted(alice, settings("a1", "b1")), again)
+	f.withoutProvider(func() { f.writeWindow(second) })
+	assert.Equal(t, int64(1), possiblyLost(f.reader))
+	assert.Len(t, f.logged.matching("An edit may be lost"), 1)
+}
+
 // A suspended GitTarget writes nothing. The next edit after it is resumed brings what was edited meanwhile, also when a
 // snapshot came in between, which wrote nothing either.
 func TestMergeEdits_AfterEditsOfASuspendedGitTarget(t *testing.T) {

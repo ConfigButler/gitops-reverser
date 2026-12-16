@@ -121,8 +121,9 @@ Ruling that out would need a lock that the API server, everybody who pushes and 
 wait for it, and would fail while the Git host is down. See
 [what the design optimizes for](architecture.md#what-the-design-optimizes-for).
 
-**Instead:** watch the object for what is live, and use a
-[`CommitRequest`](configuration.md#commitrequest) to know when a change is in Git.
+**Instead:** watch the object for what is live. To know when a change is in Git, save it with a
+[`CommitRequest`](configuration.md#commitrequest) and read its outcome: `NoWindow` says that it saved nothing, for
+example because the edit arrived [after it stopped waiting](configuration.md#sizing-the-request-window).
 
 ## Render or edit Helm charts
 

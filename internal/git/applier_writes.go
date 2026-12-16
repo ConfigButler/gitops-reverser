@@ -183,7 +183,7 @@ type openEdit struct {
 	// deletion says the edit deleted the object.
 	deletion bool
 	// over is the overwritten edit this one took the place of, when this one was to be written by field, so nothing
-	// was said of it.
+	// was said of it. Never a deletion: that is said at once.
 	over *openEdit
 }
 
@@ -267,7 +267,8 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject, event Event) {
 	}
 	l.editSeq++
 	var over *openEdit
-	if before := l.openEdits[key]; before.overwritten && !before.sameWrite(event) && len(event.edits) > 0 {
+	if before := l.openEdits[key]; before.overwritten && !before.deletion && !before.sameWrite(event) &&
+		len(event.edits) > 0 {
 		before.over = nil
 		over = &before
 	}

@@ -431,6 +431,10 @@ func TestKept_NamesWhatTheClusterNeverHeld(t *testing.T) {
 			live:   `{data: {a: "1", b: "1"}}`,
 			want:   []string{"data.a", "data.b"},
 		},
+		{
+			name:   "two small numbers that one quantity would round to",
+			merged: `{spec: {ratio: 2.0e-10}}`, live: `{spec: {ratio: 1.0e-10}}`, want: []string{"spec.ratio"},
+		},
 		{name: "one number in two spellings", merged: `{spec: {ratio: 1.0}}`, live: `{spec: {ratio: 1}}`},
 		{
 			name:   "the same items in another order",

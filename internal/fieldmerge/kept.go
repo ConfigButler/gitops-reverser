@@ -113,26 +113,32 @@ func sameValue(a, b any, d *Declaration) bool {
 	if equality.Semantic.DeepEqual(a, b) {
 		return true
 	}
-	if !d.quantity() && (!isNumber(a) || !isNumber(b)) {
-		return false
+	if !d.quantity() {
+		// Not as quantities, which round what is smaller than a billionth.
+		m, mOK := number(a)
+		n, nOK := number(b)
+		return mOK && nOK && m == n
 	}
 	x, xOK := quantity(a)
 	y, yOK := quantity(b)
 	return xOK && yOK && x.Cmp(y) == 0
 }
 
-func isNumber(value any) bool {
-	switch value.(type) {
-	case int64, float64:
-		return true
+func number(value any) (float64, bool) {
+	switch n := value.(type) {
+	case int64:
+		return float64(n), true
+	case float64:
+		return n, true
 	}
-	return false
+	return 0, false
 }
 
 func quantity(value any) (resource.Quantity, bool) {
-	if _, text := value.(string); !text && !isNumber(value) {
-		return resource.Quantity{}, false
+	switch value.(type) {
+	case string, int64, float64:
+		q, err := resource.ParseQuantity(fmt.Sprint(value))
+		return q, err == nil
 	}
-	q, err := resource.ParseQuantity(fmt.Sprint(value))
-	return q, err == nil
+	return resource.Quantity{}, false
 }
