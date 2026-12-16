@@ -80,10 +80,10 @@ spec:
                   consumerNamespaces:
                     from: Same
                 description: |-
-                  AllowedApplierClaims says which FluxClaims and ArgoCDClaims may hold an
-                  applier through this KubeProvider, and in which namespaces that applier
-                  may be (applierNamespaces). A namespace in allowedGitTargets gets no
-                  applier access from that.
+                  AllowedApplierClaims says which applier claims (FluxClaims, ArgoCDClaims
+                  and FolderApplyClaims) may hold an applier through this KubeProvider, and
+                  in which namespaces that applier may be (applierNamespaces). A namespace
+                  in allowedGitTargets gets no applier access from that.
 
                   - Omitted: the claims in this KubeProvider's namespace, holding appliers
                     in the namespace of the same name.
@@ -95,16 +95,17 @@ spec:
                   only if at least one grant allows them.
                 items:
                   description: |-
-                    KubeProviderApplierClaimGrant admits the FluxClaims and ArgoCDClaims of some
-                    namespaces to hold an applier through a KubeProvider, and bounds the
-                    namespaces that applier may be in.
+                    KubeProviderApplierClaimGrant admits the applier claims (FluxClaims,
+                    ArgoCDClaims and FolderApplyClaims) of some namespaces to hold an applier
+                    through a KubeProvider, and bounds the namespaces that applier may be in.
                   properties:
                     applierNamespaces:
                       description: |-
                         ApplierNamespaces are the namespaces, in this KubeProvider's cluster, where
-                        the Kustomization or Application of an admitted applier claim may be: exact
-                        names, "{consumer.namespace}" for the namespace named like the claim's, or
-                        "*" for every namespace. The scope is the union over every grant admitting
+                        the Kustomization, Application or FolderApplier of an admitted applier claim
+                        may be: exact names, "{consumer.namespace}" for the namespace named like the
+                        claim's, or "*" for every namespace. A FolderApplier is always in its
+                        claim's own namespace. The scope is the union over every grant admitting
                         the claim, checked when the claim reconciles and when a grant changes. An
                         applier outside it is refused (ApplierNamespaceNotAllowed), and a claim
                         holding it hands it back.
@@ -131,8 +132,8 @@ spec:
                       x-kubernetes-list-type: set
                     consumerNamespaces:
                       description: |-
-                        ConsumerNamespaces are the namespaces whose FluxClaims and ArgoCDClaims this
-                        grant admits. from: "Same" is this KubeProvider's namespace.
+                        ConsumerNamespaces are the namespaces whose applier claims this grant
+                        admits. from: "Same" is this KubeProvider's namespace.
                       properties:
                         from:
                           description: |-

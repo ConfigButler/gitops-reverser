@@ -20,7 +20,9 @@ import (
 // The lifecycle of one CommitRequest, worker-side. A window is only ever opened by a write; a
 // request attaches to one and never opens one.
 //
-//   register (handleAttachCommitRequest) → attach: Next closes the author's open window first
+//   register (handleAttachCommitRequest) → WaitingForApply while an apply of its folder runs
+//                                          (applier_reports.go), and registered once it has ended
+//                                        → attach: Next closes the author's open window first
 //                                        → [matching window open, CurrentOrNext] Attached
 //                                        → otherwise WaitingForWindow
 //   a same-author window opens before the attach deadline → Attached (first come, first served)
@@ -208,8 +210,11 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 	if l.pendingCRs == nil {
 		l.pendingCRs = map[commitRequestID]*pendingCommitRequest{}
 	}
-	if _, exists := l.pendingCRs[id]; exists {
+	if _, exists := l.pendingCRs[id]; exists || l.waitsForApply(id) {
 		return // idempotent re-send: keep the first registration.
+	}
+	if l.waitForApply(req) {
+		return
 	}
 	// Anchor the wait at registration (≈ the attribution moment), not at object creation: under a
 	// delayed ingestion pipeline this lets attachTimeout cover only the inter-stream spread
@@ -229,6 +234,7 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		idleTimeout:        req.IdleTimeout,
 		maxDuration:        req.MaxDuration,
 		commitEmpty:        req.CommitEmpty,
+		waited:             req.waited,
 	}
 	if l.followClosedWindow(pcr) {
 		return
@@ -277,6 +283,37 @@ func (l *branchWorkerEventLoop) handleAttachCommitRequest(req *AttachCommitReque
 		// CurrentOrNext attaches to a window already open at registration before any deadline is
 		// consulted, which is what lets attachTimeout: 0s attach at all.
 		l.attachToWindow(window, pcr)
+	}
+}
+
+// waitForApply has a request wait while an apply of its GitTarget's folder runs, and reports whether it does: the edits
+// made before it are held until the apply has ended. It is registered then, and its wait for a window starts then.
+func (l *branchWorkerEventLoop) waitForApply(req *AttachCommitRequest) bool {
+	state := l.applierOf(req.GitTargetName, req.GitTargetNamespace)
+	if state == nil || !state.holdsEvents() {
+		return false
+	}
+	id := req.id()
+	l.savesWaiting = append(l.savesWaiting, req)
+	l.w.setCommitRequestPhase(id, PhaseWaitingForApply)
+	l.w.Log.Info("CommitRequest waits for the running apply to end", "request", id.Namespace+"/"+id.Name)
+	return true
+}
+
+// waitsForApply reports whether a request waits for a running apply to end.
+func (l *branchWorkerEventLoop) waitsForApply(id commitRequestID) bool {
+	return slices.ContainsFunc(l.savesWaiting, func(req *AttachCommitRequest) bool { return req.id() == id })
+}
+
+// registerWaitingSaves registers the requests that waited for an apply, in the order they came. One whose folder is
+// applied still goes on waiting.
+func (l *branchWorkerEventLoop) registerWaitingSaves() {
+	saves := l.savesWaiting
+	l.savesWaiting = nil
+	for _, req := range saves {
+		waited := *req
+		waited.waited = true
+		l.handleAttachCommitRequest(&waited)
 	}
 }
 
@@ -566,7 +603,9 @@ func (l *branchWorkerEventLoop) handleWithdrawCommitRequest(req *AttachCommitReq
 	if l.w.hasCommitRequestOutcome(id) {
 		return // already resolved, or already withdrawn.
 	}
-	if pcr, ok := l.pendingCRs[id]; ok && pcr.attached {
+	if pcr, ok := l.pendingCRs[id]; l.waitsForApply(id) || (ok && (pcr.attached || pcr.waited)) {
+		// One that waited for an apply still has its attachTimeout, which the controller's bound counts from the
+		// request's creation.
 		l.w.Log.Info("CommitRequest withdraw ignored: the worker already holds it",
 			"request", id.Namespace+"/"+id.Name)
 		return

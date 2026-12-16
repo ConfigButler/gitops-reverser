@@ -301,6 +301,13 @@ func (f *echoFixture) withClaim() *recordingRequester {
 	target.Spec.ApplierClaimRef = testApplier(echoTarget)
 	require.NoError(f.t, f.worker.Client.Update(f.worker.ctx, &target))
 	createTestClaim(f.t, f.worker.Client, &target)
+	return f.restartLoop()
+}
+
+// restartLoop starts the loop again with a requester that reports nothing, so the test reports for
+// it, and the converges the start and the naming left pending answered.
+func (f *echoFixture) restartLoop() *recordingRequester {
+	f.t.Helper()
 	requester := &recordingRequester{manual: true}
 	f.worker.applyRequester = requester
 	f.loop.stopTimers()

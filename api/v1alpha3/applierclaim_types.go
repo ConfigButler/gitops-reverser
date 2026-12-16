@@ -13,9 +13,9 @@ import (
 
 // What every applier claim kind shares: the reference a GitTarget names one by, why an apply is
 // asked for, and the operation an applier claim's status records. The kinds themselves are in
-// fluxclaim_types.go and argocdclaim_types.go. docs/definitions.md fixes the words: the
-// APPLIER is the Flux Kustomization or Argo CD Application, and the TRIGGER is this operator's
-// resource that holds it.
+// fluxclaim_types.go, argocdclaim_types.go and folderapplyclaim_types.go. docs/definitions.md fixes the
+// words: the APPLIER is the Flux Kustomization, Argo CD Application or FolderApplier, and the APPLIER
+// CLAIM is this operator's resource that holds it.
 
 // The applier claim kinds GitTarget.spec.applierClaimRef can name.
 const (
@@ -23,6 +23,9 @@ const (
 	ApplierClaimKindFlux = "FluxClaim"
 	// ApplierClaimKindArgoCD is an ArgoCDClaim, which holds an Argo CD Application.
 	ApplierClaimKindArgoCD = "ArgoCDClaim"
+	// ApplierClaimKindFolderApply is a FolderApplyClaim, which asks folder-apply, GitOps Reverser's
+	// own applier, over HTTP.
+	ApplierClaimKindFolderApply = "FolderApplyClaim"
 )
 
 // The kinds of applier an applier claim holds.
@@ -31,6 +34,9 @@ const (
 	ApplierKindKustomization = "Kustomization"
 	// ApplierKindApplication is an Argo CD Application (ArgoCDClaim.spec.applicationRef).
 	ApplierKindApplication = "Application"
+	// ApplierKindFolderApplier is a FolderApplier (FolderApplyClaim.spec.folderApplierRef). GitOps Reverser
+	// does not read the object: it asks folder-apply for it.
+	ApplierKindFolderApplier = "FolderApplier"
 )
 
 // Why a kind and a name, and no namespace: the kind keeps each applier claim its own schema, the way
@@ -41,9 +47,10 @@ const (
 // ApplierClaimReference names an applier claim in the GitTarget's own
 // namespace.
 type ApplierClaimReference struct {
-	// Kind is the applier claim's kind: "FluxClaim" or "ArgoCDClaim".
+	// Kind is the applier claim's kind: "FluxClaim", "ArgoCDClaim" or
+	// "FolderApplyClaim".
 	// +required
-	// +kubebuilder:validation:Enum=FluxClaim;ArgoCDClaim
+	// +kubebuilder:validation:Enum=FluxClaim;ArgoCDClaim;FolderApplyClaim
 	Kind string `json:"kind"`
 
 	// Name is the applier claim's name.
@@ -215,6 +222,8 @@ func NewApplierClaim(kind string) ApplierClaim {
 		return &FluxClaim{}
 	case ApplierClaimKindArgoCD:
 		return &ArgoCDClaim{}
+	case ApplierClaimKindFolderApply:
+		return &FolderApplyClaim{}
 	default:
 		return nil
 	}

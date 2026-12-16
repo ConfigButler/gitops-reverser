@@ -131,17 +131,17 @@ gets written to Git.
 
 ### Applying a folder back needs `RequestResponse`
 
-Attribution is optional for mirroring. A folder that Flux or Argo CD applies back
-([bi-directional GitOps](bi-directional.md)) needs it: the audit fact of each write says whether the
-applier made it. GitOps Reverser joins a fact to a write by the object's uid and the
-`resourceVersion` the write made, and that version is only in the event's `responseObject`. So
-cover every type the folder holds at `RequestResponse` level, for `create`, `update`, `patch`,
+Attribution is optional for mirroring. A folder that is applied back
+([bi-directional GitOps](bi-directional.md)) needs it, whichever applier applies it: the audit fact of each
+write says who made it, and for Flux and Argo CD whether the applier did. GitOps Reverser joins a fact to
+a write by the object's uid and the `resourceVersion` the write made, and that version is only in the
+event's `responseObject`. So cover every type the folder holds at `RequestResponse` level, for `create`, `update`, `patch`,
 `delete` and `deletecollection`. The tuned policy's write catch-all does that.
 
 A `GitTarget` whose applier claim is set reports `ApplierClaimReady=False`, reason `AuditRequired`,
 until the first fact arrives on its `KubeProvider`'s route, and its folder is not applied back
 meanwhile. The condition cannot see the level: at `Metadata` level facts arrive, but no write can be
-joined by its version, so every write of the applier is mirrored as an edit.
+joined by its version, so every write of Flux or Argo CD is mirrored as an edit.
 
 ## 3. Verify a live change
 

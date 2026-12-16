@@ -84,3 +84,11 @@ func (t *ArgoCDClaim) SetObservedGeneration(generation int64) {
 
 // StatusConditions returns the condition set to write through.
 func (t *ArgoCDClaim) StatusConditions() *[]metav1.Condition { return &t.Status.Conditions }
+
+// SetObservedGeneration records the generation this object's status describes.
+func (t *FolderApplyClaim) SetObservedGeneration(generation int64) {
+	t.Status.ObservedGeneration = generation
+}
+
+// StatusConditions returns the condition set to write through.
+func (t *FolderApplyClaim) StatusConditions() *[]metav1.Condition { return &t.Status.Conditions }

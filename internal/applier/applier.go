@@ -79,6 +79,12 @@ type Ask struct {
 	// reconciler is still suspending it (an adoption, an external resume) would race that suspend. It
 	// is asked just before Record. Nil always is; the Argo CD client never asks it.
 	InControl func(ctx context.Context) error
+	// Follow, for a FolderApplier, outlives the attempt: the answer to its request is read under it, until the
+	// run ends or Abandoned closes.
+	Follow    context.Context
+	Abandoned <-chan struct{}
+	// Files, for an applier that builds from the request, are the files of Commit its build reads.
+	Files *git.RequestFiles
 }
 
 // recordOnce is Record, called the first time only: a request that writes more than once (an Argo
@@ -95,6 +101,15 @@ func (a Ask) recordOnce() func(ctx context.Context) error {
 		recorded = true
 		return nil
 	}
+}
+
+// answered is closed once the FolderApplier's answer was read: the operation's progress is then read at once. Nil,
+// which never is ready, for any other operation.
+func (s *Started) answered() <-chan struct{} {
+	if s.answer == nil {
+		return nil
+	}
+	return s.answer.done
 }
 
 // holds asks Current whether the decision still holds; a nil Current always does.
@@ -114,6 +129,10 @@ type Progress struct {
 	SuspendToken string
 	// AppliedRevision is the revision the applier reports it applied, once the operation completed.
 	AppliedRevision string
+	// Cause is the code of a Failed operation, and Wrote what an operation that ended wrote. Only a
+	// FolderApplier says either.
+	Cause string
+	Wrote git.AppliedWrites
 }
 
 var (
@@ -121,8 +140,9 @@ var (
 	_ Client = (*ArgoCD)(nil)
 )
 
-// NewClient returns the Client for an applier of kind (v1alpha3.ApplierKind*) over the dynamic
-// client of the cluster it lives in.
+// NewClient returns the Client for an applier of kind (v1alpha3.ApplierKindApplication or
+// v1alpha3.ApplierKindKustomization) over the dynamic client of the cluster it lives in. A
+// FolderApplier is not reached through a cluster: NewFolderApply makes its client.
 func NewClient(kind string, client dynamic.Interface) Client {
 	if kind == v1alpha3.ApplierKindApplication {
 		return NewArgoCD(client)
@@ -196,6 +216,8 @@ type Source struct {
 	// Path is the folder of the repository the applier applies: a Kustomization's spec.path, an
 	// Application's spec.source.path.
 	Path string
+	// Prune is whether an apply deletes what left the folder. Read of a FolderApplier only.
+	Prune bool
 	// Declaration is the applier's object (depgraph.DeclarationOf), from which the dependency graph
 	// draws an applier the repository does not declare. Empty when its spec does not say what it
 	// applies: its GitRepository leaves files out, or adds some.
@@ -239,6 +261,8 @@ type Started struct {
 	// may be running, as a Recovered one is: a Flux one is suspended again, and an Argo CD one is
 	// followed by its token until it completed or can no longer be set.
 	Unconfirmed error
+	// answer is the answer to a FolderApplier's request while it is read; nil for any other operation.
+	answer *answer
 	// unseen is a Recovered or Unconfirmed operation whose token the Kustomization did not carry
 	// when it was first read: never written, or stamped over before it was handled.
 	unseen bool

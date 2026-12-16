@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package e2e
+
+import (
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+// folder-apply (cmd/folder-apply), deployed beside the operator where --folder-apply-url names it, applying
+// the folder of a GitTarget that mirrors through the install's KubeProvider, whose audit route the cluster's API
+// server posts to. The FolderApplyClaim presents GitOps Reverser's ServiceAccount token, which the applier
+// checks with a TokenReview and a SubjectAccessReview. The applier lists every write an apply made, and that
+// list tells its writes from edits. Audit names who made an edit:
+//
+//   - a commit pushed to Git is applied, and the object the applier creates is not taken for an
+//     object created through the API (which would ask for one more apply, to adopt it);
+//   - an edit made through the API is mirrored to Git, as a commit by the person who made it;
+//   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
+//   - a commit the API server refuses fails the apply and says why, and the next good commit is applied;
+//   - an object whose file leaves Git leaves the cluster;
+//   - a ConfigMap generated from a plain file is applied, and an edit of it lands in that file;
+//   - on a cluster whose audit events do not arrive, nothing is applied, and the GitTarget says why.
+//
+// It is also the demo of folder-apply (docs/future/folder-apply-plan.md, "Seeing it work"): it prints what Git and
+// the cluster hold after each step.
+var _ = Describe("Manager folder-apply", Label("manager", "folder-apply", "audit-consumer"), Ordered, func() {
+	const (
+		providerName = "folder-apply-git"
+		destName     = "folder-apply-dest"
+		ruleName     = "folder-apply-rule"
+		claimName    = "folder-apply-claim"
+		applierName  = "web"
+		gitPath      = "apps/folder-apply"
+		pushedName   = "folder-apply-pushed"
+	)
+	var (
+		testNs string
+		repo   *RepoArtifacts
+	)
+
+	color := func(g Gomega) string {
+		out, err := kubectlRunInNamespace(testNs, "get", "configmap", pushedName, "--ignore-not-found",
+			"-o", "jsonpath={.data.color}")
+		g.Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(out)
+	}
+	inGit := func(g Gomega, path string) string {
+		g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+		out, err := gitRun(repo.CheckoutDir, "show", "origin/main:"+path)
+		g.Expect(err).NotTo(HaveOccurred(), out)
+		return out
+	}
+	// show prints what Git and the cluster hold of the ConfigMap that was pushed, and the last commits and apply.
+	show := func() {
+		GinkgoHelper()
+		_ = runGitIn(repo.CheckoutDir, "fetch", "origin", "main")
+		gitColor, _ := gitRun(repo.CheckoutDir, "grep", "-h", "color:", "origin/main", "--", gitPath+"/pushed.yaml")
+		commits, _ := gitRun(repo.CheckoutDir, "log", "-3", "--format=%h %an: %s", "origin/main")
+		op := readClaimOperation(Default, testNs, folderApplyClaimResource, claimName)
+		GinkgoWriter.Printf(
+			"\n  Git:        %s\n  cluster:    color: %s\n  last apply: %s of %.7s %s\n  commits:\n    %s\n\n",
+			strings.TrimSpace(gitColor),
+			color(Default),
+			op.Reason,
+			op.Commit,
+			op.Phase,
+			strings.ReplaceAll(strings.TrimSpace(commits), "\n", "\n    "),
+		)
+	}
+
+	// Everyone edits as somebody, so the audit facts have a person to name.
+	alice := author{user: "alice"}
+	edit := func(color string) {
+		GinkgoHelper()
+		alice.kubectl(testNs, "", "patch", "configmap", pushedName, "--type=merge", "-p",
+			fmt.Sprintf(`{"data":{"color":%q}}`, color))
+	}
+	// lastAuthor is who wrote the last commit that changed path.
+	lastAuthor := func(g Gomega, path string) string {
+		out, err := gitRun(repo.CheckoutDir, "log", "-1", "--format=%an", "origin/main", "--", path)
+		g.Expect(err).NotTo(HaveOccurred(), out)
+		return strings.TrimSpace(out)
+	}
+
+	BeforeAll(func() {
+		if configuredAuthorModeEnabled() {
+			Skip("watch-first configured-author mode has no audit facts, which applying back requires")
+		}
+		testNs = testNamespaceFor("manager-folder-apply")
+		_, _ = kubectlRun("create", "namespace", testNs)
+
+		By("setting up the Gitea repo, its credentials and the GitProvider")
+		repo = SetupRepo(resolveE2EContext(), testNs, fmt.Sprintf("e2e-folder-apply-%d", GinkgoRandomSeed()))
+		_, err := kubectlRunInNamespace(testNs, "apply", "-f", repo.SecretsYAML)
+		Expect(err).NotTo(HaveOccurred(), "failed to apply git secrets to test namespace")
+		applySOPSAgeKeyToNamespace(testNs)
+		createGitProviderWithURLInNamespace(providerName, testNs, repo.GitSecretHTTP, repo.RepoURLHTTP)
+		verifyResourceStatus("gitprovider", providerName, testNs, "True", "Succeeded", "")
+		configureRepoOriginWithCredentials(repo, testNs)
+
+		By("the cluster's audit facts arrive")
+		verifyResourceCondition("kubeprovider", e2eKubeProviderName, resolveE2ENamespace(),
+			"AuditFactsReceived", "True", "", "")
+
+		By("running folder-apply, and the FolderApplier object of the GitTarget's folder")
+		deployFolderApply(testNs)
+		applyFolderApplier(testNs, applierName, repo.RepoURLHTTP, gitPath)
+		verifyResourceCondition("folderapplier", applierName, testNs, "Ready", "True", "Serving", "")
+	})
+
+	AfterAll(func() {
+		if configuredAuthorModeEnabled() {
+			return
+		}
+		cleanupWatchRule(ruleName, testNs)
+		cleanupGitTarget(destName, testNs)
+		cleanupNamespacedResource(testNs, folderApplyClaimResource, claimName)
+		cleanupNamespacedResource(testNs, "folderapplier", applierName)
+		deleteGitProvider(testNs, providerName)
+		removeFolderApply(testNs)
+		cleanupNamespace(testNs)
+	})
+
+	It("applies the tip when a GitTarget first names its claim", func() {
+		By("mirroring a first API edit")
+		Expect(applyGitTargetForKubeProvider(testNs, destName, providerName, gitPath, resolveE2ENamespace(),
+			e2eKubeProviderName)).Error().NotTo(HaveOccurred(), "failed to apply the GitTarget")
+		Expect(applyFromTemplate("test/e2e/templates/manager/watchrule-resources.tmpl", struct {
+			Name, Namespace, DestinationName, Resources string
+		}{Name: ruleName, Namespace: testNs, DestinationName: destName, Resources: `"configmaps"`},
+			testNs)).To(Succeed(), "failed to apply the WatchRule")
+		applyConfigMap(testNs, "folder-apply-first-edit")
+		Eventually(func(g Gomega) {
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(gitShowFiles(repo.CheckoutDir)).To(ContainSubstring("folder-apply-first-edit"))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("creating a FolderApplyClaim no GitTarget names: it is Ready, and asks nothing")
+		createFolderApplyClaim(testNs, claimName, applierName, resolveE2ENamespace(), e2eKubeProviderName)
+		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Ready", "True", "NotReferenced", "")
+		Expect(readFolderApplierOperation(Default, testNs)).To(Equal("||"), "no run was asked for")
+
+		By("naming it from the GitTarget: Configured from what the applier answers")
+		nameApplierClaim(testNs, destName, "FolderApplyClaim", claimName, "")
+		verifyResourceCondition(folderApplyClaimResource, claimName, testNs, "Configured", "True", "Succeeded",
+			"applies folder "+gitPath)
+		verifyResourceCondition("gittarget", destName, testNs, "ApplierClaimReady", "True", "", "")
+
+		By("the converge applies the tip, and the FolderApplier records the run it made")
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Reason).To(Equal("CatchUp"))
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(op.Commit).To(Equal(remoteHead(g, repo.CheckoutDir)))
+			applied := readFolderApplierOperation(g, testNs)
+			g.Expect(applied).To(Equal(fmt.Sprintf("%s|%s|Succeeded", op.Token, op.Commit)))
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+	})
+
+	It("applies a commit pushed to Git, and does not take the object it creates for an edit", func() {
+		By("pushing a ConfigMap to the folder from outside, then an API edit that finds the push")
+		pushed := pushFileFromOutside(repo, gitPath+"/pushed.yaml", fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: %s
+  namespace: %s
+data:
+  color: green
+`, pushedName, testNs), "e2e: another writer adds a ConfigMap to the folder")
+		applyConfigMap(testNs, "folder-apply-second-edit")
+
+		var applied claimOperation
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Reason).To(Equal("ForeignCommit"))
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue(),
+				"the request names a commit that holds the push")
+			color, err := kubectlRunInNamespace(testNs, "get", "configmap", pushedName, "-o", "jsonpath={.data.color}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(color)).To(Equal("green"))
+			applied = op
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("the ConfigMap the FolderApplier created is its own write: no apply to adopt it follows")
+		Consistently(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Token).To(Equal(applied.Token), "an object taken for an API create asks for a CatchUp")
+		}, 30*time.Second, 3*time.Second).Should(Succeed())
+		Eventually(func(g Gomega) {
+			inventory, err := kubectlRunInNamespace(testNs, "get", "folderapplier", applierName, "-o",
+				`jsonpath={.status.inventory[?(@.name=="`+pushedName+`")].uid}`)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(inventory)).NotTo(BeEmpty(), "the inventory holds its uid")
+		}, time.Minute, 2*time.Second).Should(Succeed())
+
+		By("the object names the FolderApplier that applies it")
+		owner, err := kubectlRunInNamespace(testNs, "get", "configmap", pushedName, "-o",
+			`jsonpath={.metadata.annotations.configbutler\.ai/folder-applier}`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(owner)).To(Equal(testNs + "/" + applierName))
+		show()
+	})
+
+	It("mirrors an edit made through the API to the object it applied, by the person who made it", func() {
+		edit("blue")
+		Eventually(func(g Gomega) {
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			out, err := gitRun(repo.CheckoutDir, "show", "origin/main:"+gitPath+"/pushed.yaml")
+			g.Expect(err).NotTo(HaveOccurred(), out)
+			g.Expect(out).To(ContainSubstring("color: blue"))
+			g.Expect(out).NotTo(ContainSubstring("configbutler.ai/folder-applier"), "the owner's mark stays out of Git")
+			g.Expect(lastAuthor(g, gitPath+"/pushed.yaml")).To(Equal(alice.user))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
+	// are ServiceAccounts, which are applied before the ConfigMap that is edited.
+	It("keeps an edit made while an apply writes the older value over it", func() {
+		By("pushing a commit with many more objects")
+		var many []string
+		for i := range 100 {
+			many = append(many, fmt.Sprintf(
+				"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: many-%03d\n  namespace: %s\n", i, testNs))
+		}
+		pushed := pushFileFromOutside(repo, gitPath+"/many.yaml", strings.Join(many, "---\n"),
+			"e2e: another writer adds many objects")
+		applyConfigMap(testNs, "folder-apply-third-edit")
+
+		By("editing the ConfigMap with kubectl while that commit is applied")
+		Eventually(func(g Gomega) {
+			parts := strings.Split(readFolderApplierOperation(g, testNs), "|")
+			g.Expect(parts[2]).To(Equal("Running"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, parts[1])).To(BeTrue(), "the apply of the commit pushed")
+		}, 3*time.Minute, 200*time.Millisecond).Should(Succeed())
+		edit("red")
+		Expect(readFolderApplierOperation(Default, testNs)).To(HaveSuffix("|Running"),
+			"the edit was made during the apply")
+
+		By("the apply writes the older value over the edit")
+		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("blue"))
+
+		By("Git gets the edit, and a Repair puts it back on the cluster")
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
+			g.Expect(lastAuthor(g, gitPath+"/pushed.yaml")).To(Equal(alice.user))
+			g.Expect(color(g)).To(Equal("red"))
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Reason).To(Equal("Repair"))
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
+			g.Expect(color(g)).To(Equal("red"))
+		}, 10*time.Second, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	It("says why a commit is refused, and applies the next good one", func() {
+		By("pushing a ConfigMap the API server refuses")
+		pushFileFromOutside(repo, gitPath+"/refused.yaml", fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: folder-apply-refused
+  namespace: %s
+data:
+  "no such key!": x
+`, testNs), "e2e: another writer adds what cannot be applied")
+		applyConfigMap(testNs, "folder-apply-fourth-edit")
+		Eventually(func(g Gomega) {
+			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, claimName).Phase).To(Equal("Failed"))
+			why, err := kubectlRunInNamespace(testNs, "get", folderApplyClaimResource, claimName, "-o",
+				"jsonpath={.status.operation.message}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(why).To(ContainSubstring("folder-apply-refused"))
+			GinkgoWriter.Printf("\n  the claim says: %s\n\n", why)
+			cause, err := kubectlRunInNamespace(testNs, "get", "folderapplier", applierName, "-o",
+				"jsonpath={.status.operation.cause}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(cause)).To(Equal("WriteRefused"))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+
+		By("pushing a commit without it")
+		pushed := pushFilesFromOutside(repo, map[string]string{gitPath + "/refused.yaml": ""}, "e2e: take it back")
+		applyConfigMap(testNs, "folder-apply-fifth-edit")
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
+		}, 5*time.Minute, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	It("deletes an object whose file leaves Git", func() {
+		pushFilesFromOutside(repo, map[string]string{gitPath + "/pushed.yaml": ""}, "e2e: another writer removes it")
+		applyConfigMap(testNs, "folder-apply-sixth-edit")
+		Eventually(func(g Gomega) {
+			out, err := kubectlRunInNamespace(
+				testNs,
+				"get",
+				"configmap",
+				pushedName,
+				"--ignore-not-found",
+				"-o",
+				"name",
+			)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(BeEmpty())
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(gitShowFiles(repo.CheckoutDir)).NotTo(ContainSubstring("pushed.yaml"), "it is not written back")
+		}, 10*time.Second, 2*time.Second).Should(Succeed())
+		show()
+	})
+
+	// A folder of plain files, which kustomize turns into a ConfigMap: none of them is a manifest, and the request
+	// carries them all the same. The ConfigMap is selected by its label: the namespace holds others.
+	It("applies a ConfigMap generated from a plain file, and an edit of it lands in that file", func() {
+		const (
+			site     = "folder-apply-site"
+			sitePath = "apps/folder-apply-site"
+			file     = sitePath + "/banner.txt"
+		)
+		banner := func(g Gomega) string {
+			out, err := kubectlRunInNamespace(testNs, "get", "configmap", site, "--ignore-not-found",
+				"-o", `jsonpath={.data.banner\.txt}`)
+			g.Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+
+		By("pushing the kustomization and the file it reads")
+		applyFolderApplier(testNs, site, repo.RepoURLHTTP, sitePath)
+		createFolderApplyClaim(testNs, site, site, resolveE2ENamespace(), e2eKubeProviderName)
+		pushFilesFromOutside(repo, map[string]string{
+			file: "Closed on Monday\n",
+			sitePath + "/kustomization.yaml": fmt.Sprintf(`apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: %s
+configMapGenerator:
+  - name: %s
+    files: [banner.txt]
+generatorOptions:
+  disableNameSuffixHash: true
+  labels: {demo: folder-apply-site}
+`, testNs, site),
+		}, "e2e: another writer adds a site made of plain files")
+		createGitTarget(site, testNs, providerName, sitePath, "main")
+		DeferCleanup(func() {
+			cleanupWatchRule(site, testNs)
+			cleanupGitTarget(site, testNs)
+			cleanupNamespacedResource(testNs, folderApplyClaimResource, site)
+			cleanupNamespacedResource(testNs, "folderapplier", site)
+		})
+		_, err := kubectlRunWithStdin(testNs, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: WatchRule
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  gitTargetRef:
+    name: %[1]s
+  rules:
+    - resources: [configmaps]
+      objectSelector:
+        matchLabels:
+          demo: folder-apply-site
+`, site, testNs), "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
+		nameApplierClaim(testNs, site, "FolderApplyClaim", site, "")
+		Eventually(banner, 3*time.Minute, time.Second).Should(Equal("Closed on Monday"))
+
+		By("editing the ConfigMap with kubectl: the plain file holds the edit, by the person who made it")
+		alice.kubectl(testNs, "", "patch", "configmap", site, "--type=merge", "-p",
+			`{"data":{"banner.txt":"Open on Monday\n"}}`)
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, file)).To(Equal("Open on Monday\n"))
+			g.Expect(lastAuthor(g, file)).To(Equal(alice.user))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("another writer changes only that file: the ConfigMap follows")
+		pushFilesFromOutside(repo, map[string]string{file: "Open every day\n"}, "e2e: another writer edits the file")
+		applyConfigMap(testNs, "folder-apply-ninth-edit")
+		Eventually(banner, 3*time.Minute, time.Second).Should(Equal("Open every day"))
+		Consistently(func(g Gomega) {
+			g.Expect(inGit(g, file)).To(Equal("Open every day\n"))
+			tree, err := gitRun(repo.CheckoutDir, "ls-tree", "-r", "--name-only", "origin/main", "--", sitePath)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.Fields(tree)).To(ConsistOf(file, sitePath+"/kustomization.yaml",
+				sitePath+"/README.md", sitePath+"/.sops.yaml"), // the last two GitOps Reverser adds to each folder
+				"no manifest of the ConfigMap beside its generator")
+		}, 15*time.Second, 3*time.Second).Should(Succeed())
+	})
+
+	// The same folder-apply and the same repository, with a KubeProvider whose audit route nobody posts under.
+	It("applies nothing on a cluster whose audit events do not arrive, and says so", func() {
+		const (
+			silent        = "folder-apply-no-audit"
+			unauditedPath = "apps/folder-apply-no-audit"
+			waiting       = "folder-apply-waiting"
+		)
+		writeKubeConfigSecret(testNs, silent, "value", sameClusterKubeConfig())
+		applyKubeProviderWithoutAudit(testNs, silent)
+		applyFolderApplier(testNs, silent, repo.RepoURLHTTP, unauditedPath)
+		createFolderApplyClaim(testNs, silent, silent, testNs, silent)
+		Expect(applyGitTargetForKubeProvider(testNs, silent, providerName, unauditedPath, testNs, silent)).
+			Error().NotTo(HaveOccurred(), "failed to apply the GitTarget")
+		DeferCleanup(func() {
+			cleanupGitTarget(silent, testNs)
+			cleanupNamespacedResource(testNs, folderApplyClaimResource, silent)
+			cleanupNamespacedResource(testNs, "folderapplier", silent)
+		})
+		nameApplierClaim(testNs, silent, "FolderApplyClaim", silent, "")
+
+		By("the claim is Configured, and the GitTarget is blocked")
+		verifyResourceCondition(folderApplyClaimResource, silent, testNs, "Configured", "True", "Succeeded", "")
+		verifyResourceCondition("gittarget", silent, testNs, "ApplierClaimReady", "False", "AuditRequired",
+			testNs+"."+silent)
+		why, err := kubectlRunInNamespace(testNs, "get", "gittarget", silent, "-o",
+			`jsonpath={range .status.conditions[?(@.type=="ApplierClaimReady")]}{.reason}: {.message}{end}`)
+		Expect(err).NotTo(HaveOccurred())
+		GinkgoWriter.Printf("\n  the GitTarget says: %s\n\n", strings.TrimSpace(why))
+
+		By("a commit pushed to its folder is not applied, where the audited folder's is")
+		pushed := pushFilesFromOutside(repo, map[string]string{
+			unauditedPath + "/waiting.yaml": fmt.Sprintf(
+				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: %s\n", waiting, testNs),
+		}, "e2e: another writer adds an object to the folder without audit")
+		applyConfigMap(testNs, "folder-apply-seventh-edit")
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, silent).Token).To(BeEmpty())
+			run, err := kubectlRunInNamespace(testNs, "get", "folderapplier", silent, "-o",
+				"jsonpath={.status.operation.id}")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(run)).To(BeEmpty(), "no run was asked for")
+			out, err := kubectlRunInNamespace(testNs, "get", "configmap", waiting, "--ignore-not-found", "-o", "name")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.TrimSpace(out)).To(BeEmpty())
+		}, 20*time.Second, 2*time.Second).Should(Succeed())
+	})
+
+	// Who may ask is RBAC and nothing else: with the grant gone the applier refuses the same token, and
+	// with it back the claim recovers. The applier keeps an answer of the API server for ten seconds.
+	It("is not Configured while no Role lets GitOps Reverser ask", func() {
+		By("removing the RoleBinding of the applier's callers")
+		_, err := kubectlRunInNamespace(testNs, "delete", "rolebinding", folderApplyService+"-callers")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			requestClaimReconcile(testNs, folderApplyClaimResource, claimName)
+			g.Expect(readConfiguredReason(g, testNs, claimName)).To(Equal("False|DescribeRefused"))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+		verifyResourceCondition("gittarget", destName, testNs, "ApplierClaimReady", "False", "", "")
+
+		By("granting it again")
+		_, err = kubectlRunInNamespace(testNs, "create", "rolebinding", folderApplyService+"-callers",
+			"--role="+folderApplyService+"-callers", "--serviceaccount="+resolveE2ENamespace()+":gitops-reverser")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			requestClaimReconcile(testNs, folderApplyClaimResource, claimName)
+			g.Expect(readConfiguredReason(g, testNs, claimName)).To(Equal("True|Succeeded"))
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
+	})
+})
+
+// folderApplyClaimResource is the FolderApplyClaim kind as kubectl names it.
+const folderApplyClaimResource = "folderapplyclaim"
+
+// folderApplyImage is folder-apply's image the e2e Taskfile builds and loads
+// (_folder-apply-loaded); never pulled.
+const folderApplyImage = "folder-apply:e2e"
+
+// folderApplyService names folder-apply's Deployment, ServiceAccount and Service in the operator's
+// namespace: the host --folder-apply-url names (config/deployment.yaml).
+const folderApplyService = "folder-apply"
+
+// applyKubeProviderWithoutAudit applies a KubeProvider in namespace reaching the operator's own cluster
+// through the kubeconfig Secret of its name. Its audit route is its default, which this cluster's API
+// server never posts under, so no audit fact ever reaches it. It lets its namespace mirror itself and
+// hold an applier there.
+func applyKubeProviderWithoutAudit(namespace, name string) {
+	GinkgoHelper()
+	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: KubeProvider
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  secretRef:
+    name: %[1]s
+  allowedGitTargets:
+    - consumerNamespaces: {from: Same}
+      sourceNamespaces: ["{consumer.namespace}"]
+  allowedApplierClaims:
+    - consumerNamespaces: {from: Same}
+      applierNamespaces: ["{consumer.namespace}"]
+`, name, namespace)
+	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred(), "failed to apply KubeProvider %s/%s", namespace, name)
+}
+
+// deployFolderApply runs folder-apply in the operator's namespace, over plain HTTP, with what it needs: read
+// FolderAppliers and write their status, check its callers (system:auth-delegator), and write
+// ConfigMaps and ServiceAccounts in namespace. GitOps Reverser's ServiceAccount may ask the FolderAppliers of namespace.
+func deployFolderApply(namespace string) {
+	GinkgoHelper()
+	name := folderApplyService
+	manifest := fmt.Sprintf(`apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: %[1]s
+  namespace: %[3]s
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: %[2]s-%[1]s
+rules:
+  - apiGroups: [configbutler.ai]
+    resources: [folderappliers]
+    verbs: [get, list, watch]
+  - apiGroups: [configbutler.ai]
+    resources: [folderappliers/status]
+    verbs: [get, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: %[2]s-%[1]s
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: %[2]s-%[1]s}
+subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[3]s}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: %[2]s-%[1]s-auth-delegator
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:auth-delegator"}
+subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[3]s}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: %[1]s-apply
+  namespace: %[2]s
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: %[1]s-apply
+  namespace: %[2]s
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: %[1]s-apply}
+subjects: [{kind: ServiceAccount, name: %[1]s, namespace: %[3]s}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: %[1]s-callers
+  namespace: %[2]s
+rules:
+  - apiGroups: [configbutler.ai]
+    resources: [folderappliers]
+    verbs: [describe, apply]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: %[1]s-callers
+  namespace: %[2]s
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: %[1]s-callers}
+subjects: [{kind: ServiceAccount, name: gitops-reverser, namespace: %[3]s}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: %[1]s
+  namespace: %[3]s
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: %[1]s}
+  template:
+    metadata:
+      labels: {app: %[1]s}
+    spec:
+      serviceAccountName: %[1]s
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: applier
+          image: %[4]s
+          imagePullPolicy: Never
+          args: [--bind-address=:8080, --health-probe-bind-address=:8081, --kube-api-qps=10, --kube-api-burst=10]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: %[1]s
+  namespace: %[3]s
+spec:
+  selector: {app: %[1]s}
+  ports:
+    - port: 8080
+      targetPort: 8080
+`, name, namespace, resolveE2ENamespace(), folderApplyImage)
+	// No namespace on the command line: the manifest names two.
+	_, err := kubectlRunWithStdin("", manifest, "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred(), "failed to deploy folder-apply")
+	_, err = kubectlRunInNamespace(resolveE2ENamespace(), "rollout", "status", "deployment/"+name, "--timeout=3m")
+	Expect(err).NotTo(HaveOccurred(), "folder-apply must become ready")
+}
+
+// removeFolderApply removes what deployFolderApply made outside namespace.
+func removeFolderApply(namespace string) {
+	_, _ = kubectlRunInNamespace(resolveE2ENamespace(), "delete", "--ignore-not-found",
+		"deployment/"+folderApplyService, "service/"+folderApplyService, "serviceaccount/"+folderApplyService)
+	name := namespace + "-" + folderApplyService
+	_, _ = kubectlRun("delete", "clusterrolebinding", name, name+"-auth-delegator", "--ignore-not-found")
+	_, _ = kubectlRun("delete", "clusterrole", name, "--ignore-not-found")
+}
+
+// applyFolderApplier applies the FolderApplier name in namespace, applying path of the main branch of repository.
+func applyFolderApplier(namespace, name, repository, path string) {
+	GinkgoHelper()
+	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplier
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  repository: %s
+  branch: main
+  path: %s
+`, name, namespace, repository, path)
+	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred(), "failed to apply FolderApplier %s/%s", namespace, name)
+}
+
+// createFolderApplyClaim creates the FolderApplyClaim name in namespace, for the FolderApplier applier,
+// through the KubeProvider kubeProvider of providerNamespace.
+func createFolderApplyClaim(namespace, name, applier, providerNamespace, kubeProvider string) {
+	GinkgoHelper()
+	manifest := fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplyClaim
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  kubeProviderRef:
+    name: %s
+    namespace: %s
+  folderApplierRef:
+    name: %s
+`, name, namespace, kubeProvider, providerNamespace, applier)
+	_, err := kubectlRunWithStdin(namespace, manifest, "apply", "-f", "-")
+	Expect(err).NotTo(HaveOccurred(), "failed to create FolderApplyClaim %s/%s", namespace, name)
+}
+
+// readFolderApplierOperation is the FolderApplier web's status.operation as id|commit|phase.
+func readFolderApplierOperation(g Gomega, namespace string) string {
+	out, err := kubectlRunInNamespace(namespace, "get", "folderapplier", "web", "-o",
+		"jsonpath={.status.operation.id}|{.status.operation.commit}|{.status.operation.phase}")
+	g.Expect(err).NotTo(HaveOccurred())
+	return strings.TrimSpace(out)
+}
+
+// readConfiguredReason is the FolderApplyClaim's Configured condition as status|reason.
+func readConfiguredReason(g Gomega, namespace, name string) string {
+	out, err := kubectlRunInNamespace(namespace, "get", folderApplyClaimResource, name, "-o",
+		`jsonpath={range .status.conditions[?(@.type=="Configured")]}{.status}|{.reason}{end}`)
+	g.Expect(err).NotTo(HaveOccurred())
+	return strings.TrimSpace(out)
+}
+
+// isAncestor reports whether commit ancestor is in the history of commit descendant.
+func isAncestor(checkoutDir, ancestor, descendant string) bool {
+	return exec.Command("git", "-C", checkoutDir, "merge-base", "--is-ancestor", ancestor, descendant).Run() == nil
+}

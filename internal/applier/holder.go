@@ -66,12 +66,16 @@ func precedes(a, b v1alpha3.ApplierClaim) bool {
 
 // Holding reports whether claim carries its kind's finalizer: it holds its applier (a
 // Kustomization suspended, an Application's automated sync off), or hands it back or over.
+// A FolderApplyClaim holds nothing, and never does.
 func Holding(claim v1alpha3.ApplierClaim) bool {
-	finalizer := v1alpha3.FluxClaimFinalizer
-	if claim.ClaimKind() == v1alpha3.ApplierClaimKindArgoCD {
-		finalizer = v1alpha3.ArgoCDClaimFinalizer
+	switch claim.ClaimKind() {
+	case v1alpha3.ApplierClaimKindFlux:
+		return slices.Contains(claim.GetFinalizers(), v1alpha3.FluxClaimFinalizer)
+	case v1alpha3.ApplierClaimKindArgoCD:
+		return slices.Contains(claim.GetFinalizers(), v1alpha3.ArgoCDClaimFinalizer)
+	default:
+		return false
 	}
-	return slices.Contains(claim.GetFinalizers(), finalizer)
 }
 
 // holdsAnApply reports whether claim is a FluxClaim with an operation in flight.
@@ -185,6 +189,14 @@ func ListApplierClaims(
 		}
 	case v1alpha3.ApplierClaimKindArgoCD:
 		var list v1alpha3.ArgoCDClaimList
+		if err := reader.List(ctx, &list, opts...); err != nil {
+			return nil, fmt.Errorf("list %ss: %w", kind, err)
+		}
+		for i := range list.Items {
+			claims = append(claims, &list.Items[i])
+		}
+	case v1alpha3.ApplierClaimKindFolderApply:
+		var list v1alpha3.FolderApplyClaimList
 		if err := reader.List(ctx, &list, opts...); err != nil {
 			return nil, fmt.Errorf("list %ss: %w", kind, err)
 		}

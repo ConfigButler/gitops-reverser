@@ -140,6 +140,63 @@ applierAccess:
   # Cluster-wide, like the Flux grant.
   argocd: false
 
+# folder-apply, GitOps Reverser's own applier, in a Deployment and ServiceAccount of its own: it
+# applies a FolderApplier's folder when GitOps Reverser asks through a FolderApplyClaim, and answers how that
+# went and what it wrote. It holds the cluster write access; GitOps Reverser holds the Git credentials. GitOps
+# Reverser is told where this Service is (--folder-apply-url) and sends its token nowhere else; a
+# FolderApplyClaim names only the FolderApplier, in its own namespace.
+# Off unless asked for (docs/bi-directional-folder-apply.md).
+folderApply:
+  enabled: false
+  image:
+    repository: ghcr.io/configbutler/folder-apply
+    pullPolicy: IfNotPresent
+    tag: 0.63.0 # x-release-please-version
+  port: 9443
+  # Serve over TLS with a certificate cert-manager mints from the chart's Issuer (certManager, below);
+  # GitOps Reverser trusts that certificate's ca.crt. Without it a bearer token and an answer cross the
+  # network in the clear: keep it on outside a test cluster.
+  tls:
+    enabled: true
+  # How long a stop waits for a running apply to end, in seconds: a FolderApplier's spec.timeout and a
+  # margin. The pod's termination grace period is this plus 30 seconds.
+  shutdownTimeoutSeconds: 330
+  # How many applies run at once, over every FolderApplier. One more is told to come back, and GitOps
+  # Reverser asks again. Each may hold a request of 8 MiB and what it builds: four fit the memory below.
+  concurrent: 4
+  # How many writes one apply sends at once.
+  concurrentSSA: 4
+  # Field managers, by the start of their name, whose fields an apply takes over, so that a field they set
+  # and the folder no longer holds is removed from the cluster. kubectl's are always taken over. Name the one
+  # your own UI writes as, for instance. As Flux's --override-manager.
+  overrideManagers: []
+  # Serves folder_apply_runs_total and folder_apply_run_duration_seconds, over plain HTTP, at the port
+  # "applier-metrics" of the applier's Service. With monitoring.serviceMonitor.enabled, a ServiceMonitor of its own.
+  metrics:
+    enabled: true
+    port: 8080
+  resources:
+    limits:
+      memory: 512Mi
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  # Let GitOps Reverser's ServiceAccount ask every FolderApplier in the cluster: the verbs "describe"
+  # and "apply" on folderappliers. Set false to grant them per namespace with a Role of your
+  # own instead.
+  allowOperator: true
+  # What the applier may write: a ClusterRole bound to its ServiceAccount. Off by default: an install
+  # that turns the applier on decides what it may apply. The default rules write every group and
+  # resource, as Flux's kustomize-controller can, without escalate, bind or impersonate; narrow them
+  # to what your folders hold. A FolderApplier with spec.serviceAccountName applies as that
+  # ServiceAccount instead, which needs "impersonate" on it, granted here or by a Role.
+  clusterRole:
+    create: false
+    rules:
+      - apiGroups: ["*"]
+        resources: ["*"]
+        verbs: [get, list, watch, create, update, patch, delete]
+
 # cert-manager issuer shared by every certificate the chart mints. One self-signed CA
 # backs them all, so the issuer is genuinely cross-cutting and lives here; each server
 # opts into a cert via servers.<name>.tls.certManager. (Deliberately NOT duplicated per

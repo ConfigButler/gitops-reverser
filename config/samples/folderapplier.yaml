@@ -1,0 +1,17 @@
+# A FolderApplier: one folder that folder-apply, GitOps Reverser's own applier, applies. The applier
+# process (the chart's folderApply) reconciles it, never the operator, which asks for it by the name
+# folderapplyclaim.yaml gives.
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplier
+metadata:
+  name: example-applier
+  namespace: default
+spec:
+  # What example-target writes: the repository URL of example-provider, the branch of example-branch
+  # and the GitTarget's path. A request for another repository or branch is refused. All three are
+  # immutable.
+  repository: "git@github.com:YOUR_USERNAME/my-k8s-audit.git"
+  branch: main
+  path: live-cluster
+  # How long one apply may take before it fails.
+  timeout: 5m

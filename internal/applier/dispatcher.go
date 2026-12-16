@@ -47,6 +47,7 @@ const (
 const (
 	applierKindKustomization = "kustomization"
 	applierKindApplication   = "application"
+	applierKindDirect        = "folderapplier"
 
 	outcomeSent    = "sent"
 	outcomeFailed  = "failed"
@@ -128,6 +129,9 @@ type Dispatcher struct {
 	// APIReader reads a FluxClaim uncached just before its Kustomization is resumed, so a suspend
 	// its reconciler is making is seen (Ask.InControl). NewDispatcher sets it to the reader it was given.
 	APIReader client.Reader
+	// FolderApplyAccess is how a FolderApplier is reached: where folder-apply is served, the client that
+	// trusts its certificate, and the token presented to it.
+	FolderApplyAccess FolderApplyAccess
 
 	runMu    sync.RWMutex
 	run      context.Context
@@ -249,9 +253,8 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 	defer d.follows(req.Applier.ApplierClaim, req.Recovered.Token)()
 	interval := d.PollInterval
 	for {
-		applierClient, err := d.applierClients(ctx, req.Applier.Cluster)
+		applier, err := d.clientOf(ctx, req.Applier)
 		if err == nil {
-			applier := d.client(req.Applier.Kind, applierClient)
 			op := &operation{applier: applier, ref: applierName(req.Applier), started: recoveredStarted(req), log: log}
 			if res, followed := d.follow(ctx, req, op); followed {
 				req.Report(res)
@@ -260,7 +263,7 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 		}
 		log.V(1).Info("cannot reach the applier's cluster to follow a recorded operation", "error", err.Error())
 		interval = min(unresolvedBackoff*interval, max(d.UnresolvedPollMax, d.PollInterval))
-		if !wait(ctx, req.Abandoned, interval) {
+		if !wait(ctx, req.Abandoned, nil, interval) {
 			return
 		}
 	}
@@ -270,8 +273,11 @@ func (d *Dispatcher) followRecovered(ctx context.Context, req git.ApplyRequest) 
 // follows, from its record.
 func recoveredStarted(req git.ApplyRequest) Started {
 	outcome := OutcomeResumed
-	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
+	switch req.Applier.Kind {
+	case v1alpha3.ApplierKindApplication:
 		outcome = OutcomeSyncRequested
+	case v1alpha3.ApplierKindFolderApplier:
+		outcome = OutcomeAsked
 	}
 	return Started{
 		Outcome: outcome, Token: req.Recovered.Token, SuspendToken: req.Recovered.SuspendToken,
@@ -344,6 +350,8 @@ type operation struct {
 // attempt carries out one request and returns its report, with the operation it started when it
 // asked the applier for an apply (the report is then ApplyRequested), or nil when it asked nothing.
 func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.ApplyResult, *operation) {
+	// A FolderApplier's answer is read for as long as the run lasts, past this attempt's timeout.
+	follow := ctx
 	timeout := d.AttemptTimeout
 	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
 		timeout += d.OperationWait
@@ -366,15 +374,15 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 		return report(git.ApplyDropped, nil), nil
 	}
 
-	applierClient, err := d.applierClients(ctx, req.Applier.Cluster)
+	applier, err := d.clientOf(ctx, req.Applier)
 	if err != nil {
 		err = fmt.Errorf("the applier's cluster %q: %w", req.Applier.Cluster, err)
 		return d.failure(ctx, req, eligible, report(git.ApplyRequestFailed, err), log), nil
 	}
-	applier := d.client(req.Applier.Kind, applierClient)
 	started, err := applier.Request(ctx, applierName(req.Applier), Ask{
 		Want: want, Commit: req.Commit, Reason: req.Reason, Token: req.Token, Current: req.Current, Record: req.Record,
 		InControl: func(ctx context.Context) error { return d.claimInControl(ctx, req.Applier.ApplierClaim) },
+		Follow:    follow, Abandoned: req.Abandoned, Files: req.Files,
 	})
 	switch {
 	case errors.Is(err, errStale):
@@ -410,6 +418,21 @@ func (d *Dispatcher) attempt(ctx context.Context, req git.ApplyRequest) (git.App
 	}
 }
 
+// clientOf is the Client for an applier: a FolderApplier's, which asks folder-apply, or one over the
+// client of the cluster the applier lives in.
+func (d *Dispatcher) clientOf(ctx context.Context, ref git.ApplierRef) (Client, error) {
+	if ref.Kind == v1alpha3.ApplierKindFolderApplier {
+		folderApply := NewFolderApply(d.FolderApplyAccess)
+		folderApply.Now = d.Now
+		return folderApply, nil
+	}
+	applierClient, err := d.applierClients(ctx, ref.Cluster)
+	if err != nil {
+		return nil, err
+	}
+	return d.client(ref.Kind, applierClient), nil
+}
+
 // client is the Client for an applier of kind, over its cluster's client and this dispatcher's
 // clock and timings.
 func (d *Dispatcher) client(kind string, applierClient dynamic.Interface) Client {
@@ -441,6 +464,7 @@ func (d *Dispatcher) follow(ctx context.Context, req git.ApplyRequest, op *opera
 	started := d.Now()
 	phase, suspendToken := git.ApplyRequested, ""
 	interval := d.PollInterval
+	answered := op.started.answered()
 	for {
 		progress, err := d.progress(ctx, req, op)
 		switch {
@@ -466,10 +490,21 @@ func (d *Dispatcher) follow(ctx context.Context, req git.ApplyRequest, op *opera
 		if phase == git.ApplyUnresolved {
 			interval = min(unresolvedBackoff*interval, max(d.UnresolvedPollMax, d.PollInterval))
 		}
-		if !wait(ctx, req.Abandoned, interval) {
+		if !wait(ctx, req.Abandoned, answered, interval) {
 			d.letGo(ctx, req, op)
 			return git.ApplyResult{}, false
 		}
+		answered = unlessClosed(answered) // its answer is looked at next, and what follows is polled for
+	}
+}
+
+// unlessClosed is c, or nil, which never is ready, once c is closed.
+func unlessClosed(c <-chan struct{}) <-chan struct{} {
+	select {
+	case <-c:
+		return nil
+	default:
+		return c
 	}
 }
 
@@ -485,13 +520,12 @@ func (d *Dispatcher) letGo(ctx context.Context, req git.ApplyRequest, op *operat
 	op.log.V(1).Info("stopped following the requested apply", "abandoned", abandoned)
 }
 
-// suspendAbandoned sees an abandoned Flux operation through to its suspend before the attempt lets it
-// go: the worker forgot its applier (no GitTarget names it any more), but the Kustomization may
-// still be resumed, and nothing else follows the operation. It is treated as overdue, so it is
-// suspended at once, and read until that suspend's token is handled, within AttemptTimeout and
-// whether or not the dispatcher stops meanwhile. It reports nothing: nobody waits for the report.
-// An applier claim being deleted completes it without a suspend, since the applier claim hands its Kustomization
-// back itself.
+// suspendAbandoned sees an abandoned Flux operation through to its suspend before the attempt lets it go: the
+// worker forgot its applier (no GitTarget names it any more), but the Kustomization may still be resumed, and
+// nothing else follows the operation. It is treated as overdue, so it is suspended at once, and read until that
+// suspend's token is handled, within AttemptTimeout and whether or not the dispatcher stops meanwhile. It
+// reports nothing: nobody waits for the report. An applier claim being deleted completes it without a suspend,
+// since the applier claim hands its Kustomization back itself.
 func (d *Dispatcher) suspendAbandoned(ctx context.Context, req git.ApplyRequest, op *operation) {
 	if op.started.Outcome != OutcomeResumed {
 		return
@@ -506,7 +540,7 @@ func (d *Dispatcher) suspendAbandoned(ctx context.Context, req git.ApplyRequest,
 				"outcome", progress.Outcome)
 			return
 		}
-		if !wait(ctx, nil, d.PollInterval) {
+		if !wait(ctx, nil, nil, d.PollInterval) {
 			op.log.Info("the worker abandoned the operation, and its Kustomization was not seen suspended again "+
 				"in time; the applier claim's reconciler suspends it", "suspendToken", op.started.SuspendToken)
 			return
@@ -630,8 +664,8 @@ func (d *Dispatcher) claimReleased(ctx context.Context, ref git.ApplierClaimRef)
 // unresolvedBackoff is the factor an Unresolved operation's poll interval grows by on each read.
 const unresolvedBackoff = 2
 
-// wait waits for interval, and reports false when ctx ends or abandoned is closed first.
-func wait(ctx context.Context, abandoned <-chan struct{}, interval time.Duration) bool {
+// wait waits for interval, or until early is closed, and reports false when ctx ends or abandoned is closed first.
+func wait(ctx context.Context, abandoned, early <-chan struct{}, interval time.Duration) bool {
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
 	select {
@@ -639,6 +673,8 @@ func wait(ctx context.Context, abandoned <-chan struct{}, interval time.Duration
 		return false
 	case <-abandoned:
 		return false
+	case <-early:
+		return true
 	case <-timer.C:
 		return true
 	}
@@ -651,7 +687,7 @@ func (d *Dispatcher) completed(
 ) git.ApplyResult {
 	result := git.ApplyResult{
 		ID: req.ID, Outcome: progress.Outcome, SuspendToken: progress.SuspendToken,
-		AppliedRevision: progress.AppliedRevision,
+		AppliedRevision: progress.AppliedRevision, Cause: progress.Cause, Wrote: progress.Wrote,
 	}
 	if progress.Outcome != git.ApplyFailed {
 		if progress.Message != "" {
@@ -896,8 +932,11 @@ func applyAttrs(req git.ApplyRequest, extra ...attribute.KeyValue) []attribute.K
 
 // applierKindOf is the applier_kind label of a request's applier.
 func applierKindOf(req git.ApplyRequest) string {
-	if req.Applier.Kind == v1alpha3.ApplierKindApplication {
+	switch req.Applier.Kind {
+	case v1alpha3.ApplierKindApplication:
 		return applierKindApplication
+	case v1alpha3.ApplierKindFolderApplier:
+		return applierKindDirect
 	}
 	return applierKindKustomization
 }

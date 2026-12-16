@@ -1255,7 +1255,10 @@ type branchWorkerEventLoop struct {
 	// openEdits are the edits, by object, that no apply of a commit holding them has ended for yet,
 	// each by its number from editSeq (applier_writes.go).
 	openEdits map[clusterObject]openEdit
-	editSeq   uint64
+	// savesWaiting are the CommitRequests that wait for a running apply to end, in order
+	// (registerWaitingSaves).
+	savesWaiting []*AttachCommitRequest
+	editSeq      uint64
 
 	// attachTimer fires at the earliest attach deadline of a waiting CommitRequest, so a request
 	// that no window reaches still resolves on time. An attached request needs no timer of its own:
@@ -1583,11 +1586,14 @@ func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool
 }
 
 // mirrors reports whether a live event reaches the commit window now. It does not for an object
-// another applier owns in a folder an applier claim applies (F4), or for a write of the applier's
-// (applier_writes.go).
+// another applier owns in a folder an applier claim applies (F4), for a write of the applier's
+// (applier_writes.go), or while an apply runs that may have made it (applier_reports.go).
 func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 	if l.ownedElsewhere(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String(),
 		event.AppliedBy) {
+		return false
+	}
+	if l.takeReported(*event) {
 		return false
 	}
 	if l.judgeAuthor(*event) {
@@ -1631,6 +1637,9 @@ func (l *branchWorkerEventLoop) armCommitTimer() {
 func (l *branchWorkerEventLoop) handleShutdown() {
 	l.w.Log.Info("Handling shutdown, finalizing open window and pushing pending commits")
 	l.decideQueuedWrites()
+	for _, ref := range l.sortedAppliers() {
+		l.decideHeld(l.appliers[ref])
+	}
 	l.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	// Nothing follows the applies any more: what they hold back goes out with the rest.
 	l.hold = nil

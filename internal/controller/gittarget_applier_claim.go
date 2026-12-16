@@ -155,7 +155,8 @@ func (r *GitTargetReconciler) boundClaimVerdict(
 		}
 		message += "; " + binding.Message
 	}
-	if r.Observed != nil {
+	// An applier that lists what it wrote is told by that list: nobody it writes as is needed.
+	if r.Observed != nil && !git.ReportsWrites(applierClaim.ApplierKind()) {
 		if verdict, decided := writersVerdict(r.Observed, applierClaim, name); decided {
 			return verdict
 		}

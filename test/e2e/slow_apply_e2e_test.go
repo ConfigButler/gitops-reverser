@@ -8,7 +8,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -105,8 +104,8 @@ func (r *echoRun) slowLive(g Gomega, name string) slowObject {
 	return readSlowObject(g, raw)
 }
 
-// pushFilesFromOutside writes files, by path, and pushes them in one commit the way another writer would. It
-// returns the commit that holds them on main.
+// pushFilesFromOutside writes files, by path, and pushes them in one commit the way another writer would. A
+// file with no content is removed. It returns the commit that holds them on main.
 func pushFilesFromOutside(repo *RepoArtifacts, files map[string]string, message string) string {
 	GinkgoHelper()
 	var pushed string
@@ -138,9 +137,17 @@ func pushFilesFromOutside(repo *RepoArtifacts, files map[string]string, message 
 	return strings.TrimSpace(pushed)
 }
 
-// stageFiles writes files, by path, into the checkout dir and stages them, and only them.
+// stageFiles writes files, by path, into the checkout dir, removes those with no content, and stages them, and
+// only them.
 func stageFiles(dir string, files map[string]string) error {
+	var written []string
 	for path, content := range files {
+		if content == "" {
+			if out, err := gitRun(dir, "rm", "--ignore-unmatch", "--", path); err != nil {
+				return fmt.Errorf("git rm %s: %w: %s", path, err, out)
+			}
+			continue
+		}
 		full := filepath.Join(dir, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
 			return err
@@ -148,8 +155,12 @@ func stageFiles(dir string, files map[string]string) error {
 		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
 			return err
 		}
+		written = append(written, path)
 	}
-	_, err := gitRun(dir, append([]string{"add", "--"}, slices.Sorted(maps.Keys(files))...)...)
+	if len(written) == 0 {
+		return nil
+	}
+	_, err := gitRun(dir, append([]string{"add", "--"}, written...)...)
 	return err
 }
 

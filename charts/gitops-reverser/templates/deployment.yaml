@@ -106,6 +106,9 @@ spec:
             - --git-refresh-interval={{ .Values.git.refreshInterval }}
             - --commit-request-ttl={{ .Values.controllerManager.commitRequestTTL }}
             - --commit-window-ttl={{ .Values.controllerManager.commitWindowTTL }}
+            {{- if .Values.folderApply.enabled }}
+            - --folder-apply-url={{ include "gitops-reverser.folderApplyURL" . }}
+            {{- end }}
             {{- if .Values.servers.receiver.enabled }}
             - --receiver-bind-address={{ .Values.servers.receiver.bindAddress }}
             {{- end }}
@@ -190,6 +193,17 @@ spec:
               mountPath: {{ .Values.servers.audit.tls.clientCAPath }}
               readOnly: true
             {{- end }}
+            {{- if .Values.folderApply.enabled }}
+            # The ServiceAccount token presented to FolderAppliers, for their audience only, and the CA of the applier's serving certificate.
+            - name: folder-apply-token
+              mountPath: /var/run/secrets/gitops-reverser/folder-apply
+              readOnly: true
+            {{- if include "gitops-reverser.folderApplyCertificate" . }}
+            - name: folder-apply-ca
+              mountPath: /var/run/secrets/gitops-reverser/folder-apply-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -211,6 +225,24 @@ spec:
           secret:
             secretName: {{ include "gitops-reverser.auditRootCASecretName" . }}
             defaultMode: 420
+        {{- end }}
+        {{- if .Values.folderApply.enabled }}
+        - name: folder-apply-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: folder-apply
+                  expirationSeconds: 3600
+                  path: token
+        {{- if include "gitops-reverser.folderApplyCertificate" . }}
+        - name: folder-apply-ca
+          secret:
+            secretName: {{ include "gitops-reverser.folderApplyName" . }}-cert
+            defaultMode: 420
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- end }}
         {{- with .Values.volumes }}
         {{- toYaml . | nindent 8 }}

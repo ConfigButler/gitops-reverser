@@ -372,6 +372,10 @@ func (w *BranchWorker) flushScopeOf(ref ApplierClaimRef, applied, unsettled stri
 	if why := appliesOnItsOwn(claim); why != "" {
 		return applyScope{name: ref.String(), all: why}
 	}
+	if !claimPrunes(claim) {
+		// It deletes nothing, so what it applied before is not in the way of its next apply.
+		return scopeOverGraphs(ref.String(), applier, view.graph)
+	}
 	if unsettled != "" {
 		return applyScope{name: ref.String(), all: unsettled}
 	}
@@ -442,8 +446,19 @@ func claimAppliedRevision(claim configv1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.AppliedRevision
 		}
+	case *configv1alpha3.FolderApplyClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AppliedRevision
+		}
 	}
 	return ""
+}
+
+// claimPrunes reports whether an apply of the applier a claim holds may delete what left its folder: not for
+// a FolderApplier that answered that it does not prune. Any other is taken to prune.
+func claimPrunes(claim configv1alpha3.ApplierClaim) bool {
+	folderApply, ok := claim.(*configv1alpha3.FolderApplyClaim)
+	return !ok || folderApply.Status.Source == nil || folderApply.Status.Source.Prune
 }
 
 // claimUnsettled says why what the applier a claim holds left applied is not known, as the claim
@@ -473,6 +488,10 @@ func claimAttemptedRevision(claim configv1alpha3.ApplierClaim) string {
 		if c.Status.Source != nil {
 			return c.Status.Source.AttemptedRevision
 		}
+	case *configv1alpha3.FolderApplyClaim:
+		if c.Status.Source != nil {
+			return c.Status.Source.AttemptedRevision
+		}
 	}
 	return ""
 }
@@ -491,10 +510,24 @@ func (w *BranchWorker) scopeInputs(ref ApplierClaimRef, applied, unsettled strin
 		control = string(cond.Status) + "/" + cond.Reason
 	}
 	declaration, declaredPath, _ := w.observed.Of(claim)
-	return strings.Join([]string{applied, unsettled, url, branch, strconv.FormatBool(known), appliedPath(claim),
-		declaredPath, declaration, strconv.FormatBool(w.observed.ChangedSinceApplied(claim)),
-		claimAppliedRevision(claim), claimAttemptedRevision(claim), control,
-		strconv.FormatBool(claim.GetDeletionTimestamp().IsZero())}, "\x00")
+	return strings.Join([]string{
+		applied,
+		unsettled,
+		url,
+		branch,
+		strconv.FormatBool(known),
+		appliedPath(claim),
+		declaredPath,
+		declaration,
+		strconv.FormatBool(claimPrunes(claim)),
+		strconv.FormatBool(
+			w.observed.ChangedSinceApplied(claim),
+		),
+		claimAppliedRevision(claim),
+		claimAttemptedRevision(claim),
+		control,
+		strconv.FormatBool(claim.GetDeletionTimestamp().IsZero()),
+	}, "\x00")
 }
 
 // unobservedScope is the scope of an applier its claim has not observed: everything.

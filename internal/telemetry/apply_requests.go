@@ -30,7 +30,7 @@ import "go.opentelemetry.io/otel/metric"
 // It counts attempts, so a request that fails twice and then lands is two "failed" and one "sent".
 // It says nothing about whether the applier APPLIED: the operation a sent request starts is
 // followed by the branch worker, and an ApplyFailed or ApplyUnresolved Event marks one that did not
-// complete, or not in time (apply_operations_unresolved counts the latter).
+// complete, or not in time (apply_failures_total and apply_operations_unresolved count them).
 //
 // The GitBranch, with its GitProvider as every branch-worker series carries it, is the worker that
 // decided the attempt, and the claim is the one holding the applier
@@ -39,6 +39,14 @@ import "go.opentelemetry.io/otel/metric"
 // target label would have to invent an owner. The ApplyRequested and ApplyRequestFailed Events on
 // each GitTarget carry that identity instead.
 var ApplyRequestsTotal metric.Int64Counter
+
+// ApplyFailuresTotal counts the applies GitOps Reverser asked for that ran and failed, labelled by
+// {applier_kind, claim_namespace, claim_name, reason, cause}. applier_kind and reason are those of
+// ApplyRequestsTotal, which counts the requests that could not be made instead. cause is the code a
+// FolderApplier answers (protocol.Cause), and "Other" for an applier that has none: Flux and Argo CD.
+//
+// Each failed apply counts once, when the branch worker takes the end of its attempt.
+var ApplyFailuresTotal metric.Int64Counter
 
 // ClaimedResourceReconciledTotal counts the applies an applier claim did not start, labelled by
 // {applier_kind, claim_namespace, claim_name}: a held Kustomization resumed, or a held Application's

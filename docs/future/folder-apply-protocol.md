@@ -1,0 +1,282 @@
+# How the operator and folder-apply talk
+
+Status: **built.** [The guide](../bi-directional-folder-apply.md) is how to use folder-apply, and
+[the plan](folder-apply-plan.md) has the reasons and the decisions. This page is the protocol: the calls,
+the answer, who may ask, and what happens when one side stops.
+
+Two processes, each with its own objects, and only HTTP between them. The operator decides when a
+folder is applied, and sends the commit and the files its build reads. The applier applies them, and
+answers once: whether it succeeded, and which versions it wrote. Neither reads the other's objects, and
+they share no secret.
+
+## Who holds what
+
+```mermaid
+flowchart LR
+    subgraph op["Operator pod"]
+        GT["GitTarget<br/>spec.applierClaimRef"]
+        CL["FolderApplyClaim<br/>which FolderApplier to ask"]
+        BW["Branch worker<br/>decides when to apply"]
+        GITCRED["Git write credentials"]
+    end
+
+    subgraph ap["folder-apply pod"]
+        FA["FolderApplier<br/>path, identity, prune"]
+        APP["Build, apply, prune"]
+    end
+
+    API["API server<br/>of the applied cluster"]
+    GIT["Git"]
+
+    GT --> CL
+    CL --> BW
+    BW -- "describe, apply, runs<br/>ServiceAccount token, over TLS" --> APP
+    APP -- "one answer" --> BW
+    FA --> APP
+    APP -- "server-side apply, delete" --> API
+    API -- "watch events" --> BW
+    BW -- "push" --> GIT
+    GITCRED --> BW
+```
+
+The line between the two pods is the trust boundary. The operator's pod needs no write access to the
+applied cluster, and the applier's pod holds no Git credential.
+
+| Object | Read by | Says |
+| --- | --- | --- |
+| `GitTarget` | Operator | Which claim applies its folder: `spec.applierClaimRef` |
+| `FolderApplyClaim` | Operator | Which `FolderApplier` to ask, in its own namespace. `status.operation` is the operator's record of the apply it asked for |
+| `FolderApplier` | Applier | What to apply, as whom, and whether to prune. Its status is the applier's store: the last operation and the inventory |
+
+## The calls
+
+Every URL starts with where folder-apply is served (the operator's `--folder-apply-url`, which the
+chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of the `FolderApplier`.
+
+| Call | RBAC verb | Asked | Answer |
+| --- | --- | --- | --- |
+| `GET {url}` (describe) | `describe` | When the claim is checked, and before each apply | What the applier applies, and its last run |
+| `POST {url}/apply` | `apply` | For an apply the branch worker decided | [The run](#the-answer), once it has ended |
+| `GET {url}/runs/{id}` | `describe` | When the connection broke before the answer, or the operator restarted | The same run, or that it is still `Running` |
+
+| Status | Means | The operator |
+| --- | --- | --- |
+| `400` | The body is no request, or is longer than 8 MiB | Asks again, 15 seconds later at the earliest: only a change of configuration helps |
+| `404` | Not allowed, not known, or a request for another repository, branch or protocol version. One answer for all, so it tells a stranger nothing | As for `400` |
+| `408` | The request took over a minute to arrive | As for `409` |
+| `409` | Another run is going: a `FolderApplier` runs one at a time | Asks again after its backoff |
+| `429` | As many runs are going as the process takes, 4 by default ([limits](folder-apply-plan.md#limits)) | As for `409` |
+| `500` | The applier could not read its own state, and started nothing | As for `409` |
+
+### Describe
+
+```json
+{
+  "protocol": 1,
+  "repository": "https://git.example.com/team-a/platform.git",
+  "branch": "main",
+  "path": "apps/web",
+  "prune": true,
+  "operation": {"id": "2026-12-14T10:02:11.48Z", "commit": "9d1e4b2", "phase": "Succeeded"}
+}
+```
+
+The operator checks that every `GitTarget` naming the claim writes that repository and branch, inside
+that path. `operation` is the last run, whose `phase` is `Running`, `Succeeded`, `Failed` or
+`Interrupted`. One that did not succeed has [a `cause`](#why-a-run-failed) and a `reason` in words. Any
+other answer leaves the claim not `Configured`.
+
+`prune` says whether an apply deletes what left the folder.
+
+### Apply
+
+```json
+{
+  "protocol": 1,
+  "id": "2026-12-15T10:07:40.12Z",
+  "repository": "https://git.example.com/team-a/platform.git",
+  "branch": "main",
+  "commit": "c0ffee1",
+  "reason": "ForeignCommit",
+  "files": {
+    "apps/web/kustomization.yaml": "<base64>",
+    "apps/web/deployment.yaml": "<base64>"
+  }
+}
+```
+
+`id` names the run in describe and in `runs/{id}`. `files` are the files the folder is built from, at that
+commit, by path from the repository root ([which those are](folder-apply-plan.md#one-list-of-files)). They are
+as Git holds them. A request may be 8 MiB, in
+which base64 leaves room for 5.4 MiB of files.
+
+### The answer
+
+The status comes at once: `200` when the run starts, or one of the refusals above. The body comes when
+the run has ended:
+
+```json
+{
+  "id": "2026-12-15T10:07:40.12Z",
+  "commit": "c0ffee1",
+  "phase": "Succeeded",
+  "written": [{"uid": "6d0c…", "version": "48230"}],
+  "deleted": ["91ab…"]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `phase` | `Succeeded` or `Failed`. `runs/{id}` also answers `Running`, and `Interrupted` for a run the applier stopped in |
+| `cause`, `reason` | Why it failed, [as a code](#why-a-run-failed) and in words: at most 4 KiB, with no value of a `Secret` |
+| `ownedByAnother` | The objects another `FolderApplier` applies, each with its `owner` |
+| `written` | The versions the run made, each as the object's `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
+| `deleted` | The `uid` of each object it deleted |
+
+A run goes on when the caller goes away, and `spec.timeout` bounds it. The lists of the last run are
+kept in memory, and its end in the `FolderApplier`'s status.
+
+#### Why a run failed
+
+The `cause` is the same in the answer, in describe and in the `FolderApplier`'s status.
+
+| `cause` | The run did not succeed because |
+| --- | --- |
+| `BuildFailed` | The folder does not build, or holds an object that is still encrypted. Nothing was written |
+| `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
+| `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
+| `WriteRefused` | The API server refused a write, or a read a write needs, or an object is being deleted and cannot be written yet |
+| `NoAnswer` | The API server did not answer a read or a write |
+| `PruneFailed` | Every write succeeded, and a delete did not |
+| `TimedOut` | `spec.timeout` ran out, or a `Namespace` or a CRD of the folder was not ready within a minute |
+| `StateNotStored` | The inventory could not be stored before a write |
+| `Interrupted` | The applier stopped in the run |
+
+## Who may call, and who answers
+
+**The caller is a ServiceAccount, checked by the API server.** The operator sends a token the kubelet
+issues for the audience `folder-apply` and renews. For each call, the applier asks the API server:
+
+1. whose token it is, for that audience (a `TokenReview`);
+2. whether that identity may use the call's verb on this `FolderApplier` (a `SubjectAccessReview`).
+
+It keeps an answer for 10 seconds, and a no is a `404`. So there is no key to create or rotate, the
+grant is plain RBAC, and a token that leaks from one side opens nothing on the other.
+
+The chart grants the operator both verbs on every `FolderApplier` (`folderApply.allowOperator`).
+To grant them per namespace, turn that off and write a `Role`:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitops-reverser-may-apply
+  namespace: team-a
+rules:
+  - apiGroups: ["configbutler.ai"]
+    resources: ["folderappliers"]
+    verbs: ["describe", "apply"]   # no get: the operator cannot read the object
+```
+
+**The answerer is known by its certificate**, which cert-manager mints for the applier's Service. The
+operator trusts only the CA the chart mounts, follows no redirect and uses no proxy. Keep TLS on: a
+token protects neither the request nor the answer on the way, and a forged `written` entry would make
+an edit look like the applier's.
+
+**Both run in one cluster**, since a `TokenReview` can only check a token of its own. The applier writes
+to that cluster too.
+
+## A normal apply
+
+```mermaid
+sequenceDiagram
+    participant W as Operator
+    participant A as folder-apply
+    participant K as API server
+
+    W->>W: push commit c0ffee1, then hold pushes and events
+    W->>A: POST apply (files of c0ffee1)
+    A-->>W: 200, the run started
+    A->>A: record the run, build, store the inventory
+    A->>K: read the metadata of the stage's objects
+    A->>K: apply web, only at the version read
+    K-->>W: watch event: web 48230
+    A->>K: delete old-flags, only at its uid and version
+    K-->>W: watch event: old-flags deleted
+    A->>A: store the inventory and the end
+    A-->>W: Succeeded, written web 48230, deleted old-flags
+    W->>W: both events are the applier's: not mirrored
+    W->>W: push again
+```
+
+## What the operator decides about an event
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Held: an apply runs
+    Held --> Applier: the answer lists it
+    Held --> Edit: the answer does not, or none came in 5 minutes
+    [*] --> Applier: no apply runs, and the last answers list it
+    [*] --> Edit: no apply runs, and none lists it
+    Applier --> [*]: not mirrored
+    Edit --> [*]: mirrored
+```
+
+The reasons are in [the plan](folder-apply-plan.md#telling-the-appliers-writes-from-edits). Audit does not
+decide this, but it has to work: it names the author of an edit, and without its facts no apply is asked
+for (`ApplierClaimReady=False`, reason `AuditRequired`).
+
+## When something stops
+
+| What stops, mid-apply | What happens |
+| --- | --- |
+| The connection | The applier carries on. The operator asks `runs/{id}` until the run has ended |
+| The applier | On start it marks its run `Interrupted`, and its lists are gone. What it wrote is mirrored, and holds what the commit holds. The operator asks again after its backoff |
+| The operator | The applier finishes the run. The new operator holds its pushes until `runs/{id}` says the run has ended, and starts from fresh snapshots |
+| Both | The operator's snapshots can revert part of the commit in Git ([recovery](folder-apply-plan.md#recovery-after-a-crash)) |
+
+## The objects, side by side
+
+```yaml
+# Operator side: which FolderApplier to ask.
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplyClaim
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  kubeProviderRef:              # the cluster the FolderApplier applies to
+    name: local
+    namespace: gitops-reverser
+  folderApplierRef:
+    name: web
+---
+apiVersion: configbutler.ai/v1alpha3
+kind: GitTarget
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  path: apps/web
+  applierClaimRef:
+    kind: FolderApplyClaim
+    name: web
+  # ... gitBranchRef and kubeProviderRef, as for any GitTarget
+---
+# Applier side: what to apply, and how.
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplier
+metadata:
+  name: web
+  namespace: team-a
+spec:
+  repository: https://git.example.com/team-a/platform.git
+  branch: main
+  path: apps/web
+  prune: true                   # the default
+```
+
+The two sides agree through describe, not through each other's objects.
+[configuration.md](../configuration.md#folder-apply-folderapplyclaim) has the claim's conditions and
+grants.

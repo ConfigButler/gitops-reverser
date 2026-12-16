@@ -1447,8 +1447,8 @@ func targetWatchGitEvent(gvr schema.GroupVersionResource, u *unstructured.Unstru
 		ResourceVersion: u.GetResourceVersion(),
 		Generation:      u.GetGeneration(),
 	}
+	event.AppliedBy = git.AppliedByOf(u)
 	if op != string(types.OperationDelete) {
-		event.AppliedBy = git.AppliedByOf(u)
 		event.Object = sanitize.Sanitize(u)
 	}
 	return event

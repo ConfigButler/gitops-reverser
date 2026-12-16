@@ -1,14 +1,15 @@
 # Bi-directional GitOps
 
-GitOps Reverser writes live cluster state to Git. Flux and Argo CD apply Git to the cluster. This
-page covers the one setup where the two meet on the same folder, so that a resource can be changed
+GitOps Reverser writes live cluster state to Git. Flux, Argo CD and folder-apply apply Git to the
+cluster. This page covers the one setup where the two meet on the same folder, so that a resource can be changed
 from either side: who decides what, which states the system moves through, and what stays exposed.
-The complete setups are [bi-directional GitOps with Flux](bi-directional-flux.md) and
-[bi-directional GitOps with Argo CD](bi-directional-argocd.md).
+The complete setups are [bi-directional GitOps with Flux](bi-directional-flux.md),
+[with Argo CD](bi-directional-argocd.md), and
+[with folder-apply](bi-directional-folder-apply.md), GitOps Reverser's own applier.
 
 ## Do you need any of this?
 
-Only when Flux or Argo CD applies a folder that GitOps Reverser also writes. Every other setup is
+Only when Flux, Argo CD or folder-apply applies a folder that GitOps Reverser also writes. Every other setup is
 ordinary GitOps and needs nothing from this page.
 
 | Your setup | What you configure |
@@ -56,16 +57,16 @@ rendering, applying, pruning and reporting health, and applies when GitOps Rever
 things set that up:
 
 1. **An applier claim holds the applier.** A `FluxClaim` holds a Flux `Kustomization`, an
-   `ArgoCDClaim` an Argo CD `Application`, and the `GitTarget` names the applier claim in
-   `spec.applierClaimRef`. An applier claim acts only while an eligible `GitTarget` names it: one in its
-   namespace, admitted by its `KubeProvider`s, that writes the repository and branch the applier
-   fetches.
+   `ArgoCDClaim` an Argo CD `Application`, a `FolderApplyClaim` asks a `FolderApplier`, and the
+   `GitTarget` names the applier claim in `spec.applierClaimRef`. An applier claim acts only while an
+   eligible `GitTarget` names it: one in its namespace, admitted by its `KubeProvider`s, that writes the
+   repository and branch the applier applies.
 2. **The applier's own schedule is off.** The `FluxClaim` keeps its `Kustomization` suspended;
-   the `ArgoCDClaim` keeps its `Application`'s automated sync off.
+   the `ArgoCDClaim` keeps its `Application`'s automated sync off. A `FolderApplier` has none.
 3. **The Git host's push webhook reaches GitOps Reverser**, so a Git-side push is applied in
    seconds. See [telling GitOps Reverser that somebody else pushed](#telling-gitops-reverser-that-somebody-else-pushed).
 4. **The source cluster sends its audit events**, at `RequestResponse` level for the types the folder
-   holds. They say which writes are the applier's. Until the first one arrives on the `KubeProvider`'s
+   holds. They say who made each write, and which writes are the applier's. Until the first one arrives on the `KubeProvider`'s
    route, the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied.
    See [applying a folder back needs `RequestResponse`](attribution-setup-guide.md#applying-a-folder-back-needs-requestresponse).
 
@@ -106,6 +107,12 @@ The two appliers get the same contract by different means:
 | A human override | `flux resume` applies once; it is suspended again within a minute | Sync applies; GitOps Reverser waits for it to end. Automated sync switched on is switched off again within a minute |
 | Handing it back | Delete the applier claim, or stop naming it from every `GitTarget`: the `Kustomization` is resumed, or stays suspended if it was before | Delete the applier claim, or stop naming it from every `GitTarget`: automated sync is as it was before, unless an `ApplicationSet` or another field manager owns the switch by then, which keeps their value |
 | Complete setup | [Bi-directional GitOps with Flux](bi-directional-flux.md) | [Bi-directional GitOps with Argo CD](bi-directional-argocd.md) |
+
+**folder-apply needs no holding.** A `FolderApplier` applies only when a `FolderApplyClaim` asks, so there is
+no schedule to switch off, no override by hand, and nothing to hand back. It gets the commit's files in the
+request, and its answer lists what it wrote, which tells its writes from edits. The reasons to apply, the
+flush before one and the hold during one are the same. See
+[bi-directional GitOps with folder-apply](bi-directional-folder-apply.md).
 
 ## Why the applier cannot decide for itself
 
@@ -272,9 +279,10 @@ is not mirrored into it: a live change to it is not mirrored, and a resync neith
 removes its document, even under `prune.mode: Always`. Mirrored, it would be applied by this applier
 too, and two appliers applying one object fight each other.
 
-The owner is read from the object before its bookkeeping is stripped: Flux's
-`kustomize.toolkit.fluxcd.io/name` and `kustomize.toolkit.fluxcd.io/namespace` labels, or else Argo
-CD's `argocd.argoproj.io/tracking-id` annotation. Each excluded object is logged once and counted in
+The owner is read from the object before its bookkeeping is stripped: folder-apply's
+`configbutler.ai/folder-applier` annotation, or else Flux's `kustomize.toolkit.fluxcd.io/name` and
+`kustomize.toolkit.fluxcd.io/namespace` labels, or else Argo CD's `argocd.argoproj.io/tracking-id`
+annotation. Each excluded object is logged once and counted in
 `apply_ownership_conflicts_total`. An object no applier owns, or one the folder's own applier owns,
 is mirrored as usual. A folder with no applier claim excludes nothing: mirroring another applier's objects
 one way is what such a folder can exist for.
@@ -509,8 +517,9 @@ returns to `Ready=True` only after a resync covering the refused scope. The elig
 ## What the tests prove
 
 Each tool guide lists what its unit and end-to-end tests cover:
-[Flux](bi-directional-flux.md#what-the-tests-prove) and
-[Argo CD](bi-directional-argocd.md#what-the-tests-prove). The bi-directional corner runs against
+[Flux](bi-directional-flux.md#what-the-tests-prove),
+[Argo CD](bi-directional-argocd.md#what-the-tests-prove) and
+[folder-apply](bi-directional-folder-apply.md#what-the-tests-prove). The bi-directional corner runs against
 deployed Flux and Argo CD, each configured as those guides say; `task test-e2e-bi-directional` runs
 it, and the [corner specification](spec/e2e-bi-directional-corner.md) describes the setup.
 
