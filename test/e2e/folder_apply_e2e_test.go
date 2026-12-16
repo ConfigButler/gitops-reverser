@@ -230,16 +230,20 @@ data:
 	})
 
 	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
-	// are ServiceAccounts, which are applied before the ConfigMap that is edited.
+	// are ServiceAccounts, which are applied before the ConfigMap that is edited. The commit changes that ConfigMap too:
+	// an apply writes no object its commit leaves as it is.
 	It("keeps an edit made while an apply writes the older value over it", func() {
-		By("pushing a commit with many more objects")
+		By("pushing a commit that changes the ConfigMap, and adds many more objects")
 		var many []string
 		for i := range 100 {
 			many = append(many, fmt.Sprintf(
 				"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: many-%03d\n  namespace: %s\n", i, testNs))
 		}
-		pushed := pushFileFromOutside(repo, gitPath+"/many.yaml", strings.Join(many, "---\n"),
-			"e2e: another writer adds many objects")
+		pushed := pushFilesFromOutside(repo, map[string]string{
+			gitPath + "/many.yaml": strings.Join(many, "---\n"),
+			gitPath + "/pushed.yaml": fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n"+
+				"  namespace: %s\ndata:\n  color: yellow\n", pushedName, testNs),
+		}, "e2e: another writer changes the ConfigMap and adds many objects")
 		applyConfigMap(testNs, "folder-apply-third-edit")
 
 		By("editing the ConfigMap with kubectl while that commit is applied")
@@ -254,7 +258,7 @@ data:
 			"the edit was made during the apply")
 
 		By("the apply writes the older value over the edit")
-		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("blue"))
+		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("yellow"))
 
 		By("Git gets the edit, and a Repair puts it back on the cluster")
 		Eventually(func(g Gomega) {

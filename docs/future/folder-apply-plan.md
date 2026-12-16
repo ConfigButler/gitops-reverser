@@ -16,8 +16,9 @@ objects in the cluster. Where Flux accepts a limit, so do we. It exists for two 
 
 - **It applies the exact commit, through our own render.** There is no artifact to wait for, and
   nothing to suspend and resume.
-- **It sends a third fewer requests for a commit that changes many objects**, so the branch holds its pushes
-  for a shorter time. For a commit that changes one object [it sends as many](#speed-and-why-the-request-count-decides-it).
+- **It sends fewer requests**, so the branch holds its pushes for a shorter time: a third fewer for a commit that
+  changes every object, and [half as many](#speed-and-why-the-request-count-decides-it) for one that changes a
+  single object.
 
 **Audit has to work, as for Flux and Argo CD.** It names who made an edit. Until the cluster's audit facts
 arrive, the `GitTarget` says `AuditRequired` and no apply is asked for. folder-apply is no way around that
@@ -65,8 +66,8 @@ Neither side reads the other's object. Only the protocol's calls cross.
 1. The branch worker flushes, holds its pushes, and sends the commit with its files.
 2. The applier builds the folder and stores the objects it is about to apply in its inventory.
 3. It applies in Flux's order and stages. Each stage starts with [a dry run](#a-dry-run-for-each-stage) of all
-   its objects. Each write carries the version read, so the owner that was checked is still the owner when the
-   write lands.
+   its objects, and then writes [those that would change](#only-what-would-change). Each write carries the version
+   read, so the owner that was checked is still the owner when the write lands.
 4. When every write succeeded, it [prunes](#prune-and-the-inventory) and stores the inventory.
 5. It answers, and the branch worker pushes again.
 
@@ -78,6 +79,17 @@ can only be checked once its CRD is in the cluster. `ssa.ApplyAll` does the same
 
 A dry run follows the rules of the write it stands for: the owner, the version read, and the objects that are
 left alone. It makes no version, so it is never in the answer.
+
+#### Only what would change
+
+The answer of the dry run is compared with the object as it was read, by Flux's rule: the labels, the annotations,
+and the rest without `metadata` and `status`. When nothing differs, no write is sent. Always written are an object
+that does not exist yet, and one whose fields were just [taken over](#a-field-that-leaves-git). An object that is
+left unwritten stays in the inventory, so it is still pruned once it leaves the folder.
+
+**An edit made after the dry run, to an object the commit does not change, therefore stays.** An edit to an object
+the commit does change, or whose fields are taken over, can still be overwritten, as with Flux, and is then
+[put back](#telling-the-appliers-writes-from-edits).
 
 #### A field that leaves Git
 
@@ -110,9 +122,9 @@ the run has ended. The applier keeps the lists of its last run in memory only.
 
 ### Telling the applier's writes from edits
 
-The list is there for one case. Somebody edits an object during an apply, and the apply then writes the
-older value over it. The watch delivers both. Without the list, the older value would be mirrored, and the
-edit would be gone from Git.
+The list is there for one case. Somebody edits an object during an apply whose commit changes that object too, and
+the apply then writes the older value over it. The watch delivers both. Without the list, the older value would be
+mirrored, and the edit would be gone from Git.
 
 1. **While an apply runs, the worker holds the events of that applier's folders.** This delays
    nothing, because no push goes out during an apply.
@@ -196,6 +208,8 @@ it again: that is downtime for a `Deployment`, and can lose the data of a `Persi
 
 - 4 runs at once, with 4 writes each, as in Flux. A fifth run is answered `429`, and asked again.
 - A request may be 8 MiB, and the inventory 1.25 MiB, which is about 7,000 objects.
+- 4 runs of the largest requests fit the chart's 512 MiB, with the objects they read. A run keeps its objects as
+  JSON until it sends them, since decoded they take ten times the memory.
 - One replica serves every `FolderApplier`.
 
 ### One list of files
@@ -232,8 +246,9 @@ stays in [the graph's backlog](dependency-graph-plan-and-backlog.md).
   can change, as in Flux, since each entry names its namespace.
 
 kcp honors `resourceVersion` and field conflicts on a server-side apply, which every write depends on. The e2e
-spec tests that first. One thing differs: the first apply that changes nothing still makes a version there, as kcp
-then stores its `kcp.io/cluster` annotation. The answer lists that version like any other.
+spec tests that first. One thing differs: the first write after a create makes a version there even when it changes
+nothing, as kcp then stores its `kcp.io/cluster` annotation. folder-apply does not send
+[such a write](#only-what-would-change).
 
 ### Encrypted files
 
@@ -254,14 +269,17 @@ On a cluster that limits requests, the count is the time. For a folder of 75 `Co
 
 | The commit changes | folder-apply | Flux |
 | --- | --- | --- |
-| All 75 | 151 requests, 88 ms | 225 requests, 405 ms |
-| One of them | 151 requests | 151 requests |
+| All 75 | 151 requests, 107 ms | 225 requests, 436 ms |
+| One of them | 77 requests, 52 ms | 151 requests, 291 ms |
 
-folder-apply reads the metadata of a stage with one request. It sends a dry run and a write for each object, also
-for one that did not change. Flux reads each object by itself, and writes only what the dry run says would
-change. So the gain is in the read, and for a commit that changes one object there is none. The counts are pinned
-by `TestApply_SendsTwoRequestsForEachObjectAndOneRead`, and the times come from
-[`speed_test.go`](../../internal/folderapply/speed_test.go), on one machine.
+Both send a dry run of each object, and a write for each that would change. The gain is in the read: Flux reads each
+object by itself, and folder-apply reads all objects of a kind in a namespace with one list, 100 at a time.
+
+That list also carries the objects beside the folder. A folder of 75 small `ConfigMap`s, next to 20 of 32 KB that are
+not in it, reads 706 KB. Only the folder's own objects are kept, until each is compared with its dry run.
+
+The counts are pinned by `TestApply_SendsADryRunForEachObjectAndAWriteForEachThatChanges`. The times are medians of
+five rounds of [`speed_test.go`](../../internal/folderapply/speed_test.go), on one machine.
 
 ## Where the code lives
 

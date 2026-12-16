@@ -148,7 +148,7 @@ func TestScenario_AnObjectThatChangesBeforeItsDryRunIsReadAgain(t *testing.T) {
 			f := &faults{}
 			fx.withFaults(f)
 			require.Equal(t, protocol.PhaseSucceeded, fx.run(webFolder(fx.ns, 1)).Phase)
-			f.addDryRun("configmaps", "settings", tc.act(func() { fx.editAs("somebody", "settings", tc.change) }))
+			f.addDryRun(tc.act(func() { fx.editAs("somebody", "settings", tc.change) }))
 
 			run := fx.run(greenFolder(fx.ns, 1))
 
@@ -214,10 +214,9 @@ func TestScenario_ACommitThatDropsAFieldKubectlSetNeedsAnApplyInBetween(t *testi
 	}
 }
 
-// What an apply costs in requests, beside the library Flux applies with on the same folder: two for each object and
-// one read for each kind and namespace. Flux reads each object by itself, and writes only those that changed. So a
-// commit that changes every object costs a third less than Flux, and one that changes a single object the same.
-func TestApply_SendsTwoRequestsForEachObjectAndOneRead(t *testing.T) {
+// What an apply costs in requests, beside the library Flux applies with on the same folder: a dry run for each object,
+// a write for each that changes, and one read for each kind and namespace. Flux reads each object by itself.
+func TestApply_SendsADryRunForEachObjectAndAWriteForEachThatChanges(t *testing.T) {
 	const objects = 75
 	folder := func(ns, value string, changed int) map[string]string {
 		var docs strings.Builder
@@ -240,7 +239,7 @@ func TestApply_SendsTwoRequestsForEachObjectAndOneRead(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		changed, folderApply, flux int
-	}{{changed: objects, folderApply: 151, flux: 225}, {changed: 1, folderApply: 151, flux: 151}} {
+	}{{changed: objects, folderApply: 151, flux: 225}, {changed: 1, folderApply: 77, flux: 151}} {
 		t.Run(fmt.Sprintf("%d of %d changed", tc.changed, objects), func(t *testing.T) {
 			fx := newFixture(t, "d-requests", true)
 			var requests atomic.Int64

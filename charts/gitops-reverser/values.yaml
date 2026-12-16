@@ -162,7 +162,8 @@ folderApply:
   # margin. The pod's termination grace period is this plus 30 seconds.
   shutdownTimeoutSeconds: 330
   # How many applies run at once, over every FolderApplier. One more is told to come back, and GitOps
-  # Reverser asks again. Each may hold a request of 8 MiB and what it builds: four fit the memory below.
+  # Reverser asks again. Each may hold a request of 8 MiB, what it builds and what it reads: four fit the memory
+  # below.
   concurrent: 4
   # How many writes one apply sends at once.
   concurrentSSA: 4

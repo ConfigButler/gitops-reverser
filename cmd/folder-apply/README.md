@@ -34,6 +34,8 @@ the inventory, which is the list of objects it applied.
 - **It checks before it writes.** Namespaces, CRDs and cluster roles come first, then classes, then the rest.
   Each of these stages starts with a dry run of all its objects, and when the API server refuses one,
   nothing of that stage is written.
+- **It writes only what would change,** as Flux does. An edit somebody makes after the dry run stays, unless the
+  commit changes that same object. Then the apply can overwrite the edit, and GitOps Reverser puts it back.
 - **The answer lists every version it wrote.** GitOps Reverser uses that to tell the applier's writes from
   edits people make, so an apply never comes back as a commit.
 - **It holds no Git credential,** and GitOps Reverser needs no write access to the cluster.
@@ -197,6 +199,7 @@ Each default above, and each claim about what is sent, has a test that fails whe
 | An emptied folder has everything deleted | `TestScenario_AnEmptiedFolderIsPruned`, in the same file |
 | A folder that is removed from Git is made again | `TestFolderApply_AFolderRemovedFromGitIsMadeAgainBeforeItIsApplied` in [`applier_folder_apply_test.go`](../../internal/git/applier_folder_apply_test.go) |
 | One refused object keeps its stage from being written | `TestScenario_OneBadObjectAmongGoodOnesWritesNothingOfItsStage` in [`dry_run_test.go`](../../internal/folderapply/dry_run_test.go) |
+| An object the commit does not change is not written, and an edit of it stays | `TestScenario_AnEditAfterTheDryRunStaysWhenTheCommitDoesNotChangeTheObject` in [`unchanged_test.go`](../../internal/folderapply/unchanged_test.go) |
 | `spec.ignore` adds to the default exclusions | `TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |
 | Every file a generator reads is sent, also when GitOps Reverser cannot finish the build | `TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads`, in the same file, against what kustomize reads |
 | A generated `ConfigMap` is applied, and an edit lands in its file | [`folder_apply_e2e_test.go`](../../test/e2e/folder_apply_e2e_test.go) |

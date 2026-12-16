@@ -86,7 +86,7 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 		{name: "a connection that breaks on every dry run", cause: protocol.CauseNoAnswer,
 			before: func(_ *fixture, f *faults) {
 				for range writeRetries + 1 {
-					f.addDryRun("configmaps", "settings", neverLeaves)
+					f.addDryRun(neverLeaves)
 				}
 			}},
 		{name: "a connection that breaks on the first read", cause: protocol.CauseNoAnswer,

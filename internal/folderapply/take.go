@@ -23,6 +23,8 @@ import (
 // That is a write of its own, which changes who holds the fields and no value. It is done at every apply, for each
 // object where such a manager holds any field, so once after each edit. The dry run comes before it, and a commit that
 // is only valid without a field kubectl holds fails there: the sooner the fields are taken over, the rarer that is.
+// The dry run cannot tell what the object's own write changes once the fields are the applier's, so that write always
+// follows.
 
 // takenManagers are the managers whose fields the applier takes over, matched by prefix:
 // kustomize-controller's, those extra names, and every other FolderApplier. An object that names another
@@ -43,9 +45,11 @@ func takenManagers(extra []string) []ssa.FieldManager {
 }
 
 // takeFields takes the fields other managers hold over, for an object where they hold any, before the
-// object's own write. Both are sent at the version last read. When somebody writes the object in between,
+// object's own write, and reports whether it did. Both are sent at the version last read. When somebody writes the object in between,
 // the conflict has it read again, and looked at again.
-func (r *recorder) takeFields(ctx context.Context, obj *unstructured.Unstructured, managers []ssa.FieldManager) error {
+func (r *recorder) takeFields(ctx context.Context, obj *unstructured.Unstructured, managers []ssa.FieldManager) (bool,
+	error) {
+	took := false
 	err := r.send(ctx, obj, errUnknownWriter, func(at string) (client.Object, error) {
 		answer := &metav1.PartialObjectMetadata{}
 		answer.SetGroupVersionKind(obj.GroupVersionKind())
@@ -64,11 +68,12 @@ func (r *recorder) takeFields(ctx context.Context, obj *unstructured.Unstructure
 		if err != nil {
 			return nil, err
 		}
-		return answer, r.client.Patch(ctx, answer, client.RawPatch(types.JSONPatchType, body),
-			client.FieldOwner(r.manager))
+		err = r.client.Patch(ctx, answer, client.RawPatch(types.JSONPatchType, body), client.FieldOwner(r.manager))
+		took = err == nil
+		return answer, err
 	})
 	if err != nil {
-		return fmt.Errorf("take over the fields of other managers: %w", err)
+		return false, fmt.Errorf("take over the fields of other managers: %w", err)
 	}
-	return nil
+	return took, nil
 }

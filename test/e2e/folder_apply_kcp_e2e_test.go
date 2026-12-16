@@ -231,6 +231,23 @@ spec:
 		}, 15*time.Second, 3*time.Second).Should(Succeed())
 	})
 
+	It("leaves an object the commit does not change at the version it has, also right after it was created", func() {
+		version := func(name string) string { return live(Default, name, "{.metadata.resourceVersion}") }
+		created := pushFileFromOutside(
+			repo,
+			folder+"/new.yaml",
+			configMap("new", "red"),
+			"e2e: another writer adds one",
+		)
+		applied(created)
+		before := version("new")
+		Expect(before).NotTo(BeEmpty())
+
+		applied(pushFileFromOutside(repo, folder+"/more.yaml", configMap("more", "orange"), "e2e: another change"))
+		Expect(live(Default, "more", "{.data.color}")).To(Equal("orange"))
+		Expect(version("new")).To(Equal(before))
+	})
+
 	It("moves the folder to another namespace, and Git keeps every file and every edit", func() {
 		_, err := kubectlRunInNamespace(testNs, "patch", "folderapplier", ws, "--type=merge", "-p",
 			fmt.Sprintf(`{"spec":{"targetNamespace":%q}}`, movedTo))

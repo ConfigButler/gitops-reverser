@@ -383,6 +383,9 @@ func (r *run) do(ctx context.Context) error {
 	rec.owner = r.cfg.Owner
 	rec.confidential = func(obj client.Object) bool { return isSecret(obj) || dec.holds(obj) }
 	rec.afterAnswer = func() error { return r.stage("answered") }
+	if err := rec.pack(objects); err != nil {
+		return failed(protocol.CauseBuildFailed, err)
+	}
 	return r.apply(ctx, rec, objects)
 }
 

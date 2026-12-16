@@ -43,13 +43,12 @@ func (f *faults) add(resource, name string, act func(rt http.RoundTripper, req *
 	f.rules = append(f.rules, &faultRule{method: http.MethodPatch, resource: resource, name: name, act: act})
 }
 
-// addDryRun breaks the next dry run of the named object.
-func (f *faults) addDryRun(resource, name string,
-	act func(rt http.RoundTripper, req *http.Request) (*http.Response, error)) {
+// addDryRun breaks the next dry run of the ConfigMap "settings".
+func (f *faults) addDryRun(act func(rt http.RoundTripper, req *http.Request) (*http.Response, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rules = append(f.rules, &faultRule{
-		method: http.MethodPatch, resource: resource, name: name, act: act, dryRun: true,
+		method: http.MethodPatch, resource: "configmaps", name: "settings", act: act, dryRun: true,
 	})
 }
 

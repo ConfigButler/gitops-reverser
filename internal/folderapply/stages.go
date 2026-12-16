@@ -13,7 +13,6 @@ import (
 	"github.com/fluxcd/cli-utils/pkg/object"
 	"github.com/fluxcd/pkg/ssa"
 	"github.com/fluxcd/pkg/ssa/utils"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,11 +23,16 @@ import (
 // applyStaged applies objects in ssa's order and stages: Namespaces, CRDs and ClusterRoles first and
 // waited for, then classes, then the rest.
 //
-// Each stage reads the metadata of each kind of each namespace with one list (a get when the stage
-// holds one object of it), sends a dry run of every object, and then every object's write at the version
-// read. That is two requests per object, and one per kind and namespace. As in ssa.ApplyAll, one object the
-// API server refuses keeps the whole stage from being written, and not the stages before it: an object
-// whose CustomResourceDefinition is in the same folder can only be checked once that is applied.
+// Each stage reads the objects of each kind and namespace with one list (a get when the stage holds one object of
+// it), sends a dry run of every object, and then writes those the dry run says would change (drifted), each at the
+// version read. That is one request per object, one more for each that changes, and one per page of a kind and
+// namespace. As in ssa.ApplyAll, one object the API server refuses keeps the whole stage from being written, and not
+// the stages before it: an object whose CustomResourceDefinition is in the same folder can only be checked once that
+// is applied.
+//
+// An edit made after the dry run to an object the commit does not change stays, since no write follows. One to an
+// object it does change, or whose fields are taken over, can be overwritten: the write is sent again at the edit's
+// version.
 func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	sort.Sort(ssa.SortableUnstructureds(objects))
 	var defs, classes, rest []*unstructured.Unstructured
@@ -77,9 +81,14 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	if err := rec.refuseAny(stage); err != nil {
 		return err
 	}
-	err := each(stage, r.cfg.Concurrency, func(obj *unstructured.Unstructured) error {
-		if err := rec.dryRun(ctx, obj); err != nil {
-			return fmt.Errorf("%s dry run failed: %w", refOf(obj), err)
+	todo := make([]*pending, len(stage))
+	for i, obj := range stage {
+		todo[i] = &pending{obj: obj}
+	}
+	err := each(todo, r.cfg.Concurrency, func(p *pending) error {
+		var err error
+		if p.changes, err = rec.dryRun(ctx, p.obj); err != nil {
+			return fmt.Errorf("%s dry run failed: %w", refOf(p.obj), err)
 		}
 		return nil
 	})
@@ -87,16 +96,32 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 		return err
 	}
 	managers := takenManagers(r.cfg.OverrideManagers)
-	return each(stage, r.cfg.Concurrency, func(obj *unstructured.Unstructured) error {
-		err := rec.takeFields(ctx, obj, managers)
-		if err == nil {
-			err = rec.write(ctx, obj)
-		}
-		if err != nil {
-			return fmt.Errorf("%s apply failed: %w", refOf(obj), err)
+	return each(todo, r.cfg.Concurrency, func(p *pending) error {
+		if err := rec.applyPending(ctx, p, managers); err != nil {
+			return fmt.Errorf("%s apply failed: %w", refOf(p.obj), err)
 		}
 		return nil
 	})
+}
+
+// pending is an object of a stage, and whether its dry run says a write would change it.
+type pending struct {
+	obj     *unstructured.Unstructured
+	changes bool
+}
+
+// applyPending takes over the fields other managers hold, and writes the object when that changed anything or the dry
+// run says the write would.
+func (r *recorder) applyPending(ctx context.Context, p *pending, managers []ssa.FieldManager) error {
+	took, err := r.takeFields(ctx, p.obj, managers)
+	if err != nil {
+		return err
+	}
+	if took || p.changes {
+		return r.write(ctx, p.obj)
+	}
+	r.keep(p.obj)
+	return nil
 }
 
 // each calls do for every item, atOnce at a time: within a stage no request waits for another. After the
@@ -137,17 +162,21 @@ func each[T any](items []T, atOnce int, do func(T) error) error {
 	return first
 }
 
-// listFor reads the metadata of every object of the stage, and remembers the version of each: the
-// version its write is sent at. A kind and namespace the stage holds one object of is read with a
-// get of that object; any other with one list of the metadata of every object there. Metadata is
-// all a write needs (version, uid, deletion), and a whole list would carry every object of the kind:
-// every CustomResourceDefinition of the cluster to apply one. An object the read does not find is
-// absent.
+// listPage is how many objects one request of a list asks for, so that a namespace full of large objects is not held
+// in memory at once.
+const listPage = 100
+
+// scope is what one list reads: the objects of one kind in one namespace, "" for a cluster-scoped kind.
+type scope struct {
+	gvk       schema.GroupVersionKind
+	namespace string
+}
+
+// listFor reads every object of the stage: the version its write is sent at, who holds its fields, and what its dry
+// run is compared with. A kind and namespace the stage holds one object of is read with a get of that object, so that
+// applying one CustomResourceDefinition does not read every one of the cluster; any other with one list. An object
+// the read does not find is absent.
 func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructured) error {
-	type scope struct {
-		gvk       schema.GroupVersionKind
-		namespace string
-	}
 	scopes := map[scope][]*unstructured.Unstructured{}
 	wanted := map[objectKey]bool{}
 	for _, obj := range stage {
@@ -157,31 +186,46 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 		r.see(keyOf(obj), objectState{})
 	}
 	for sc, objects := range scopes {
+		var err error
 		if len(objects) == 1 {
-			if err := r.read(ctx, objects[0]); err != nil {
-				return err
-			}
-			continue
+			err = r.read(ctx, objects[0])
+		} else {
+			err = r.list(ctx, sc, wanted)
 		}
-		list := &metav1.PartialObjectMetadataList{}
-		list.SetGroupVersionKind(sc.gvk.GroupVersion().WithKind(sc.gvk.Kind + "List"))
-		var opts []client.ListOption
-		if sc.namespace != "" {
-			opts = append(opts, client.InNamespace(sc.namespace))
-		}
-		if err := r.client.List(ctx, list, opts...); err != nil {
-			return fmt.Errorf("list %s in %q: %w", sc.gvk.Kind, sc.namespace, err)
-		}
-		for i := range list.Items {
-			item := &list.Items[i]
-			// kustomize puts spec.targetNamespace on a custom resource it does not know to be cluster-scoped.
-			// The API server leaves it out.
-			namespace := cmp.Or(item.Namespace, sc.namespace)
-			key := objectKey{group: sc.gvk.Group, kind: sc.gvk.Kind, namespace: namespace, name: item.Name}
-			if wanted[key] {
-				r.see(key, stateOfObject(item))
-			}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// list reads the objects of sc page by page, and keeps those in wanted.
+func (r *recorder) list(ctx context.Context, sc scope, wanted map[objectKey]bool) error {
+	next := ""
+	for {
+		page := &unstructured.UnstructuredList{}
+		page.SetGroupVersionKind(sc.gvk.GroupVersion().WithKind(sc.gvk.Kind + "List"))
+		if err := r.client.List(ctx, page, client.InNamespace(sc.namespace), client.Limit(listPage),
+			client.Continue(next)); err != nil {
+			return fmt.Errorf("list %s in %q: %w", sc.gvk.Kind, sc.namespace, err)
+		}
+		for i := range page.Items {
+			item := &page.Items[i]
+			// kustomize puts spec.targetNamespace on a custom resource it does not know to be cluster-scoped.
+			// The API server leaves it out.
+			namespace := cmp.Or(item.GetNamespace(), sc.namespace)
+			key := objectKey{group: sc.gvk.Group, kind: sc.gvk.Kind, namespace: namespace, name: item.GetName()}
+			if !wanted[key] {
+				continue
+			}
+			s, err := stateOfRead(item)
+			if err != nil {
+				return err
+			}
+			r.see(key, s)
+		}
+		if next = page.GetContinue(); next == "" {
+			return nil
+		}
+	}
 }

@@ -39,6 +39,9 @@ type recorder struct {
 	// write and loses its answer, as a process dying at that moment does.
 	afterAnswer func() error
 
+	// manifests is what is sent of each object of the folder, as JSON (pack).
+	manifests map[*unstructured.Unstructured][]byte
+
 	mu      sync.Mutex
 	objects map[objectKey]*objectState
 }
@@ -68,14 +71,17 @@ type objectState struct {
 	uid string
 	// managed is who holds which field.
 	managed []metav1.ManagedFieldsEntry
+	// live is the object as it was read, until its dry run is compared with it (drifted). It is kept as JSON, which
+	// takes a fraction of the memory the decoded object does: a run holds one for each object of a stage.
+	live []byte
 	// owner is the FolderApplier the object names as applying it; empty for none.
 	owner string
 	// terminating says the object has a deletionTimestamp.
 	terminating bool
 	// disabled says the object is annotated ReconcileAnnotation: disabled.
 	disabled bool
-	// appliedUID is the uid a write that left the object this FolderApplier's was answered with. One that
-	// was only read is none of its.
+	// appliedUID is the uid of an object that is this FolderApplier's: the one a write was answered with, or that of
+	// an object that needed no write (keep). One that was only read is none of its.
 	appliedUID string
 }
 
@@ -85,6 +91,19 @@ func stateOfObject(obj client.Object) objectState {
 		owner: obj.GetAnnotations()[protocol.OwnerAnnotation], terminating: obj.GetDeletionTimestamp() != nil,
 		disabled: reconcileDisabled(obj),
 	}
+}
+
+// stateOfRead is the state of an object that was read, with what its dry run is compared with. It strips u.
+func stateOfRead(u *unstructured.Unstructured) (objectState, error) {
+	s := stateOfObject(u)
+	unstructured.RemoveNestedField(u.Object, "metadata", "managedFields")
+	unstructured.RemoveNestedField(u.Object, "status")
+	live, err := u.MarshalJSON()
+	if err != nil {
+		return objectState{}, fmt.Errorf("read %s: %w", refOf(u), err)
+	}
+	s.live = live
+	return s, nil
 }
 
 // ReconcileAnnotation set to "disabled" leaves an object as it is: an apply neither writes nor prunes it. As in
@@ -108,6 +127,24 @@ func newRecorder(c client.Client, manager string, wrote func(protocol.Write)) *r
 		client: c, manager: manager, wrote: wrote, retries: writeRetries, objects: map[objectKey]*objectState{},
 		confidential: isSecret,
 	}
+}
+
+// pack keeps what is sent of each object as JSON, and leaves the object its apiVersion, kind and metadata: all a run
+// looks at until it sends it. Decoded, the objects of a large folder take ten times the memory, and a run holds them to
+// its end.
+func (r *recorder) pack(objects []*unstructured.Unstructured) error {
+	r.manifests = make(map[*unstructured.Unstructured][]byte, len(objects))
+	for _, obj := range objects {
+		manifest, err := obj.MarshalJSON()
+		if err != nil {
+			return fmt.Errorf("%s: %w", refOf(obj), err)
+		}
+		r.manifests[obj] = manifest
+		obj.Object = map[string]any{
+			"apiVersion": obj.GetAPIVersion(), "kind": obj.GetKind(), "metadata": obj.Object["metadata"],
+		}
+	}
+	return nil
 }
 
 // state is what is known of an object.
@@ -136,19 +173,41 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured) erro
 }
 
 // dryRun asks the API server whether it would take the write of u, at the version last read, by the rules of the
-// real one. It answers no write, so none is recorded; and since nothing can have landed, an object that moved on is
-// only asked about again.
-func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured) error {
-	return r.send(ctx, u, nil, func(at string) (client.Object, error) {
-		_, err := r.apply(ctx, u, at, client.DryRunAll)
+// real one, and reports whether that write would change anything. It answers no write, so none is recorded; and since
+// nothing can have landed, an object that moved on is only asked about again.
+func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured) (bool, error) {
+	changes := false
+	err := r.send(ctx, u, nil, func(at string) (client.Object, error) {
+		answer, err := r.apply(ctx, u, at, client.DryRunAll)
+		if err == nil {
+			changes = drifted(r.state(keyOf(u)).live, answer)
+		}
 		return nil, err
 	})
+	s := r.state(keyOf(u))
+	s.live = nil
+	r.see(keyOf(u), s)
+	return changes, err
+}
+
+// keep records that u needs no write. It is this FolderApplier's all the same, so its uid is kept: without it, it
+// would not be pruned once it leaves the folder.
+func (r *recorder) keep(u *unstructured.Unstructured) {
+	s := r.state(keyOf(u))
+	s.live, s.managed = nil, nil
+	if s.owner == r.owner && !r.leavesAlone(u) {
+		s.appliedUID = s.uid
+	}
+	r.see(keyOf(u), s)
 }
 
 // apply sends u as a server-side apply at the version at, "" for an object that does not exist.
 func (r *recorder) apply(ctx context.Context, u *unstructured.Unstructured, at string,
-	opts ...client.PatchOption) (client.Object, error) {
-	answer := u.DeepCopy()
+	opts ...client.PatchOption) (*unstructured.Unstructured, error) {
+	answer := &unstructured.Unstructured{}
+	if err := answer.UnmarshalJSON(r.manifests[u]); err != nil {
+		return nil, err
+	}
 	answer.SetResourceVersion(at)
 	opts = append(opts, client.FieldOwner(r.manager))
 	if at != "" {
@@ -215,7 +274,7 @@ func (r *recorder) readAgain(ctx context.Context, u *unstructured.Unstructured, 
 }
 
 // answered records a write's answer. An answer at the version it was sent at changed nothing, and makes no
-// version. No answer at all is a write that was not needed, or a dry run.
+// version. No answer at all is fields that needed no taking over, or a dry run.
 func (r *recorder) answered(u *unstructured.Unstructured, answer client.Object, at string) error {
 	if answer == nil {
 		return nil
@@ -287,11 +346,11 @@ func (r *recorder) refuseAny(stage []*unstructured.Unstructured) error {
 	return err
 }
 
-// read reads an object's metadata, which is all a write needs.
+// read reads a whole object, for its dry run to be compared with.
 func (r *recorder) read(ctx context.Context, obj *unstructured.Unstructured) error {
-	m := &metav1.PartialObjectMetadata{}
-	m.SetGroupVersionKind(obj.GroupVersionKind())
-	err := r.client.Get(ctx, client.ObjectKeyFromObject(obj), m)
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(obj.GroupVersionKind())
+	err := r.client.Get(ctx, client.ObjectKeyFromObject(obj), live)
 	switch {
 	case apierrors.IsNotFound(err):
 		r.see(keyOf(obj), objectState{})
@@ -299,7 +358,11 @@ func (r *recorder) read(ctx context.Context, obj *unstructured.Unstructured) err
 	case err != nil:
 		return fmt.Errorf("read %s: %w", refOf(obj), err)
 	}
-	r.see(keyOf(obj), stateOfObject(m))
+	s, err := stateOfRead(live)
+	if err != nil {
+		return err
+	}
+	r.see(keyOf(obj), s)
 	return nil
 }
 

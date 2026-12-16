@@ -69,7 +69,8 @@ one commit deletes the object and creates it again.
 
 folder-apply applies a folder that GitOps Reverser writes, when asked. It has no sources, intervals, drift
 correction, Helm, `dependsOn`, health checks, hooks or notifications. Its
-limits are Flux's: it does not recover an apply after a crash, and it can write over an edit made during one.
+limits are Flux's: it does not recover an apply after a crash, and it can write over an edit made during one to
+an object the commit changes.
 Encrypted files are opened with age keys only.
 
 **Instead:** use Flux, with [a `FluxClaim`](bi-directional-flux.md) for the folders GitOps Reverser writes.

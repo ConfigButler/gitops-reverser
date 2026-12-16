@@ -212,9 +212,9 @@ sequenceDiagram
     W->>A: POST apply (files of c0ffee1)
     A-->>W: 200, the run started
     A->>A: record the run, build, store the inventory
-    A->>K: read the metadata of the stage's objects
+    A->>K: read the stage's objects
     A->>K: dry run of each object of the stage
-    A->>K: apply web, only at the version read
+    A->>K: apply web, which would change, only at the version read
     K-->>W: watch event: web 48230
     A->>K: delete old-flags, only at its uid and version
     K-->>W: watch event: old-flags deleted
