@@ -7,6 +7,33 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## The operator needs the `FolderApplyClaim` CRD, also without folder-apply
+
+GitOps Reverser watches `FolderApplyClaim`s whether or not you use folder-apply. Since 0.64.0 it does not stay
+up without the CRD, or without the permission to read it: it exits about 2 minutes after each start, with
+`timed out waiting for cache to be synced`. Before you upgrade:
+
+- **Apply the release's CRDs.** `helm upgrade` never adds or changes a CRD, so this holds for the chart too:
+
+  ```bash
+  kubectl apply -f https://github.com/ConfigButler/gitops-reverser/releases/download/<tag>/crds.yaml
+  ```
+
+- **If you write the operator's ClusterRole yourself, add these rules.** The chart's own role and `install.yaml`
+  have them.
+
+  ```yaml
+  - apiGroups: ["configbutler.ai"]
+    resources: ["folderapplyclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["configbutler.ai"]
+    resources: ["folderapplyclaims/status"]
+    verbs: ["get", "update", "patch"]
+  ```
+
+The kind that the last error names can be another one, such as `ClusterWatchRule`. The cause is in an earlier
+line: `no matches for kind "FolderApplyClaim"`, or `folderapplyclaims.configbutler.ai is forbidden`.
+
 ## A kustomization that names a URL is refused, whichever field names it
 
 GitOps Reverser builds the kustomizations of a repository without reaching the network. A folder
