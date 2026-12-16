@@ -85,19 +85,11 @@ func refusedIn(message string, object func(path []string) (git.RefusedObject, bo
 // for a cluster-scoped one.
 func refusedByFlux(message string) []git.RefusedObject {
 	return refusedIn(message, func(path []string) (git.RefusedObject, bool) {
-		kind, rest := path[0], path[1:]
-		if len(rest) == 1 {
-			return git.RefusedObject{Kind: kind, Name: rest[0]}, true
+		o := git.RefusedObject{Kind: path[0], Name: path[len(path)-1], GroupUnknown: true}
+		if len(path) == 1+namespacedNameSteps {
+			o.Namespace = path[1]
 		}
-		return git.RefusedObject{
-			Kind:      kind,
-			Namespace: rest[0],
-			Name:      rest[1],
-		}, len(
-			rest,
-		) == len(
-			[]string{"namespace", "name"},
-		)
+		return o, len(path) <= 1+namespacedNameSteps
 	})
 }
 
@@ -106,13 +98,14 @@ func refusedByFlux(message string) []git.RefusedObject {
 func refusedByFolderApply(reason string) []git.RefusedObject {
 	return refusedIn(reason, func(path []string) (git.RefusedObject, bool) {
 		// The apiVersion is one step for the core group and two for any other.
+		group := ""
 		if path[0] != "v1" {
-			path = path[1:]
+			group, path = path[0], path[1:]
 		}
 		if len(path) != 1+1+namespacedNameSteps {
 			return git.RefusedObject{}, false
 		}
-		return git.RefusedObject{Kind: path[1], Namespace: path[2], Name: path[3]}, true
+		return git.RefusedObject{Group: group, Kind: path[1], Namespace: path[2], Name: path[3]}, true
 	})
 }
 
@@ -137,7 +130,13 @@ func refusedByArgoCD(operationState map[string]any) []git.RefusedObject {
 			continue
 		}
 		refused = append(refused, git.RefusedObject{
-			Kind: field("kind"), Namespace: field("namespace"), Name: field("name"), Reason: field("message"),
+			Group: field(
+				"group",
+			),
+			Kind:      field("kind"),
+			Namespace: field("namespace"),
+			Name:      field("name"),
+			Reason:    field("message"),
 		})
 	}
 	return refused

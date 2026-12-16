@@ -125,7 +125,10 @@ func (d *mergeDeclarations) readInBackground(
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	doc.url, doc.kinds = url, kinds
+	// A refresh that ended meanwhile read a newer document.
+	if doc.url == "" {
+		doc.url, doc.kinds = url, kinds
+	}
 }
 
 func readFirst(

@@ -182,6 +182,9 @@ type openEdit struct {
 	overwritten bool
 	// deletion says the edit deleted the object.
 	deletion bool
+	// over is the overwritten edit this one took the place of, when this one was to be written by field, so nothing
+	// was said of it.
+	over *openEdit
 }
 
 // sayEditMayBeLost logs and counts an update of an object whose last edit the applier wrote over, when no
@@ -197,6 +200,23 @@ func (l *branchWorkerEventLoop) sayEditMayBeLost(key clusterObject, event Event)
 		(len(event.edits) > 0 && !lost.deletion) || !l.appliedTarget(event) {
 		return
 	}
+	l.sayLost(lost, event)
+}
+
+// sayOverwrittenEditMayBeLost is sayEditMayBeLost for an event that was to be written by field and is written whole after
+// all (bringWhatIsMissing), when an overwritten edit came before it.
+func (l *branchWorkerEventLoop) sayOverwrittenEditMayBeLost(event Event) {
+	key := clusterObjectOf(event)
+	edit := l.openEdits[key]
+	if edit.over == nil || !edit.sameWrite(event) {
+		return
+	}
+	l.sayLost(*edit.over, event)
+	edit.over = nil
+	l.openEdits[key] = edit
+}
+
+func (l *branchWorkerEventLoop) sayLost(lost openEdit, event Event) {
 	l.w.Log.Info("An edit may be lost: the applier wrote over it, and the object was edited again before a "+
 		"Repair put it back", "branch", l.w.Branch, "object", event.Identifier.String(),
 		"gitTarget", itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace).String(),
@@ -246,8 +266,14 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject, event Event) {
 		l.openEdits = map[clusterObject]openEdit{}
 	}
 	l.editSeq++
+	var over *openEdit
+	if before := l.openEdits[key]; before.overwritten && !before.sameWrite(event) && len(event.edits) > 0 {
+		before.over = nil
+		over = &before
+	}
 	l.openEdits[key] = openEdit{
-		seq: l.editSeq, target: target,
+		over: over,
+		seq:  l.editSeq, target: target,
 		author: event.UserInfo.Username, auditID: lastAuditID(event), version: event.ResourceVersion,
 		deletion:    event.Operation == string(itypes.OperationDelete),
 		overwritten: l.openEdits[key].overwritten && l.openEdits[key].sameWrite(event),

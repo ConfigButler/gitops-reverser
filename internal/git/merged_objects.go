@@ -33,7 +33,6 @@ import (
 
 // mergedObject is an object Git holds with an edit and other values than the cluster's beside it.
 type mergedObject struct {
-	target     itypes.ResourceReference
 	identifier itypes.ResourceIdentifier
 	kind       string
 	// kept are the fields in which Git held another value than the cluster.
@@ -76,27 +75,25 @@ func (l *branchWorkerEventLoop) notePublishedWhole(write *PendingWrite) {
 	if write.resyncActions == nil {
 		return
 	}
-	cluster := l.clusterOf(itypes.NewResourceReference(write.GitTargetName, write.GitTargetNamespace))
 	for _, upsert := range write.resyncActions.upserts {
-		delete(l.mergedObjects, clusterObject{cluster: cluster, object: objectKey(upsert.Resource)})
+		delete(l.mergedObjects, l.keyIn(write, upsert.Resource))
 	}
 	for _, deleted := range write.resyncActions.deletes {
-		delete(l.mergedObjects, clusterObject{cluster: cluster, object: objectKey(deleted.resource)})
+		delete(l.mergedObjects, l.keyIn(write, deleted.resource))
 	}
 }
 
 func (l *branchWorkerEventLoop) notePublishedMerge(event Event, kept []string, commit string) {
-	key := clusterObjectOf(event)
+	key := versionKeyOf(event)
 	if len(kept) == 0 || event.Object == nil || !l.appliedTarget(event) {
 		delete(l.mergedObjects, key)
 		return
 	}
 	if l.mergedObjects == nil {
-		l.mergedObjects = map[clusterObject]mergedObject{}
+		l.mergedObjects = map[versionKey]mergedObject{}
 	}
 	l.mergedSeq++
 	l.mergedObjects[key] = mergedObject{
-		target:     itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace),
 		identifier: event.Identifier, kind: event.Object.GetKind(), kept: kept, seq: l.mergedSeq,
 	}
 	l.w.Log.Info("Wrote an edit beside other values that Git holds; the cluster has not run the two together yet",
@@ -107,10 +104,10 @@ func (l *branchWorkerEventLoop) notePublishedMerge(event Event, kept []string, c
 }
 
 // mergedHeldBy is the merged objects an attempt for state, sent for the tip just pushed, applies.
-func (l *branchWorkerEventLoop) mergedHeldBy(state *applierState) map[clusterObject]uint64 {
-	holds := map[clusterObject]uint64{}
+func (l *branchWorkerEventLoop) mergedHeldBy(state *applierState) map[versionKey]uint64 {
+	holds := map[versionKey]uint64{}
 	for key, merged := range l.mergedObjects {
-		if slices.ContainsFunc(state.targets, func(target branchTarget) bool { return target.ref == merged.target }) {
+		if slices.ContainsFunc(state.targets, func(target branchTarget) bool { return target.ref == key.target }) {
 			holds[key] = merged.seq
 		}
 	}
@@ -120,7 +117,7 @@ func (l *branchWorkerEventLoop) mergedHeldBy(state *applierState) map[clusterObj
 // settleMerged takes the end of an apply to the merged objects it held: one that was applied is like any other object
 // from here on, and one that was refused falls back to the version the cluster runs.
 func (l *branchWorkerEventLoop) settleMerged(state *applierState, attempt *inflightAttempt, res ApplyResult) {
-	held := func(key clusterObject) (mergedObject, bool) {
+	held := func(key versionKey) (mergedObject, bool) {
 		merged, ok := l.mergedObjects[key]
 		return merged, ok && merged.seq == attempt.merged[key] && !merged.fallingBack
 	}
@@ -139,8 +136,8 @@ func (l *branchWorkerEventLoop) settleMerged(state *applierState, attempt *infli
 			if !ok {
 				continue
 			}
-			if reason, refused := refusalOf(merged, res.Refused); refused {
-				byTarget[merged.target] = append(byTarget[merged.target],
+			if reason, refused := l.refusalOf(merged, attempt, res.Refused); refused {
+				byTarget[key.target] = append(byTarget[key.target],
 					refusedMerge{key: key, mergedObject: merged, reason: reason})
 			}
 		}
@@ -158,19 +155,32 @@ func (l *branchWorkerEventLoop) settleMerged(state *applierState, attempt *infli
 type refusedMerge struct {
 	mergedObject
 
-	key    clusterObject
+	key    versionKey
 	reason string
 }
 
-// refusalOf is why an object is among the refused ones, and whether it is.
-func refusalOf(merged mergedObject, refused []RefusedObject) (string, bool) {
-	i := slices.IndexFunc(refused, func(r RefusedObject) bool {
-		return r.Kind == merged.kind && r.Name == merged.identifier.Name && r.Namespace == merged.identifier.Namespace
-	})
+// refusalOf is why an object is among the refused ones, and whether it is. An applier that does not say the group of an
+// object it names (Flux) may mean either of two merged objects that differ in nothing else: then it names none of them.
+func (l *branchWorkerEventLoop) refusalOf(
+	merged mergedObject, attempt *inflightAttempt, refused []RefusedObject,
+) (string, bool) {
+	i := slices.IndexFunc(refused, func(r RefusedObject) bool { return r.names(merged) })
 	if i < 0 {
 		return "", false
 	}
+	for key := range attempt.merged {
+		if other, held := l.mergedObjects[key]; held && other.identifier.Group != merged.identifier.Group &&
+			refused[i].names(other) {
+			return "", false
+		}
+	}
 	return refused[i].Reason, true
+}
+
+// names reports whether a refused object can be the merged one.
+func (r RefusedObject) names(merged mergedObject) bool {
+	return r.Kind == merged.kind && r.Name == merged.identifier.Name && r.Namespace == merged.identifier.Namespace &&
+		(r.GroupUnknown || r.Group == merged.identifier.Group)
 }
 
 // fallBack decides a write that puts the refused objects of one GitTarget back to the version the cluster runs. The
@@ -179,16 +189,20 @@ func refusalOf(merged mergedObject, refused []RefusedObject) (string, bool) {
 func (l *branchWorkerEventLoop) fallBack(state *applierState, target itypes.ResourceReference, refused []refusedMerge) {
 	log := l.w.Log.WithValues("branch", l.w.Branch, "gitTarget", target.String(), "applier", state.ref.String())
 	if state.foreign || l.w.inbox.foreignPending() {
-		// Somebody pushed since the apply was sent, and it may be the correction. The apply it brings says whether the object still does not fit.
+		// Somebody pushed since the apply was sent, and it may be the correction. The apply it brings says whether the
+		// object still does not fit.
 		log.Info("An applier refused an object that holds an edit and a push together; a newer commit is applied first",
 			"objects", len(refused))
 		return
 	}
-	slices.SortFunc(refused, func(a, b refusedMerge) int { return strings.Compare(a.key.object, b.key.object) })
+	slices.SortFunc(
+		refused,
+		func(a, b refusedMerge) int { return strings.Compare(a.key.object.object, b.key.object.object) },
+	)
 	var desired []manifestanalyzer.DesiredResource
 	var objects []mergedObject
 	for _, merged := range refused {
-		version, known := l.versions[versionKey{target: target, object: merged.key}]
+		version, known := l.versions[merged.key]
 		if !known {
 			log.Info("An applier refused an object that holds an edit and a push together, and the cluster's version "+
 				"of it is not known; Git keeps it as it is", "object", merged.identifier.String(), "reason", merged.reason)

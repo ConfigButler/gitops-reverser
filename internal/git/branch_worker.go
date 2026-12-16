@@ -1267,7 +1267,7 @@ type branchWorkerEventLoop struct {
 	unwrittenSeq uint64
 	// mergedObjects are the objects Git holds with fields of an edit and other values than the cluster's beside them,
 	// until an apply of them succeeds or fails (merged_objects.go).
-	mergedObjects map[clusterObject]mergedObject
+	mergedObjects map[versionKey]mergedObject
 	mergedSeq     uint64
 	// savesWaiting are the CommitRequests that wait for a running apply to end, in order
 	// (registerWaitingSaves).
@@ -1822,7 +1822,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		return
 	}
 	if pendingWrite.Target().Suspend {
-		defer l.didNotReachGit(objectsOf(events))
+		defer l.didNotReachGit(objectsOf(events), l.decisions)
 	}
 	pendingWrite.CommitMessage = effectiveMessage
 	pendingWrite.ChangeKey = window.ChangeKey
@@ -1925,7 +1925,7 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 // attached CommitRequest as Failed so the controller does not poll forever.
 func (l *branchWorkerEventLoop) dropWindow(window *openWindow, pendingCR *commitRequestID, cause error) {
 	l.windows.remove(window)
-	l.didNotReachGit(objectsOf(window.orderedEvents()))
+	l.didNotReachGit(objectsOf(window.orderedEvents()), l.decisions)
 	l.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
 	if pendingCR != nil {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Branch: l.w.Branch, Err: cause})

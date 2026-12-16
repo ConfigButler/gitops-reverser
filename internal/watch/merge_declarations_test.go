@@ -142,3 +142,25 @@ func TestMergeDeclarations_ASlowClusterHoldsUpOneEditForAMoment(t *testing.T) {
 		assert.Equal(t, 1, server.indexes)
 	})
 }
+
+// A CRD changes while the first read of it is slow: a refresh reads the new schema, and the old one that comes in after
+// it is dropped.
+func TestMergeDeclarations_AFirstReadThatComesInLateDoesNotReplaceANewerOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const path = "apis/shop.example.com/v1"
+		order := schema.GroupVersionKind{Group: "shop.example.com", Version: "v1", Kind: "Order"}
+		old := &servedOpenAPI{version: "1", documents: map[string]string{path: orderDocument("sku")}}
+		slow := func() (openapi.Client, error) {
+			time.Sleep(time.Minute)
+			return old, nil
+		}
+		var d mergeDeclarations
+		assert.Nil(t, d.of(order, logr.Discard(), slow))
+		changed := &servedOpenAPI{version: "2", documents: map[string]string{path: orderDocument("id")}}
+		d.refresh(logr.Discard(), changed.client)
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		assert.Equal(t, []fieldmerge.Key{{Name: "id"}}, d.of(order, logr.Discard(), slow).Fields["lines"].Keys)
+	})
+}

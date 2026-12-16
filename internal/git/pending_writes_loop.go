@@ -435,8 +435,7 @@ func (l *branchWorkerEventLoop) settleDropped(pendingWrite PendingWrite, err err
 		l.fallBackNotMade(pendingWrite, err)
 		return
 	}
-	l.didNotReachGit(unwrittenObjects(pendingWrite,
-		l.clusterOf(itypes.NewResourceReference(pendingWrite.GitTargetName, pendingWrite.GitTargetNamespace))))
+	l.didNotReachGit(l.objectsOfWrite(&pendingWrite), pendingWrite.decision)
 	switch {
 	case pendingWrite.origin.resync != nil && !pendingWrite.origin.answered:
 		req := pendingWrite.origin.resync

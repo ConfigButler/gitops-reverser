@@ -233,7 +233,9 @@ type ApplyResult struct {
 
 // RefusedObject is an object an applier named as refused. Namespace is empty for a cluster-scoped one.
 type RefusedObject struct {
-	Kind, Namespace, Name string
+	Group, Kind, Namespace, Name string
+	// GroupUnknown says the applier does not name the group: Flux.
+	GroupUnknown bool
 	// Reason is what the applier said of it.
 	Reason string
 }

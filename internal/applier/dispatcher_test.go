@@ -795,7 +795,7 @@ func TestDispatcher_AFailedApplyIsSuspendedAgain(t *testing.T) {
 	assert.Equal(t, git.ApplyFailed, res.Outcome)
 	assert.Equal(
 		t,
-		[]git.RefusedObject{{Kind: "ConfigMap", Namespace: "apps", Name: "x", Reason: "too long"}},
+		[]git.RefusedObject{{Kind: "ConfigMap", Namespace: "apps", Name: "x", Reason: "too long", GroupUnknown: true}},
 		res.Refused,
 	)
 	require.ErrorContains(t, res.Err, "ConfigMap/apps/x dry-run failed")

@@ -61,7 +61,13 @@ func TestRefusedByFlux(t *testing.T) {
 			message: "health check failed after 30s: timeout waiting for: [Deployment/shop/web status: 'InProgress']"},
 		"a build that failed": {message: "kustomize build failed: accumulating resources"},
 	} {
-		t.Run(name, func(t *testing.T) { assert.Equal(t, tc.want, refusedNames(refusedByFlux(tc.message))) })
+		t.Run(name, func(t *testing.T) {
+			refused := refusedByFlux(tc.message)
+			assert.Equal(t, tc.want, refusedNames(refused))
+			for _, object := range refused {
+				assert.True(t, object.GroupUnknown, "Flux names no group")
+			}
+		})
 	}
 }
 
@@ -76,6 +82,8 @@ func TestRefusedByRunOfFolderApply(t *testing.T) {
 	assert.Equal(t, git.ApplyFailed, progress.Outcome)
 	assert.Equal(t, []string{"Deployment/shop/web", "Namespace//shop"}, refusedNames(progress.Refused))
 	assert.Equal(t, `Deployment.apps "web" is invalid: spec.replicas: must be 0 or more`, progress.Refused[0].Reason)
+	assert.Equal(t, "apps", progress.Refused[0].Group)
+	assert.Empty(t, progress.Refused[1].Group, "the core group")
 
 	run.Cause = protocol.CauseNoAnswer
 	assert.Empty(t, runProgress(run).Refused, "an API server that did not answer refused nothing")
@@ -105,7 +113,7 @@ func TestRefusedByArgoCD(t *testing.T) {
 	require.True(t, found)
 	assert.Equal(t, git.ApplyFailed, progress.Outcome)
 	assert.Equal(t, []git.RefusedObject{
-		{Kind: "Deployment", Namespace: "shop", Name: "web", Reason: "is invalid"},
+		{Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "web", Reason: "is invalid"},
 		{Kind: "Namespace", Name: "shop", Reason: "denied"},
 	}, progress.Refused)
 }

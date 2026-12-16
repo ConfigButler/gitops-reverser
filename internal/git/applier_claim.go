@@ -444,7 +444,7 @@ type inflightAttempt struct {
 	edits map[clusterObject]uint64
 	// merged are the merged objects the commit it applies holds, by the number each had when it was sent
 	// (merged_objects.go).
-	merged map[clusterObject]uint64
+	merged map[versionKey]uint64
 	// recorded is set, on the requester's goroutine and before its reports, once the requester
 	// called the attempt's Record: from then on the applier claim may hold its operation, so an ending
 	// that asked for no apply withdraws it.

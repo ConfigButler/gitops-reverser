@@ -8,8 +8,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/fieldmerge"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
@@ -477,28 +479,83 @@ func TestMergeEdits_AfterAnEditThatWasRefused(t *testing.T) {
 	assert.Equal(t, settings("a9", "b3"), f.file(settingsFile), "and the one after that is merged again")
 }
 
-// The edit is committed, and only the replay onto a push is refused. The other person's edit of the object, decided
-// after it, brings it.
-func TestMergeEdits_AnEditRefusedInAReplayIsBroughtByTheNextWrite(t *testing.T) {
-	objects := map[clusterObject]bool{}
+// A write that was committed and then failed for good takes its edits with it. A window that is open and holds a later
+// edit of the object is written whole, and brings them. A write decided before the failed one owes it nothing, and stays
+// as it is.
+func TestMergeEdits_AFailedWriteIsBroughtByLaterWritesAlone(t *testing.T) {
 	f := newSettingsFixture(t, "merge-replay-refused")
 	holdPushes(f.loop)
-	f.writeWindow(f.live(alice, settings("a2", "b1")))
-	f.loop.finalizeOpenWindow()
-	f.loop.advance()
-	f.writeWindow(f.live(bob, settings("a2", "b2")))
+	decide := func(author, a, b string) {
+		f.writeWindow(f.live(author, settings(a, b)))
+		f.loop.finalizeOpenWindow()
+		f.loop.advance()
+	}
+	decide(alice, "a1", "b2")
+	decide(bob, "a2", "b2")
+	f.writeWindow(f.live(alice, settings("a2", "b3")))
 	window := f.loop.windows.only()
 	require.NotNil(t, window)
-	charged := f.loop.windows.bytes()
-	require.Len(t, window.orderedEvents()[0].edits, 1)
+	require.Len(t, f.loop.pendingWrites, 2)
 
-	for object := range objectsOf(f.loop.pendingWrites[0].Events) {
-		objects[object] = true
+	f.loop.settleFailed(1, assert.AnError)
+	assert.Empty(t, window.orderedEvents()[0].edits, "alice's later write is the whole object now")
+	assert.NotEmpty(t, f.loop.pendingWrites[0].Events[0].edits, "her earlier one is not")
+}
+
+// The declaration of a list can change between two edits, since a CRD can. Each edit keeps the keys it was made with.
+func TestMergeEdits_AListWhoseKeysChangeBetweenTwoEdits(t *testing.T) {
+	order := func(first, second string) string {
+		return "apiVersion: shop.example.com/v1\nkind: Order\nmetadata:\n  name: o\n  namespace: default\nspec:\n  lines:\n" +
+			"    - sku: s1\n      id: i1\n      count: " + first + "\n    - sku: s2\n      id: i2\n      count: " + second + "\n"
 	}
-	f.loop.settleFailed(0, assert.AnError)
-	assert.Empty(t, window.orderedEvents()[0].edits, "bob's write is the whole object now")
-	assert.LessOrEqual(t, f.loop.windows.bytes(), charged)
-	require.NotEmpty(t, objects)
+	f := newMergeFixture(t, "merge-keys-change", map[string]string{"o.yaml": order("1", "2")})
+	f.writeWindow(f.live(alice, order("3", "2")))
+	f.worker.mergeDeclarations = func(string, schema.GroupVersionKind) *fieldmerge.Declaration {
+		return &fieldmerge.Declaration{Fields: map[string]*fieldmerge.Declaration{
+			"spec": {Fields: map[string]*fieldmerge.Declaration{
+				"lines": {List: fieldmerge.ListKeyed, Keys: []fieldmerge.Key{{Name: "id"}}},
+			}},
+		}}
+	}
+	f.writeWindow(f.live(alice, order("3", "4")))
+	require.Len(t, f.loop.windows.only().orderedEvents()[0].edits, 2, "kept apart")
+	f.push("o.yaml", "id: i1\n", "id: i1\n      note: pushed\n")
+	f.publishAny()
+	assert.Equal(t, strings.Replace(order("3", "4"), "id: i1\n", "id: i1\n      note: pushed\n", 1), f.file("o.yaml"))
+}
+
+// A new object and an edit of it are one window. The applier took a large field away in between, and the window brings it
+// back, so it is charged for it.
+func TestMergeEdits_AWindowIsChargedForWhatItBringsBack(t *testing.T) {
+	f := newUnseenMergeFixture(t, "merge-charge", map[string]string{settingsFile: settings("a1", "b1")})
+	large := strings.Repeat("x", 10_000)
+	// Not a whole wake: its end would close the window, for the Repair that the applier's write asks for.
+	f.loop.handleLiveEvents(&WriteRequest{Events: []Event{
+		f.live(
+			alice,
+			settings(large, "b1"),
+		),
+		f.live(fluxUser, settings("a1", "b1")),
+		f.live(alice, settings("a1", "b2")),
+	}})
+	assert.Greater(t, f.loop.windows.bytes(), int64(len(large)))
+	f.publishAny()
+	assert.Equal(t, settings(large, "b2"), f.file(settingsFile))
+	f.assertNothingHeld()
+}
+
+// Alice's edit is in an open window when the applier writes over it. Bob's edit closes that window, which cannot be
+// built, so his is written whole after all, with the applier's older value in it. That is said.
+func TestMergeEdits_AnEditThatIsWrittenWholeAfterAllSaysWhatItMayLose(t *testing.T) {
+	f := newSettingsFixture(t, "merge-said-late")
+	f.startsApply()
+	f.writeWindow(f.live(alice, settings("a2", "b1")), f.live(fluxUser, settings("a1", "b1")))
+	assert.Zero(t, possiblyLost(f.reader))
+	f.withoutProvider(func() { f.writeWindow(f.live(bob, settings("a1", "b2"))) })
+	assert.Equal(t, int64(1), possiblyLost(f.reader))
+	lines := f.logged.matching("An edit may be lost")
+	require.Len(t, lines, 1)
+	assert.Contains(t, lines[0], `"lostAuthor"="alice@example.com"`)
 }
 
 // A suspended GitTarget writes nothing. The next edit after it is resumed brings what was edited meanwhile, also when a

@@ -81,10 +81,11 @@ func (l *branchWorkerEventLoop) noteVersion(event *Event) {
 	if err != nil || held.GetAPIVersion() != event.Object.GetAPIVersion() {
 		return
 	}
+	declared := l.declarationOf(*event)
 	event.edits = []objectEdit{{
 		after:  event.Object,
-		change: fieldmerge.Diff(held.Object, event.Object.Object, l.declarationOf(*event)),
-		from:   before.seq, to: after.seq,
+		change: fieldmerge.Diff(held.Object, event.Object.Object, declared), declared: declared,
+		from: before.seq, to: after.seq,
 		size: int64(len(after.object)),
 	}}
 }
@@ -130,6 +131,9 @@ func (l *branchWorkerEventLoop) declarationOf(event Event) *fieldmerge.Declarati
 func (l *branchWorkerEventLoop) bringWhatIsMissing(event *Event) {
 	key := versionKeyOf(*event)
 	if version, known := l.versions[key]; known && version.unwritten != 0 {
+		if len(event.edits) > 0 {
+			l.sayOverwrittenEditMayBeLost(*event)
+		}
 		event.edits, version.unwritten = nil, 0
 		l.versions[key] = version
 	}
@@ -164,14 +168,12 @@ func (l *branchWorkerEventLoop) noteSnapshot(req *ResyncRequest) {
 // snapshotWritten records that a snapshot's write was made: it wrote whole objects, so what was missing when it was
 // decided is in Git now. A suspended GitTarget writes nothing, so every object it showed can hold an edit that is missing.
 func (l *branchWorkerEventLoop) snapshotWritten(write *PendingWrite) {
-	target := itypes.NewResourceReference(write.GitTargetName, write.GitTargetNamespace)
-	objects := unwrittenObjects(*write, l.clusterOf(target))
+	objects := l.objectsOfWrite(write)
 	if write.Target().Suspend {
-		l.didNotReachGit(objects)
+		l.didNotReachGit(objects, write.decision)
 		return
 	}
-	for object := range objects {
-		key := versionKey{target: target, object: object}
+	for key := range objects {
 		if version, known := l.versions[key]; known && version.unwritten <= write.unwrittenSeq {
 			version.unwritten = 0
 			l.versions[key] = version
@@ -199,46 +201,55 @@ func (l *branchWorkerEventLoop) forgetVersions() {
 			delete(l.versions, key)
 		}
 	}
-	for object, merged := range l.mergedObjects {
-		if !l.appliedTarget(Event{GitTargetName: merged.target.Name, GitTargetNamespace: merged.target.Namespace}) {
-			delete(l.mergedObjects, object)
+	for key := range l.mergedObjects {
+		if !l.appliedTarget(Event{GitTargetName: key.target.Name, GitTargetNamespace: key.target.Namespace}) {
+			delete(l.mergedObjects, key)
 		}
 	}
 }
 
 // didNotReachGit has the next write of each object be the whole one, since an edit of it was not written: the writes
-// not committed yet and the windows still open, and the next edit that comes. Without it that edit would never be
-// written, because the next one changes other fields.
-func (l *branchWorkerEventLoop) didNotReachGit(objects map[clusterObject]bool) {
+// decided after decision, the windows still open, and the next edit that comes. Without it that edit would never be
+// written, because the next one changes other fields. A write decided before the edit owes it nothing, and neither does
+// another GitTarget that holds the object.
+func (l *branchWorkerEventLoop) didNotReachGit(objects map[versionKey]bool, decision uint64) {
 	if len(objects) == 0 {
 		return
 	}
 	l.unwrittenSeq++
 	for i := range l.pendingWrites {
-		writtenWhole(l.pendingWrites[i].Events, objects)
+		if l.pendingWrites[i].decision > decision {
+			writtenWhole(l.pendingWrites[i].Events, objects)
+		}
 	}
 	for _, window := range l.windows.all() {
 		for path, event := range window.pathToEvent {
-			if len(event.edits) > 0 && objects[clusterObjectOf(event)] {
+			if len(event.edits) > 0 && objects[versionKeyOf(event)] {
 				l.windows.charge(window, -editsCharge(&event))
 				event.edits = nil
 				window.pathToEvent[path] = event
 			}
 		}
 	}
-	for key, version := range l.versions {
-		if objects[key.object] {
+	for key := range objects {
+		if version, known := l.versions[key]; known {
 			version.unwritten = l.unwrittenSeq
 			l.versions[key] = version
 		}
 	}
 }
 
-// unwrittenObjects is the objects of a write that was not made.
-func unwrittenObjects(write PendingWrite, cluster string) map[clusterObject]bool {
+// objectsOfWrite is the objects a write is of.
+func (l *branchWorkerEventLoop) objectsOfWrite(write *PendingWrite) map[versionKey]bool {
 	objects := objectsOf(write.Events)
 	for _, desired := range write.Desired {
-		objects[clusterObject{cluster: cluster, object: objectKey(desired.Resource)}] = true
+		objects[l.keyIn(write, desired.Resource)] = true
 	}
 	return objects
+}
+
+// keyIn is an object as the GitTarget of a write holds it.
+func (l *branchWorkerEventLoop) keyIn(write *PendingWrite, object itypes.ResourceIdentifier) versionKey {
+	target := itypes.NewResourceReference(write.GitTargetName, write.GitTargetNamespace)
+	return versionKey{target: target, object: clusterObject{cluster: l.clusterOf(target), object: objectKey(object)}}
 }

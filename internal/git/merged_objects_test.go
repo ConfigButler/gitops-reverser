@@ -24,7 +24,13 @@ const limitsFile = "limits.yaml"
 
 // refusedLimits is what the applier says of the merged object.
 func refusedLimits() RefusedObject {
-	return RefusedObject{Kind: "Order", Namespace: "default", Name: "limits", Reason: "min is above max"}
+	return RefusedObject{
+		Group:     "shop.example.com",
+		Kind:      "Order",
+		Namespace: "default",
+		Name:      "limits",
+		Reason:    "min is above max",
+	}
 }
 
 // mergedLimits is a folder where somebody pushed min 5, and Alice set max 3 before that was applied. Git holds both, and
@@ -111,6 +117,44 @@ func TestMergedObject_StaysWhenTheApplyFailsOverSomethingElse(t *testing.T) {
 			// The apply after it says whether the two fit.
 			f.refuses(f.nextApply(), refusedLimits())
 			assert.Equal(t, limits("1", "3"), f.file(limitsFile))
+		})
+	}
+}
+
+// What Git held can differ from the cluster in no more than the order of a list, or in the spelling of a text that would
+// be the same as a quantity. The cluster ran neither, so the object is a merged one.
+func TestMergedObject_ThatDiffersInOrderOrInTextAlone(t *testing.T) {
+	const orderFile = "order.yaml"
+	lines := func(first, second, code, note string) string {
+		return "apiVersion: shop.example.com/v1\nkind: Order\nmetadata:\n  name: order\n  namespace: default\nspec:\n" +
+			"  lines:\n    - sku: " + first + "\n    - sku: " + second + "\n  code: " + code + "\n  note: " + note + "\n"
+	}
+	for name, tc := range map[string]struct{ old, pushed, git, kept string }{
+		"order": {
+			old: "    - sku: a\n    - sku: b\n", pushed: "    - sku: b\n    - sku: a\n",
+			git: lines("b", "a", `"1"`, "n2"), kept: "spec.lines (order)",
+		},
+		"text": {
+			old: `code: "1"`, pushed: "code: 1000m",
+			git: lines("a", "b", "1000m", "n2"), kept: "spec.code",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMergeFixture(t, "merged-"+name, map[string]string{orderFile: lines("a", "b", `"1"`, "n1")})
+			f.push(orderFile, tc.old, tc.pushed)
+			f.edits(f.live(alice, lines("a", "b", `"1"`, "n2")))
+			require.Equal(t, tc.git, f.file(orderFile), "the push and the edit")
+			said := f.logged.matching("Wrote an edit beside other values")
+			require.Len(t, said, 1)
+			assert.Contains(t, said[0], `"keptFromGit"=["`+tc.kept+`"]`)
+			assert.Equal(t, int64(1), f.merged(mergedWritten))
+
+			f.refuses(f.nextOfPush(), RefusedObject{
+				Group: "shop.example.com", Kind: "Order", Namespace: "default", Name: "order", Reason: "no",
+			})
+			assert.Equal(t, lines("a", "b", `"1"`, "n2"), f.file(orderFile), "what the cluster runs")
+			assert.Contains(t, gitIn(t, f.repoDir, "log", "-1", "--format=%B", "main"), tc.kept)
+			assert.Equal(t, int64(1), f.merged(mergedFellBack))
 		})
 	}
 }

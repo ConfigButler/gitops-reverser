@@ -26,6 +26,8 @@ type objectEdit struct {
 	change *fieldmerge.Change
 	// from and to number the versions of the object before and after the edit (objectVersion.seq).
 	from, to uint64
+	// declared is how the object's lists merge, as it was known when the edit was made.
+	declared *fieldmerge.Declaration
 	// size is after's estimated serialized size.
 	size int64
 }
@@ -59,7 +61,8 @@ func foldEdits(replaced, next Event) Event {
 		return next
 	}
 	if len(replaced.edits) == 0 {
-		next.Object, next.edits = next.onto(replaced.Object.Object), nil
+		// Another object than the one that was measured.
+		next.Object, next.edits, next.sized = next.onto(replaced.Object.Object), nil, false
 		return next
 	}
 	last, first := replaced.edits[len(replaced.edits)-1], next.edits[0]
@@ -68,7 +71,7 @@ func foldEdits(replaced, next Event) Event {
 		return next
 	}
 	edits := append([]objectEdit(nil), replaced.edits...)
-	if last.to == first.from {
+	if last.to == first.from && last.declared == first.declared {
 		first.change, first.from = fieldmerge.Compose(last.change, first.change), last.from
 		edits[len(edits)-1] = first
 	} else {
@@ -90,19 +93,19 @@ func editsCharge(e *Event) int64 {
 }
 
 // writtenWhole has the events of objects written as whole objects from here on.
-func writtenWhole(events []Event, objects map[clusterObject]bool) {
+func writtenWhole(events []Event, objects map[versionKey]bool) {
 	for i := range events {
-		if len(events[i].edits) > 0 && objects[clusterObjectOf(events[i])] {
+		if len(events[i].edits) > 0 && objects[versionKeyOf(events[i])] {
 			events[i].edits = nil
 		}
 	}
 }
 
-// objectsOf is the objects the events are of.
-func objectsOf(events []Event) map[clusterObject]bool {
-	objects := make(map[clusterObject]bool, len(events))
+// objectsOf is the objects the events are of, each as its GitTarget holds it.
+func objectsOf(events []Event) map[versionKey]bool {
+	objects := make(map[versionKey]bool, len(events))
 	for i := range events {
-		objects[clusterObjectOf(events[i])] = true
+		objects[versionKeyOf(events[i])] = true
 	}
 	return objects
 }
