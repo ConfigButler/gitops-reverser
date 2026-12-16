@@ -11,16 +11,47 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// Metrics counts the runs of a process. No object and no message of a run becomes a label, so its series
-// grow with the FolderAppliers alone.
+// Metrics counts the runs of a process, and what they did. No object and no message of a run becomes a label, so its
+// series grow with the FolderAppliers alone.
 type Metrics struct {
 	runs     *prometheus.CounterVec
 	duration *prometheus.HistogramVec
+	objects  *prometheus.CounterVec
+	steps    *prometheus.HistogramVec
 }
+
+// action is what a run did with an object.
+type action string
+
+const (
+	actionCreated action = "created"
+	// actionUpdated is one new version or more: a takeover of fields and the write after it are one.
+	actionUpdated action = "updated"
+	// actionUnchanged is an object that is as the folder has it.
+	actionUnchanged action = "unchanged"
+	actionDeleted   action = "deleted"
+)
+
+// step is a part of a run. The stages of an apply go through stepRead to stepWait one after the other.
+type step string
+
+const (
+	stepBuild  step = "build"
+	stepRead   step = "read"
+	stepDryRun step = "dry_run"
+	stepWrite  step = "write"
+	stepWait   step = "wait"
+	stepPrune  step = "prune"
+)
 
 // runBuckets go from an apply that changes a few objects to one at the longest spec.timeout.
 func runBuckets() []float64 {
 	return []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600}
+}
+
+// stepBuckets are runBuckets, and below them those of a step that takes milliseconds.
+func stepBuckets() []float64 {
+	return append([]float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05}, runBuckets()...)
 }
 
 // NewMetrics registers the metrics with reg.
@@ -36,8 +67,18 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Help:    "How long a run took, from its start to its end, by FolderApplier, phase and cause.",
 			Buckets: runBuckets(),
 		}, labels),
+		objects: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "folder_apply_objects_total",
+			Help: "Objects the runs created, updated, found unchanged or deleted, each once per run, by FolderApplier.",
+		}, []string{"applier_namespace", "applier_name", "action"}),
+		// Without the FolderApplier, which would multiply the series: the duration of a run says which folder is slow.
+		steps: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "folder_apply_step_duration_seconds",
+			Help:    "How long each step of a run took, summed over the stages of the apply, for the steps it reached.",
+			Buckets: stepBuckets(),
+		}, []string{"step"}),
 	}
-	for _, c := range []prometheus.Collector{m.runs, m.duration} {
+	for _, c := range []prometheus.Collector{m.runs, m.duration, m.objects, m.steps} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
 		}
@@ -61,6 +102,7 @@ func (m *Metrics) forget(key types.NamespacedName) {
 	labels := prometheus.Labels{"applier_namespace": key.Namespace, "applier_name": key.Name}
 	m.runs.DeletePartialMatch(labels)
 	m.duration.DeletePartialMatch(labels)
+	m.objects.DeletePartialMatch(labels)
 }
 
 // applierMetrics counts the runs of one FolderApplier. Nil counts nothing.
@@ -69,13 +111,25 @@ type applierMetrics struct {
 	key     types.NamespacedName
 }
 
-func (a *applierMetrics) ended(op protocol.Operation, took time.Duration) {
+// ended counts a run that ended, with how long it and each step it reached took.
+func (a *applierMetrics) ended(op protocol.Operation, took time.Duration, steps map[step]time.Duration) {
 	if a == nil {
 		return
 	}
 	labels := []string{a.key.Namespace, a.key.Name, string(op.Phase), string(op.Cause)}
 	a.metrics.runs.WithLabelValues(labels...).Inc()
 	a.metrics.duration.WithLabelValues(labels...).Observe(took.Seconds())
+	for s, took := range steps {
+		a.metrics.steps.WithLabelValues(string(s)).Observe(took.Seconds())
+	}
+}
+
+// object counts what a run did with one object.
+func (a *applierMetrics) object(did action) {
+	if a == nil {
+		return
+	}
+	a.metrics.objects.WithLabelValues(a.key.Namespace, a.key.Name, string(did)).Inc()
 }
 
 // interrupted counts a run the process before this one did not end. How long it took is not known.

@@ -87,7 +87,7 @@ func remoteApplier(t *testing.T, ns string, change func(*v1alpha3.FolderApplierS
 		runs++
 		run, err := p.host.Applier(key).Run(context.Background(), protocol.Request{
 			Protocol: protocol.Version, ID: fmt.Sprintf("run-%d", runs), Repository: da.Spec.Repository,
-			Branch: da.Spec.Branch, Commit: "c1", Files: toBytes(files),
+			Branch: da.Spec.Branch, Path: da.Spec.Path, Commit: "c1", Files: toBytes(files),
 		}, nil)
 		require.NoError(t, err)
 		return run

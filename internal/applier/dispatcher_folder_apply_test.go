@@ -67,6 +67,7 @@ func TestDispatcher_AFolderAppliersAnswerCompletesTheAttemptAtOnce(t *testing.T)
 			f.dispatcher.FolderApplyAccess = FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, applierToken)}
 			req := request(folderApplierRef, v1alpha3.ApplyReasonForeignCommit, "apps")
 			req.Token = "tok-1"
+			req.Files = &git.RequestFiles{Path: "apps", Files: map[string][]byte{}}
 			answer := &protocol.Run{Written: wrote,
 				Operation: protocol.Operation{ID: "tok-1", Commit: testCommit, Phase: phase}}
 			want := git.ApplySucceeded

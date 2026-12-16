@@ -30,9 +30,9 @@ type faults struct {
 }
 
 type faultRule struct {
-	// matches a real (not dry-run) request of method, PATCH by default, to the named object of a
-	// resource.
+	// matches a request of method, PATCH by default, to the named object of a resource: a real one, or a dry run.
 	method, resource, name string
+	dryRun                 bool
 	act                    func(rt http.RoundTripper, req *http.Request) (*http.Response, error)
 	used                   bool
 }
@@ -41,6 +41,15 @@ func (f *faults) add(resource, name string, act func(rt http.RoundTripper, req *
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rules = append(f.rules, &faultRule{method: http.MethodPatch, resource: resource, name: name, act: act})
+}
+
+// addDryRun breaks the next dry run of the ConfigMap "settings".
+func (f *faults) addDryRun(act func(rt http.RoundTripper, req *http.Request) (*http.Response, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rules = append(f.rules, &faultRule{
+		method: http.MethodPatch, resource: "configmaps", name: "settings", act: act, dryRun: true,
+	})
 }
 
 // addDelete breaks the next DELETE of the named ConfigMap.
@@ -52,19 +61,19 @@ func (f *faults) addDelete(name string, act func(http.RoundTripper, *http.Reques
 
 func (f *faults) wrap(rt http.RoundTripper) http.RoundTripper {
 	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Query().Get("dryRun") == "" {
-			f.mu.Lock()
-			var hit *faultRule
-			for _, r := range f.rules {
-				if !r.used && r.method == req.Method && strings.HasSuffix(req.URL.Path, "/"+r.resource+"/"+r.name) {
-					r.used, hit = true, r
-					break
-				}
+		dryRun := req.URL.Query().Get("dryRun") != ""
+		f.mu.Lock()
+		var hit *faultRule
+		for _, r := range f.rules {
+			if !r.used && r.dryRun == dryRun && r.method == req.Method &&
+				strings.HasSuffix(req.URL.Path, "/"+r.resource+"/"+r.name) {
+				r.used, hit = true, r
+				break
 			}
-			f.mu.Unlock()
-			if hit != nil {
-				return hit.act(rt, req)
-			}
+		}
+		f.mu.Unlock()
+		if hit != nil {
+			return hit.act(rt, req)
 		}
 		return rt.RoundTrip(req)
 	})
@@ -116,14 +125,34 @@ func neverLeavesWhile(then func()) func(http.RoundTripper, *http.Request) (*http
 
 // forbidden refuses the write, storing nothing.
 func forbidden(_ http.RoundTripper, req *http.Request) (*http.Response, error) {
+	return refusal(req, http.StatusForbidden, metav1.StatusReasonForbidden), nil
+}
+
+// serverError answers the write 500, storing nothing.
+func serverError(_ http.RoundTripper, req *http.Request) (*http.Response, error) {
+	return refusal(req, http.StatusInternalServerError, metav1.StatusReasonInternalError), nil
+}
+
+// landsWithServerError stores the write, and answers it 500.
+func landsWithServerError(rt http.RoundTripper, req *http.Request) (*http.Response, error) {
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	return serverError(rt, req)
+}
+
+// refusal is the API server's answer to req with a Status.
+func refusal(req *http.Request, code int32, reason metav1.StatusReason) *http.Response {
 	body, _ := json.Marshal(metav1.Status{
 		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure,
-		Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: "refused by the test",
+		Code: code, Reason: reason, Message: "refused by the test",
 	})
 	return &http.Response{
-		StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": []string{"application/json"}},
+		StatusCode: int(code), Header: http.Header{"Content-Type": []string{"application/json"}},
 		Body: io.NopCloser(bytes.NewReader(body)), Request: req,
-	}, nil
+	}
 }
 
 // withFaults gives the fixture's applier a client that goes through f.

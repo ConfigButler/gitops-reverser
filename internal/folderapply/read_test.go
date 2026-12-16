@@ -23,8 +23,8 @@ import (
 )
 
 // The read of a stage, measured: what reading a stage costs in requests and in the bytes the API server
-// sends back. A whole list carries every object of the kind in the namespace (for a cluster-scoped
-// kind, in the cluster); a metadata list carries each one's metadata; a get carries one object.
+// sends back, and what is kept of it. A list carries every object of the kind in the namespace (for a cluster-scoped
+// kind, in the cluster); a metadata list would carry each one's metadata; a get carries one object.
 
 // readCost counts the reads a client sends and the bytes of their answers.
 type readCost struct {
@@ -176,9 +176,9 @@ func TestStageRead_OneCRDInAClusterThatHoldsManyReadsThatCRDAlone(t *testing.T) 
 	require.Less(t, built.bytes, metadataList.bytes)
 }
 
-// A folder of ConfigMaps in a namespace that also holds large ones the folder does not: the whole
-// list carries their data, the metadata list does not.
-func TestStageRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T) {
+// A folder of ConfigMaps in a namespace that also holds large ones the folder does not: the list carries their data,
+// and what is kept of it until the dry runs is the folder's own objects alone.
+func TestStageRead_AFolderBesideLargeObjectsKeepsItsOwnObjectsOnly(t *testing.T) {
 	ns := shared.namespace(t, "s-read-beside")
 	for i := range 20 {
 		big := configMap(ns, fmt.Sprintf("release-record-%02d", i), map[string]any{
@@ -192,13 +192,45 @@ func TestStageRead_AFolderBesideLargeObjectsReadsTheirMetadataOnly(t *testing.T)
 		applyAs(t, obj.DeepCopy(), fieldManagerOf("test/web"))
 	}
 
-	built, metadataList, wholeList := stageReadCosts(t, objects)
-	t.Logf("75 ConfigMaps beside 20 of 32 KB:")
-	t.Logf("  stage read (a metadata list): %s", built)
-	t.Logf("  whole list:                  %s", wholeList)
-	require.Equal(t, 1, built.requests)
-	require.Equal(t, metadataList.bytes, built.bytes)
-	require.Less(t, built.bytes*10, wholeList.bytes, "the metadata list reads a tenth of the whole list at most")
+	c, cost := countingClient(t)
+	rec := newRecorder(c, fieldManagerOf("test/web"), func(protocol.Write) {})
+	require.NoError(t, rec.listFor(context.Background(), objects))
+	kept := 0
+	for _, s := range rec.objects {
+		kept += len(s.live)
+		for _, m := range s.managed {
+			kept += len(m.FieldsV1.GetRawBytes())
+		}
+	}
+	t.Logf("75 ConfigMaps beside 20 of 32 KB: %s, %d bytes kept", cost, kept)
+	require.Equal(t, 1, cost.requests)
+	require.Len(t, rec.objects, 75)
+	require.Less(t, kept, 75*1024)
+
+	require.NoError(t, rec.pack(objects))
+	for _, obj := range objects {
+		changes, err := rec.dryRun(context.Background(), obj)
+		require.NoError(t, err)
+		require.False(t, changes)
+		require.Nil(t, rec.state(keyOf(obj)).live, "dropped once it was compared")
+	}
+}
+
+// A namespace with more objects than a page holds is read page by page, and no object is missed.
+func TestStageRead_AFolderLargerThanAPageIsReadWhole(t *testing.T) {
+	const objects = 2*listPage + 1
+	fx := newFixture(t, "s-read-pages", true)
+	cost := &readCost{}
+	fx.config.WrapTransport = cost.wrap
+	fx.restart(true)
+	run := fx.run(sizedFolder(fx.ns, objects, 16))
+	require.Len(t, run.Written, objects, run.Reason)
+
+	before := cost.requests
+	run = fx.run(sizedFolder(fx.ns, objects, 16))
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Empty(t, run.Written)
+	require.Equal(t, 3, cost.requests-before)
 }
 
 // applyAs applies obj to the shared control plane as manager, forcing ownership.

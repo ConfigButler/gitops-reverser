@@ -98,7 +98,7 @@ func applyUnderLatency(t *testing.T, concurrency int, latency time.Duration) (ti
 	a := New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web",
 		Concurrency: concurrency}, c, mapper, &MemoryStore{})
 	req := protocol.Request{Protocol: protocol.Version, ID: "latency", Repository: testRepo, Branch: testBranch,
-		Commit: "c1", Files: files(strings.Repeat("b", 16))}
+		Path: "apps/web", Commit: "c1", Files: files(strings.Repeat("b", 16))}
 
 	requests.Store(0)
 	start := time.Now()

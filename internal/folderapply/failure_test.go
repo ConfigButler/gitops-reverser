@@ -3,6 +3,7 @@
 package folderapply
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,8 @@ func (fx *fixture) holdMany() {
 func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
+		// name says more than the cause does, where several have it.
+		name   string
 		cause  protocol.Cause
 		before func(fx *fixture, f *faults)
 		files  func(ns string) map[string]string
@@ -61,9 +64,43 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 			f.add("configmaps", "settings", forbidden)
 		}},
 		{cause: protocol.CauseWriteRefused, files: func(string) map[string]string { return webFolder("no-such-namespace", 1) }},
-		{cause: protocol.CauseNoAnswer, before: func(_ *fixture, f *faults) {
+		{name: "a number in a ConfigMap", cause: protocol.CauseWriteRefused, files: numberInAConfigMap},
+		{name: "an unknown kind", cause: protocol.CauseWriteRefused, files: func(ns string) map[string]string {
+			return withObject(webFolder(ns, 1), "apiVersion: nobody.example.com/v1\nkind: Nothing\nmetadata: {name: x}\n")
+		}},
+		{name: "a version the API server does not serve", cause: protocol.CauseWriteRefused,
+			files: func(ns string) map[string]string {
+				return withObject(webFolder(ns, 1), "apiVersion: apps/v1beta1\nkind: Deployment\nmetadata: {name: x}\n")
+			}},
+		{name: "a 500 on every try", cause: protocol.CauseWriteRefused, before: func(_ *fixture, f *faults) {
+			for range writeRetries + 1 {
+				f.add("configmaps", "settings", serverError)
+			}
+		}},
+		{name: "a 500 of a write that landed", cause: protocol.CauseNoAnswer, before: func(_ *fixture, f *faults) {
+			f.add("configmaps", "settings", landsWithServerError)
+		}},
+		{name: "an answer that is lost", cause: protocol.CauseNoAnswer, before: func(_ *fixture, f *faults) {
 			f.add("configmaps", "settings", landsWithoutAnswer(nil))
 		}},
+		{name: "a connection that breaks on every dry run", cause: protocol.CauseNoAnswer,
+			before: func(_ *fixture, f *faults) {
+				for range writeRetries + 1 {
+					f.addDryRun(neverLeaves)
+				}
+			}},
+		{name: "a connection that breaks on the first read", cause: protocol.CauseNoAnswer,
+			before: func(fx *fixture, _ *faults) {
+				fx.config.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+					return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+						if strings.HasSuffix(req.URL.Path, "/configmaps/settings") {
+							return nil, errConnectionReset
+						}
+						return rt.RoundTrip(req)
+					})
+				}
+				fx.restart(true)
+			}},
 		{cause: protocol.CausePruneFailed, before: func(fx *fixture, f *faults) {
 			require.Equal(fx.t, protocol.PhaseSucceeded,
 				fx.run(webFolder(fx.ns, 1, "alpha")).Phase)
@@ -82,7 +119,7 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 			fx.applier.store = refusingStore{fx.store}
 		}},
 	} {
-		t.Run(string(tc.cause), func(t *testing.T) {
+		t.Run(cmp.Or(tc.name, string(tc.cause)), func(t *testing.T) {
 			fx := newFixture(t, "f-"+strings.ToLower(string(tc.cause)), true)
 			f := &faults{}
 			fx.withFaults(f)
@@ -112,6 +149,40 @@ func TestScenario_AFailedRunSaysWhyAsACode(t *testing.T) {
 				require.Equal(t, run.Reason, op.Reason, where)
 				require.Equal(t, run.OwnedByAnother, op.OwnedByAnother, where)
 			}
+		})
+	}
+}
+
+// withObject is files with one more object in the folder.
+func withObject(files map[string]string, object string) map[string]string {
+	files["apps/web/kustomization.yaml"] += "  - another.yaml\n"
+	files["apps/web/another.yaml"] = object
+	return files
+}
+
+// numberInAConfigMap is the web folder with a ConfigMap that holds a number, which the API server answers with a 500
+// that no try again changes.
+func numberInAConfigMap(ns string) map[string]string {
+	return withObject(
+		webFolder(ns, 1),
+		"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: another}\ndata: {replicas: 2}\n",
+	)
+}
+
+// A 500 on a delete may have deleted, so the object is read and deleted again, as before a write is sent again.
+func TestScenario_ADeleteAnswered500IsTriedAgain(t *testing.T) {
+	for name, act := range map[string]func(http.RoundTripper, *http.Request) (*http.Response, error){
+		"it did not land": serverError, "it landed": landsWithServerError,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t, "f-delete-500", true)
+			f := &faults{}
+			fx.withFaults(f)
+			require.Equal(t, protocol.PhaseSucceeded, fx.run(webFolder(fx.ns, 1, "alpha")).Phase)
+			f.addDelete("flag-alpha", act)
+			run := fx.run(webFolder(fx.ns, 1))
+			require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+			require.False(t, fx.exists("flag-alpha"))
 		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,8 +24,11 @@ import (
 //     object created through the API (which would ask for one more apply, to adopt it);
 //   - an edit made through the API is mirrored to Git, as a commit by the person who made it;
 //   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
-//   - a commit the API server refuses fails the apply and says why, and the next good commit is applied;
+//   - a commit the API server refuses fails the apply and says why, writes nothing of it, and the next good commit is
+//     applied;
 //   - an object whose file leaves Git leaves the cluster;
+//   - a folder somebody removes from Git is made again from what the cluster runs, and nothing is deleted; one whose
+//     objects leave Git has them deleted, and only its README.md stays;
 //   - an encrypted Secret fails the apply without a key, and is applied with one; its write does not come back to
 //     Git, and an edit of it is committed encrypted;
 //   - a ConfigMap generated from a plain file is applied, and an edit of it lands in that file;
@@ -226,16 +230,20 @@ data:
 	})
 
 	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
-	// are ServiceAccounts, which are applied before the ConfigMap that is edited.
+	// are ServiceAccounts, which are applied before the ConfigMap that is edited. The commit changes that ConfigMap too:
+	// an apply writes no object its commit leaves as it is.
 	It("keeps an edit made while an apply writes the older value over it", func() {
-		By("pushing a commit with many more objects")
+		By("pushing a commit that changes the ConfigMap, and adds many more objects")
 		var many []string
 		for i := range 100 {
 			many = append(many, fmt.Sprintf(
 				"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: many-%03d\n  namespace: %s\n", i, testNs))
 		}
-		pushed := pushFileFromOutside(repo, gitPath+"/many.yaml", strings.Join(many, "---\n"),
-			"e2e: another writer adds many objects")
+		pushed := pushFilesFromOutside(repo, map[string]string{
+			gitPath + "/many.yaml": strings.Join(many, "---\n"),
+			gitPath + "/pushed.yaml": fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n"+
+				"  namespace: %s\ndata:\n  color: yellow\n", pushedName, testNs),
+		}, "e2e: another writer changes the ConfigMap and adds many objects")
 		applyConfigMap(testNs, "folder-apply-third-edit")
 
 		By("editing the ConfigMap with kubectl while that commit is applied")
@@ -250,7 +258,7 @@ data:
 			"the edit was made during the apply")
 
 		By("the apply writes the older value over the edit")
-		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("blue"))
+		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("yellow"))
 
 		By("Git gets the edit, and a Repair puts it back on the cluster")
 		Eventually(func(g Gomega) {
@@ -269,15 +277,25 @@ data:
 	})
 
 	It("says why a commit is refused, and applies the next good one", func() {
-		By("pushing a ConfigMap the API server refuses")
-		pushFileFromOutside(repo, gitPath+"/refused.yaml", fmt.Sprintf(`apiVersion: v1
+		const beside = "folder-apply-beside-refused"
+		written := func(g Gomega) string {
+			out, err := kubectlRunInNamespace(testNs, "get", "configmap", beside, "--ignore-not-found", "-o", "name")
+			g.Expect(err).NotTo(HaveOccurred())
+			return strings.TrimSpace(out)
+		}
+		By("pushing a ConfigMap the API server refuses, beside a good one")
+		pushFilesFromOutside(repo, map[string]string{
+			gitPath + "/refused.yaml": fmt.Sprintf(`apiVersion: v1
 kind: ConfigMap
 metadata:
   name: folder-apply-refused
   namespace: %s
 data:
   "no such key!": x
-`, testNs), "e2e: another writer adds what cannot be applied")
+`, testNs),
+			gitPath + "/beside.yaml": fmt.Sprintf(
+				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: %s\n", beside, testNs),
+		}, "e2e: another writer adds what cannot be applied")
 		applyConfigMap(testNs, "folder-apply-fourth-edit")
 		Eventually(func(g Gomega) {
 			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, claimName).Phase).To(Equal("Failed"))
@@ -291,6 +309,7 @@ data:
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(cause)).To(Equal("WriteRefused"))
 		}, 3*time.Minute, time.Second).Should(Succeed())
+		Expect(written(Default)).To(BeEmpty(), "the good one is not written without the other")
 
 		By("pushing a commit without it")
 		pushed := pushFilesFromOutside(repo, map[string]string{gitPath + "/refused.yaml": ""}, "e2e: take it back")
@@ -300,6 +319,7 @@ data:
 			g.Expect(op.Phase).To(Equal("Succeeded"))
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
+			g.Expect(written(g)).NotTo(BeEmpty())
 		}, 5*time.Minute, 2*time.Second).Should(Succeed())
 		show()
 	})
@@ -325,6 +345,106 @@ data:
 			g.Expect(gitShowFiles(repo.CheckoutDir)).NotTo(ContainSubstring("pushed.yaml"), "it is not written back")
 		}, 10*time.Second, 2*time.Second).Should(Succeed())
 		show()
+	})
+
+	// A folder of its own, of ServiceAccounts, which nothing else of this spec mirrors. GitOps Reverser owns the folder: it
+	// is there as long as its GitTarget is.
+	It("makes a folder again that is removed from Git, and deletes the objects of one that is emptied", func() {
+		const (
+			gone     = "folder-apply-gone"
+			gonePath = "apps/folder-apply-gone"
+		)
+		accounts := func(g Gomega) []string {
+			out, err := kubectlRunInNamespace(testNs, "get", "serviceaccount", "-l", "demo="+gone, "-o",
+				"jsonpath={.items[*].metadata.name}")
+			g.Expect(err).NotTo(HaveOccurred())
+			return strings.Fields(out)
+		}
+		account := func(name string) string {
+			return fmt.Sprintf("apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: %s\n  namespace: %s\n"+
+				"  labels: {demo: %s}\n", name, testNs, gone)
+		}
+
+		By("applying a folder of two objects")
+		applyFolderApplier(testNs, gone, repo.RepoURLHTTP, gonePath)
+		createFolderApplyClaim(testNs, gone, gone, resolveE2ENamespace(), e2eKubeProviderName)
+		pushFilesFromOutside(repo, map[string]string{
+			gonePath + "/one.yaml": account("gone-one"), gonePath + "/two.yaml": account("gone-two"),
+		}, "e2e: another writer adds a folder")
+		createGitTarget(gone, testNs, providerName, gonePath, "main")
+		DeferCleanup(func() {
+			cleanupWatchRule(gone, testNs)
+			cleanupGitTarget(gone, testNs)
+			cleanupNamespacedResource(testNs, folderApplyClaimResource, gone)
+			cleanupNamespacedResource(testNs, "folderapplier", gone)
+		})
+		_, err := kubectlRunWithStdin(testNs, fmt.Sprintf(`apiVersion: configbutler.ai/v1alpha3
+kind: WatchRule
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  gitTargetRef:
+    name: %[1]s
+  rules:
+    - resources: [serviceaccounts]
+      objectSelector:
+        matchLabels:
+          demo: %[1]s
+`, gone, testNs), "apply", "-f", "-")
+		Expect(err).NotTo(HaveOccurred())
+		nameApplierClaim(testNs, gone, "FolderApplyClaim", gone, "")
+		Eventually(func(g Gomega) {
+			g.Expect(accounts(g)).To(ConsistOf("gone-one", "gone-two"))
+			g.Expect(readClaimOperation(g, testNs, folderApplyClaimResource, gone).Phase).To(Equal("Succeeded"))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+
+		manifests := func(g Gomega) []string {
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			tree, err := gitRun(repo.CheckoutDir, "ls-tree", "-r", "--name-only", "origin/main", "--", gonePath)
+			g.Expect(err).NotTo(HaveOccurred())
+			return slices.DeleteFunc(strings.Fields(tree), func(path string) bool {
+				return !strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".sops.yaml")
+			})
+		}
+		remove := func(paths []string, message string) string {
+			files := map[string]string{}
+			for _, path := range paths {
+				files[path] = ""
+			}
+			return pushFilesFromOutside(repo, files, message)
+		}
+
+		By("removing the whole folder from Git: it is made again, and nothing is deleted")
+		uids := func(g Gomega) string {
+			out, err := kubectlRunInNamespace(testNs, "get", "serviceaccount", "-l", "demo="+gone, "-o",
+				"jsonpath={.items[*].metadata.uid}")
+			g.Expect(err).NotTo(HaveOccurred())
+			return out
+		}
+		before := uids(Default)
+		removed := remove(append(manifests(Default), gonePath+"/README.md", gonePath+"/.sops.yaml"),
+			"e2e: another writer removes the folder")
+		applyConfigMap(testNs, "folder-apply-tenth-edit")
+		Eventually(func(g Gomega) {
+			g.Expect(manifests(g)).To(HaveLen(2))
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, gone)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(isAncestor(repo.CheckoutDir, removed, op.Commit)).To(BeTrue())
+		}, 4*time.Minute, 2*time.Second).Should(Succeed())
+		Expect(uids(Default)).To(Equal(before), "the same two objects")
+
+		By("removing its objects from Git: both are deleted, and the folder stays")
+		emptied := remove(manifests(Default), "e2e: another writer empties the folder")
+		applyConfigMap(testNs, "folder-apply-eleventh-edit")
+		Eventually(func(g Gomega) {
+			g.Expect(accounts(g)).To(BeEmpty())
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, gone)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(manifests(g)).To(BeEmpty())
+			g.Expect(isAncestor(repo.CheckoutDir, emptied, op.Commit)).To(BeTrue())
+		}, 4*time.Minute, 2*time.Second).Should(Succeed())
+		Expect(inGit(Default, gonePath+"/README.md")).NotTo(BeEmpty())
 	})
 
 	// A folder of its own: the GitTarget encrypts for the age key in the Secret sops-age-key, and the FolderApplier

@@ -15,10 +15,9 @@ import (
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
-// What folder-apply leaves in the cluster where Flux deletes it (cmd/folder-apply/README.md, "What a Flux user should
-// know"). Two more have a test elsewhere: TestScenario_AnEmptiedFolderPrunesNothing, and
-// TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind. What spec.ignore adds to is in internal/depgraph,
-// TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo.
+// What folder-apply leaves in the cluster where Flux deletes it (cmd/folder-apply/README.md, "If you know Flux").
+// One more has a test elsewhere: TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind. What spec.ignore adds to is in
+// internal/depgraph, TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo.
 
 // Deleting a FolderApplier leaves every object it applied. Flux deletes the objects of a Kustomization that prunes.
 func TestProcess_DeletingAFolderApplierLeavesItsObjects(t *testing.T) {

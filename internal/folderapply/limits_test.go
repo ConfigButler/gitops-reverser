@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -34,6 +33,7 @@ func applyRequest(t *testing.T, id, ns string) protocol.Request {
 	t.Helper()
 	return protocol.Request{
 		Protocol: protocol.Version, ID: id, Repository: "https://git.example/team.git", Branch: "main", Commit: "c1",
+		Path: "apps",
 		Files: map[string][]byte{"apps/settings.yaml": []byte("apiVersion: v1\nkind: ConfigMap\n" +
 			"metadata:\n  name: settings\n  namespace: " + ns + "\ndata:\n  run: " + id + "\n")},
 	}
@@ -289,6 +289,7 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 			series("Succeeded", "")+series("Failed", "BuildFailed")+series("Interrupted", "Interrupted")),
 		"folder_apply_runs_total"))
 	require.Equal(t, 2, testutil.CollectAndCount(metrics.duration), "how long the interrupted one took is not known")
+	require.Equal(t, 1, testutil.CollectAndCount(metrics.objects))
 
 	_, err = NewMetrics(reg)
 	require.Error(t, err)
@@ -297,6 +298,7 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 	p.reconcile(t, key)
 	require.Zero(t, testutil.CollectAndCount(metrics.runs))
 	require.Zero(t, testutil.CollectAndCount(metrics.duration))
+	require.Zero(t, testutil.CollectAndCount(metrics.objects))
 }
 
 // memoryChildEnv makes the test binary measure a folder-apply process's memory instead of testing
@@ -304,8 +306,8 @@ func TestProcess_CountsItsRuns(t *testing.T) {
 const memoryChildEnv = "FOLDERAPPLY_MEMORY_CHILD"
 
 // As many of the largest requests as there are places, of the folder that takes the most memory to build, are
-// read and built at once in the memory the chart gives the process. It is measured in a process of its own,
-// whose resident memory is the one the kubelet counts.
+// applied at once in the memory the chart gives the process, over objects that are all in the cluster already. It is
+// measured in a process of its own, whose resident memory is the one the kubelet counts.
 func TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit(t *testing.T) {
 	raw, err := os.ReadFile("../../charts/gitops-reverser/values.yaml")
 	require.NoError(t, err)
@@ -331,71 +333,4 @@ func TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit(t *t
 	require.NoError(t, err, string(out))
 	t.Logf("peak %d MiB of %d MiB", peak>>20, memory.Value()>>20)
 	require.Less(t, peak, memory.Value())
-}
-
-// measureMemory reads and builds as many of the largest requests as there are places, and prints the peak of
-// this process's resident memory in bytes.
-func measureMemory() error {
-	files, size := map[string][]byte{}, 0
-	for i := 0; size < protocol.MaxRequestBytes/4*3/10*9; i++ {
-		doc := denseDeployment(i)
-		files[fmt.Sprintf("apps/deployment-%05d.yaml", i)] = doc
-		size += len(doc)
-	}
-	want := len(files)
-	body, err := json.Marshal(protocol.Request{Files: files})
-	if err != nil {
-		return err
-	}
-	errs := make(chan error, DefaultConcurrent)
-	var built sync.WaitGroup
-	built.Add(DefaultConcurrent)
-	for range DefaultConcurrent {
-		go func() {
-			req, _, err := readRequest(
-				http.MaxBytesReader(nil, readCloser{bytes.NewReader(body)}, protocol.MaxRequestBytes),
-			)
-			if err != nil {
-				errs <- err
-				return
-			}
-			objects, err := buildFolder(context.Background(), req.Files, "apps", "", nil)
-			built.Done()
-			built.Wait() // a run holds its objects while the others build
-			if err == nil && len(objects) != want {
-				err = fmt.Errorf("built %d objects of %d", len(objects), want)
-			}
-			errs <- err
-		}()
-	}
-	for range DefaultConcurrent {
-		if err := <-errs; err != nil {
-			return err
-		}
-	}
-	var usage syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(os.Stdout, usage.Maxrss<<10) // Linux counts it in KiB
-	return err
-}
-
-type readCloser struct{ *bytes.Reader }
-
-func (readCloser) Close() error { return nil }
-
-// denseDeployment is a manifest of many small values: what takes the most memory for its size.
-func denseDeployment(i int) []byte {
-	var b bytes.Buffer
-	fmt.Fprintf(&b, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web-%d\n  namespace: team-a\nspec:\n"+
-		"  selector:\n    matchLabels: {app: web-%d}\n  template:\n    metadata:\n      labels: {app: web-%d}\n"+
-		"    spec:\n      containers:\n", i, i, i)
-	for c := range 8 {
-		fmt.Fprintf(&b, "        - name: c%d\n          image: nginx:%d\n          env:\n", c, i)
-		for e := range 10 {
-			fmt.Fprintf(&b, "            - name: E%d\n              value: \"v%d\"\n", e, e)
-		}
-	}
-	return b.Bytes()
 }

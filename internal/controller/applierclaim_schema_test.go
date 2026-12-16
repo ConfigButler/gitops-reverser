@@ -170,12 +170,8 @@ var _ = Describe("Applier claim schema", func() {
 			applier.Spec.Timeout = &metav1.Duration{Duration: 10 * time.Minute}
 			applier.Spec.Prune = new(false)
 			applier.Spec.ServiceAccountName = "deployer"
-			applier.Spec.TakeOverFrom = []string{"team-a/web", "team-b/web.v2"}
 		})).To(Succeed())
 		Expect(applier.Spec.Prune).To(HaveValue(BeFalse()), "the default does not overrule it")
-		for _, bad := range []string{"web", "team-a/", "/web", "team-a/Web", "team-a/web/x"} {
-			Expect(update(applier, func() { applier.Spec.TakeOverFrom = []string{bad} })).NotTo(Succeed(), bad)
-		}
 	})
 
 	// A rule on an optional field is not asked when the field is added or removed, so the folder could

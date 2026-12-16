@@ -229,6 +229,84 @@ func TestFolderApply_ASopsConfigInThePlainFolderLeavesOtherFoldersWindowsOpen(t 
 	assert.Equal(t, []string{secondFolder + "/cm.yaml"}, sortedKeys(files.Files))
 }
 
+// removeFromOutside removes a folder from main, as somebody does in another clone, and has the worker find it.
+func (f *echoFixture) removeFromOutside(folder string) {
+	f.t.Helper()
+	gitIn(f.t, f.clone, "pull", "--quiet", "--ff-only", "origin", "main")
+	gitIn(f.t, f.clone, "rm", "-r", "--quiet", folder)
+	gitIn(f.t, f.clone, "commit", "--quiet", "-m", "outside: remove "+folder)
+	gitIn(f.t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	f.worker.EnqueuePushNotification("")
+	f.loop.handleQueueItem(<-f.worker.eventQueue)
+	f.loop.endWake(0)
+}
+
+// resync hands the worker a snapshot of target that holds desired, and returns how it went.
+func (f *echoFixture) resync(target string, desired ...manifestanalyzer.DesiredResource) {
+	f.t.Helper()
+	req := &ResyncRequest{GitTargetName: target, GitTargetNamespace: "default", Desired: desired, Initial: true,
+		Result: make(chan ResyncResult, 1)}
+	f.loop.handleResyncRequest(req)
+	f.loop.endWake(0)
+	require.NoError(f.t, (<-req.Result).Err)
+}
+
+// Somebody removes a folder that was applied before. GitOps Reverser owns what is in it, so no apply goes until it made
+// the folder again from what the cluster runs: the objects it mirrors are back in Git, and the apply deletes none.
+func TestFolderApply_AFolderRemovedFromGitIsMadeAgainBeforeItIsApplied(t *testing.T) {
+	f := twoFolders(t, "folder-removed", map[string]string{
+		echoTarget + "/cm.yaml": echoDocument("x", "x1"), secondFolder + "/cm.yaml": echoDocument("z", "z1"),
+	})
+	requester := f.worker.applyRequester.(*recordingRequester)
+	var asked []itypes.ResourceReference
+	f.worker.resyncRecheck = func(target itypes.ResourceReference) { asked = append(asked, target) }
+	sentFor := func() []ApplyRequest {
+		var out []ApplyRequest
+		for _, req := range requester.taken() {
+			if req.Applier.Name == echoTarget {
+				out = append(out, req)
+			}
+			report(req, ApplySucceeded)
+		}
+		return out
+	}
+
+	f.removeFromOutside(echoTarget)
+	assert.Empty(t, sentFor())
+	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference(echoTarget, "default")}, asked)
+
+	f.resync(echoTarget, echoDesired("x", "x1"))
+	f.publishAny()
+	f.loop.endWake(0)
+	sent := sentFor()
+	require.Len(t, sent, 1)
+	require.NoError(t, sent[0].Files.Err)
+	assert.Equal(t, []string{echoFile("x")}, sortedKeys(sent[0].Files.Files))
+}
+
+// The folder of a new GitTarget is not in Git yet. The apply waits for the GitTarget's resync to make it, as for Flux
+// and Argo CD, and fails nothing.
+func TestFolderApply_TheFolderOfANewGitTargetIsMadeBeforeItsFirstApply(t *testing.T) {
+	f := twoFolders(t, "folder-new", map[string]string{secondFolder + "/cm.yaml": echoDocument("z", "z1")})
+	requester := f.worker.applyRequester.(*recordingRequester)
+	var asked []itypes.ResourceReference
+	f.worker.resyncRecheck = func(target itypes.ResourceReference) { asked = append(asked, target) }
+	f.stateOf(echoTarget).foreign = true
+	f.loop.endWake(0)
+	assert.Empty(t, requester.taken())
+	assert.Contains(t, f.stateOf(echoTarget).held, "is not on the branch")
+	assert.Equal(t, []itypes.ResourceReference{itypes.NewResourceReference(echoTarget, "default")}, asked)
+
+	f.resync(echoTarget)
+	f.publishAny()
+	f.loop.endWake(0)
+	sent := requester.taken()
+	require.Len(t, sent, 1)
+	require.NoError(t, sent[0].Files.Err)
+	assert.NotNil(t, sent[0].Files.Files)
+	assert.Empty(t, sent[0].Files.Files, "a README.md is nothing to build")
+}
+
 // saveOf is a save by alice of team-a's folder that closes its window the moment it attaches.
 func saveOf() *AttachCommitRequest {
 	save := attachReq(alice, time.Hour)

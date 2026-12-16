@@ -33,7 +33,7 @@ import (
 )
 
 // How fast an apply is (docs/future/folder-apply-plan.md, "Speed"): 75 ConfigMaps, every one
-// changed, applied by Flux and by folder-apply on equal terms: the same client rate as
+// changed and then a single one, applied by Flux and by folder-apply on equal terms: the same client rate as
 // kustomize-controller's defaults (50 requests a second, a burst of 300), the same apply concurrency
 // (4), and the same end, every changed object seen in a watch.
 //
@@ -46,7 +46,7 @@ import (
 //
 // The Flux source is this repository on GitHub, at FOLDERAPPLY_SPEED_BRANCH (default
 // main), path test/fixtures/folder-apply-speed.
-func TestSpeed_SeventyFiveChangedConfigMaps_FolderApplyAgainstFlux(t *testing.T) {
+func TestSpeed_SeventyFiveConfigMaps_FolderApplyAgainstFlux(t *testing.T) {
 	kubeContext := os.Getenv("FOLDERAPPLY_SPEED_CONTEXT")
 	if kubeContext == "" {
 		t.Skip("set FOLDERAPPLY_SPEED_CONTEXT to a kubeconfig context of a cluster with Flux")
@@ -62,13 +62,18 @@ func TestSpeed_SeventyFiveChangedConfigMaps_FolderApplyAgainstFlux(t *testing.T)
 	sp := newSpeedCluster(t, cfg)
 	const rounds = 5
 
-	own := sp.measureFolderApply(t, rounds)
-	flux := sp.measureFlux(t, rounds, branch)
+	for _, changed := range []int{speedObjects, 1} {
+		own := sp.measureFolderApply(t, rounds, changed)
+		flux := sp.measureFlux(t, rounds, changed, branch)
 
-	t.Logf("75 changed ConfigMaps, %d rounds each, every object seen in a watch:", rounds)
-	t.Logf("  folder-apply: %s", summary(own))
-	t.Logf("  Flux:         %s", summary(flux))
+		t.Logf("%d of 75 ConfigMaps changed, %d rounds each, every changed object seen in a watch:", changed, rounds)
+		t.Logf("  folder-apply: %s", summary(own))
+		t.Logf("  Flux:         %s", summary(flux))
+	}
 }
+
+// speedObjects is how many ConfigMaps the fixture has.
+const speedObjects = 75
 
 // speedIdle is the pause between two rounds: long enough for a client at 50 requests a second to
 // refill a burst of 300.
@@ -156,7 +161,8 @@ func (s *seen) await(t *testing.T, value string, n int) {
 	}
 }
 
-func speedFiles(t *testing.T, ns, value string) map[string]string {
+// speedFiles is the fixture with value in the first changed ConfigMaps, and the same in every round in the others.
+func speedFiles(t *testing.T, ns, value string, changed int) map[string]string {
 	t.Helper()
 	cms, err := os.ReadFile("../../test/fixtures/folder-apply-speed/configmaps.yaml")
 	require.NoError(t, err)
@@ -164,13 +170,17 @@ func speedFiles(t *testing.T, ns, value string) map[string]string {
 		"namespace: " + ns + "\nresources:\n  - configmaps.yaml\n"
 	return map[string]string{
 		"apps/web/kustomization.yaml": kustomization,
-		"apps/web/configmaps.yaml":    strings.ReplaceAll(string(cms), "${value}", value),
+		"apps/web/configmaps.yaml": strings.ReplaceAll(
+			strings.Replace(string(cms), "${value}", value, changed),
+			"${value}",
+			"same",
+		),
 	}
 }
 
-func (s *speedCluster) measureFolderApply(t *testing.T, rounds int) []time.Duration {
+func (s *speedCluster) measureFolderApply(t *testing.T, rounds, changed int) []time.Duration {
 	t.Helper()
-	ns := s.namespace(t, "speed-folder-apply")
+	ns := s.namespace(t, fmt.Sprintf("speed-folder-apply-%d", changed))
 	values := s.watchValues(t, ns)
 	cfg := rest.CopyConfig(s.cfg)
 	var requests atomic.Int64
@@ -202,9 +212,9 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int) []time.Durat
 		}
 		req := protocol.Request{
 			Protocol: protocol.Version, ID: value, Repository: testRepo, Branch: testBranch, Commit: value,
-			Files: map[string][]byte{},
+			Path: "apps/web", Files: map[string][]byte{},
 		}
-		for p, content := range speedFiles(t, ns, value) {
+		for p, content := range speedFiles(t, ns, value, changed) {
 			req.Files[p] = []byte(content)
 		}
 		before := requests.Load()
@@ -214,9 +224,11 @@ func (s *speedCluster) measureFolderApply(t *testing.T, rounds int) []time.Durat
 		require.NoError(t, err)
 		require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
 		answered := time.Since(start)
-		values.await(t, value, 75)
+		values.await(t, value, changed)
 		took := time.Since(start)
-		require.Len(t, run.Written, 75)
+		if round > 0 {
+			require.Len(t, run.Written, changed)
+		}
 		t.Logf("folder-apply round %d: answered %s, seen %s, %d requests (%s)", round,
 			answered.Round(time.Millisecond), took.Round(time.Millisecond), requests.Load()-before,
 			delta(server, s.configMapRequests(t)))
@@ -234,10 +246,10 @@ var (
 		Resource: "kustomizations"}
 )
 
-func (s *speedCluster) measureFlux(t *testing.T, rounds int, branch string) []time.Duration {
+func (s *speedCluster) measureFlux(t *testing.T, rounds, changed int, branch string) []time.Duration {
 	t.Helper()
 	ctx := context.Background()
-	ns := s.namespace(t, "speed-flux")
+	ns := s.namespace(t, fmt.Sprintf("speed-flux-%d", changed))
 	values := s.watchValues(t, ns)
 	_, err := s.dynamic.Resource(gitRepositoryGVR).
 		Namespace(ns).
@@ -271,12 +283,16 @@ func (s *speedCluster) measureFlux(t *testing.T, rounds int, branch string) []ti
 		}
 		value := fmt.Sprintf("flux-%d", round)
 		patch := fmt.Sprintf(`{"spec":{"postBuild":{"substitute":{"value":%q}}}}`, value)
+		if changed == 1 {
+			patch = fmt.Sprintf(`{"spec":{"patches":[{"target":{"kind":"ConfigMap","name":"speed-00"},"patch":%q}]}}`,
+				fmt.Sprintf(`[{"op":"replace","path":"/data/value","value":%q}]`, value))
+		}
 		server := s.configMapRequests(t)
 		start := time.Now()
 		_, err := s.dynamic.Resource(kustomizationGVR).Namespace(ns).Patch(ctx, "speed", types.MergePatchType,
 			[]byte(patch), metav1.PatchOptions{})
 		require.NoError(t, err)
-		values.await(t, value, 75)
+		values.await(t, value, changed)
 		took := time.Since(start)
 		time.Sleep(time.Second) // let the reconcile finish its last requests
 		t.Logf(

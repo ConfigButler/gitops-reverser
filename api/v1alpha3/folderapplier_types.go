@@ -141,8 +141,10 @@ type FolderApplierSpec struct {
 	//
 	// - A Namespace and a CustomResourceDefinition are never deleted, since
 	//   everything in them would go too.
-	// - Nothing is deleted when the folder holds no object.
 	// - Deleting the FolderApplier deletes none of its objects.
+	//
+	// As in Flux, a folder that holds no object any more has everything
+	// deleted.
 	// +optional
 	// +kubebuilder:default=true
 	Prune *bool `json:"prune,omitempty"`
@@ -154,22 +156,6 @@ type FolderApplierSpec struct {
 	// "BuildFailed".
 	// +optional
 	Decryption *FolderApplierDecryption `json:"decryption,omitempty"`
-
-	// Why a person names the owner: a conflict alone does not say whether the
-	// object moved or two folders hold it by mistake.
-
-	// TakeOverFrom names other FolderAppliers whose objects this one may take,
-	// each as "<namespace>/<name>". An apply fails before it changes an object
-	// that another FolderApplier applies, unless that one is named here. To
-	// move an object, add it to this folder with its owner named here, then
-	// remove it from the other folder in a later commit, and then remove the
-	// name. Omitted, none.
-	// +optional
-	// +listType=set
-	// +kubebuilder:validation:MaxItems=32
-	// +kubebuilder:validation:items:MaxLength=317
-	// +kubebuilder:validation:items:Pattern="^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$"
-	TakeOverFrom []string `json:"takeOverFrom,omitempty"`
 }
 
 // Why a type of its own and not Flux's: that one also takes a ConfigMap, for the
@@ -276,7 +262,7 @@ type FolderApplierOperation struct {
 	// - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
 	//   lists them.
 	// - "WriteRefused": the API server refused a write, or a read it needs, or
-	//   an object is being deleted.
+	//   does not serve the kind, or an object is being deleted.
 	// - "NoAnswer": the API server did not answer.
 	// - "PruneFailed": every write succeeded, and a delete did not.
 	// - "TimedOut": spec.timeout ran out, or a Namespace or a
@@ -361,8 +347,8 @@ type FolderApplierStatus struct {
 //
 // Every object it writes names it in the annotation
 // configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
-// before it changes an object that names another FolderApplier, unless
-// spec.takeOverFrom names that one. An object annotated
+// before it changes an object that names another FolderApplier. Remove the
+// annotation to let go of an object. One annotated
 // configbutler.ai/reconcile: disabled, on the cluster or in Git, is left as
 // it is.
 //

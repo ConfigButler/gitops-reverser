@@ -391,13 +391,7 @@ kinds:
           Delete the objects an earlier apply applied that the folder no longer holds, once every
           write succeeded. For safety it
           [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a
-          `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is
-          deleted
-      - path: takeOverFrom
-        default: an object of another `FolderApplier` fails the apply
-        doc: >-
-          Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an
-          object that moves to this folder, until it has left the other one
+          `Namespace` or a CRD, and nothing when the `FolderApplier` is deleted
       - path: decryption.provider
         doc: >-
           How the folder's encrypted files are encrypted: `sops`, with age keys. Without `decryption`, a

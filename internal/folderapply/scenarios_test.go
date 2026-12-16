@@ -342,20 +342,64 @@ func TestScenario_PruneKeepsAnObjectAnnotatedPruneDisabled(t *testing.T) {
 	}
 }
 
-// An emptied folder prunes nothing.
-func TestScenario_AnEmptiedFolderPrunesNothing(t *testing.T) {
-	fx := newFixture(t, "s-prune-empty", true)
-	require.Equal(
-		t,
-		protocol.PhaseSucceeded,
-		fx.run(webFolder(fx.ns, 1, "alpha")).Phase,
-	)
-	run := fx.run(map[string]string{
-		"apps/web/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources: []\n",
-	})
-	require.Equal(t, protocol.PhaseSucceeded, run.Phase)
+// A folder that is still in Git and builds no object has everything it applied deleted, as with Flux, by the checks
+// of any prune: a Namespace stays, and so does an object that is another's by now. A request for a folder with nothing
+// left to build has no file in it.
+func TestScenario_AnEmptiedFolderIsPruned(t *testing.T) {
+	for name, emptied := range map[string]map[string]string{
+		"a kustomization without resources": {"apps/web/kustomization.yaml": "resources: []\n"},
+		"only a README left":                {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t, "s-prune-empty", true)
+			files := withObject(webFolder(fx.ns, 1, "alpha", "beta", "gamma"),
+				"apiVersion: v1\nkind: Namespace\nmetadata: {name: renamed-by-kustomize}\n")
+			require.Equal(t, protocol.PhaseSucceeded, fx.run(files).Phase)
+			fx.edit("flag-alpha", func(cm *unstructured.Unstructured) {
+				cm.SetAnnotations(map[string]string{protocol.OwnerAnnotation: "test/other"})
+			})
+			fx.edit("flag-beta", func(cm *unstructured.Unstructured) {
+				annotations := cm.GetAnnotations()
+				annotations[PruneDisabledAnnotation] = "disabled"
+				cm.SetAnnotations(annotations)
+			})
+
+			run := fx.run(emptied)
+
+			require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+			require.Len(t, run.Deleted, 3, "settings, web and flag-gamma")
+			require.False(t, fx.exists("settings"))
+			require.False(t, fx.exists("flag-gamma"))
+			require.True(t, fx.exists("flag-alpha"), "another FolderApplier's")
+			require.True(t, fx.exists("flag-beta"), "annotated so")
+			ns := &unstructured.Unstructured{}
+			ns.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Namespace"})
+			require.NoError(t, fx.env.client.Get(context.Background(), client.ObjectKey{Name: fx.ns}, ns))
+			require.Nil(t, ns.GetDeletionTimestamp())
+			st, err := fx.store.Load(context.Background())
+			require.NoError(t, err)
+			require.Empty(t, st.Inventory)
+		})
+	}
+}
+
+// A folder that never held an object, such as that of a new GitTarget, is applied with nothing to do.
+func TestScenario_AFolderThatNeverHeldAnObjectSucceeds(t *testing.T) {
+	fx := newFixture(t, "s-never-applied", true)
+	run := fx.run(map[string]string{})
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Empty(t, run.Written)
 	require.Empty(t, run.Deleted)
-	fx.live("ConfigMap", "flag-alpha")
+}
+
+// exists reports whether the namespace holds the named ConfigMap.
+func (fx *fixture) exists(configMap string) bool {
+	fx.t.Helper()
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})
+	err := fx.env.client.Get(context.Background(), client.ObjectKey{Namespace: fx.ns, Name: configMap}, u)
+	require.NoError(fx.t, client.IgnoreNotFound(err))
+	return err == nil
 }
 
 // A Namespace that leaves the folder is left behind.

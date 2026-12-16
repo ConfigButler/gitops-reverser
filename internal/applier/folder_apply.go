@@ -270,7 +270,7 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	}
 	req := protocol.Request{
 		Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
-		Commit: ask.Commit, Reason: string(ask.Reason),
+		Path: d.Path, Commit: ask.Commit, Reason: string(ask.Reason),
 	}
 	if req.Files, err = requestFiles(ask.Files, d); err != nil {
 		return Started{}, err
@@ -312,12 +312,13 @@ func (w *FolderApply) bound(ctx context.Context, ref types.NamespacedName, want 
 }
 
 // requestFiles are the files a request carries: those the worker read for the folder the FolderApplier
-// answers it applies, none when it read none. Files read for another folder, or not read, send no
-// request: the worker tries again, once the claim publishes the folder or the commit can be read.
+// answers it applies. Files read for another folder, or not read, send no request: the worker tries again, once
+// the claim publishes the folder or the commit can be read. No files at all is an error too, and not a folder
+// that holds none, whose objects would be deleted.
 func requestFiles(files *git.RequestFiles, d protocol.Describe) (map[string][]byte, error) {
 	switch {
 	case files == nil:
-		return map[string][]byte{}, nil
+		return nil, errNoFiles
 	case files.Err != nil:
 		return nil, fmt.Errorf("read the files of the build: %w", files.Err)
 	case strings.Trim(path.Clean("/"+d.Path), "/") != files.Path:
@@ -325,9 +326,14 @@ func requestFiles(files *git.RequestFiles, d protocol.Describe) (map[string][]by
 			displayPath(d.Path), displayPath(files.Path))
 	case d.Ignore != files.Ignore:
 		return nil, errors.New("the FolderApplier's spec.ignore changed since the files were read")
+	case files.Files == nil:
+		return nil, errNoFiles
 	}
 	return files.Files, nil
 }
+
+// errNoFiles is a request for an apply whose files nobody read.
+var errNoFiles = errors.New("the files of the build were not read")
 
 // answer is the answer to an apply request, while it is read. done is closed once it was read, or broke off;
 // run, written before, is nil for one that broke off.

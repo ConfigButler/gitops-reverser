@@ -26,7 +26,8 @@ func TestFolderApply_ReadsTheTokenForEveryCall(t *testing.T) {
 	require.NoError(t, os.WriteFile(w.access.TokenFile, []byte(applierToken), 0o600))
 	verdict = w.Validate(context.Background(), applierRef)
 	require.True(t, verdict.OK, verdict.Message)
-	started, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-1"})
+	started, err := w.Request(context.Background(), applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles()})
 	require.NoError(t, err)
 	require.NoError(t, started.Unconfirmed)
 	require.Len(t, stub.applied, 1)
@@ -57,10 +58,27 @@ func TestFolderApply_TheRequestCarriesTheFilesReadForTheAppliersFolder(t *testin
 	require.ErrorContains(t, err, "the files were read for folder apps")
 	assert.False(t, isPermanent(err), "tried again once the claim publishes the folder")
 
-	_, err = w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "tok-3",
-		Files: &git.RequestFiles{Err: os.ErrNotExist}})
-	require.Error(t, err)
+	for name, unread := range map[string]*git.RequestFiles{
+		"not read": nil, "no list": {Path: "apps/web"}, "could not be read": {Err: os.ErrNotExist},
+	} {
+		_, err = w.Request(context.Background(), applierRef,
+			Ask{Want: want(), Commit: "c1", Token: "tok-3", Files: unread})
+		require.Error(t, err, name)
+		assert.False(t, isPermanent(err), name)
+	}
 	assert.Len(t, stub.applied, 1, "nothing more was sent")
+}
+
+// A folder with nothing to build is asked for, with a list that is there and empty: folder-apply then deletes what it
+// applied, and refuses a request without the list.
+func TestFolderApply_AnEmptyFolderIsSentAsAnEmptyList(t *testing.T) {
+	w, stub := newApplierFixture(t)
+	_, err := w.Request(context.Background(), applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles()})
+	require.NoError(t, err)
+	require.Len(t, stub.applied, 1)
+	assert.NotNil(t, stub.applied[0].Files)
+	assert.Empty(t, stub.applied[0].Files)
 }
 
 // The token and the request's files go to the endpoint the installation names and nowhere else: a redirect

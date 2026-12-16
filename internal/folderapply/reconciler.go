@@ -127,7 +127,7 @@ func ConfigOf(da *v1alpha3.FolderApplier) Config {
 	cfg := Config{
 		Owner:      da.Namespace + "/" + da.Name,
 		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Path: da.Spec.Path, Prune: da.Prunes(),
-		TakeOverFrom: da.Spec.TakeOverFrom, TargetNamespace: da.Spec.TargetNamespace, Ignore: da.Spec.Ignore,
+		TargetNamespace: da.Spec.TargetNamespace, Ignore: da.Spec.Ignore,
 	}
 	if da.Spec.Timeout != nil {
 		cfg.Timeout = da.Spec.Timeout.Duration

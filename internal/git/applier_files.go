@@ -89,8 +89,12 @@ func (l *branchWorkerEventLoop) requestFiles(state *applierState, commit string)
 	return &RequestFiles{Path: state.folder.path, Ignore: state.folder.ignore, Files: files, Err: err}
 }
 
-// sourceFiles are the files folder is built from at commit, with their content.
+// sourceFiles are the files folder is built from at commit, with their content: none for a folder that holds nothing to
+// build, whose objects the applier then deletes.
 func (w *BranchWorker) sourceFiles(commit string, folder requestFolder) (map[string][]byte, error) {
+	if err := w.folderInCommit(commit, folder.path); err != nil {
+		return nil, err
+	}
 	g, err := w.graphOf(commit)
 	if err != nil {
 		return nil, err
@@ -100,6 +104,32 @@ func (w *BranchWorker) sourceFiles(commit string, folder requestFolder) (map[str
 		return nil, err
 	}
 	return w.commitFiles(commit, paths)
+}
+
+// folderInCommit errs when commit does not hold folder, so that no request goes for it: its list of files would be that
+// of an emptied folder. The barrier has a missing folder made again before an attempt (missingFolders), so this is one
+// that left the branch since. The root, "", is always there.
+func (w *BranchWorker) folderInCommit(commit, folder string) error {
+	if folder == "" {
+		return nil
+	}
+	repo, err := gogit.PlainOpen(w.repoPath())
+	if err != nil {
+		return fmt.Errorf("open the checkout: %w", err)
+	}
+	defer func() { _ = repo.Close() }()
+	root, err := commitTree(repo, commit)
+	if err != nil {
+		return fmt.Errorf("read the tree of %s: %w", short(commit), err)
+	}
+	_, err = root.Tree(folder)
+	switch {
+	case errors.Is(err, object.ErrDirectoryNotFound):
+		return fmt.Errorf("the folder %s is not in commit %s", folder, short(commit))
+	case err != nil:
+		return fmt.Errorf("read %s at %s: %w", folder, short(commit), err)
+	}
+	return nil
 }
 
 // graphOf is the graph of the tree of commit, and of no other: a file the graph does not hold is one the request

@@ -46,7 +46,7 @@ func end(ctx context.Context, op *protocol.Operation, err error) {
 		op.Cause = protocol.CauseTimedOut
 	case errors.As(err, &known):
 		op.Cause, op.OwnedByAnother = known.cause, known.owned
-	case isAmbiguous(err):
+	case isUnanswered(err):
 		op.Cause = protocol.CauseNoAnswer
 	default:
 		op.Cause = protocol.CauseWriteRefused

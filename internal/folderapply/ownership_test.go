@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -45,54 +46,89 @@ func movingFrom(t *testing.T, ns string) (*process, func(name, value string, con
 	}
 }
 
-// An object moves to another folder in two commits and is never deleted. The first adds it to the new folder,
-// whose FolderApplier names the old one in spec.takeOverFrom; the second removes it from the old one, whose
-// prune leaves it alone.
-func TestProcess_AMoveInTwoCommitsKeepsTheObject(t *testing.T) {
-	ctx := context.Background()
-	ns := startAPIServer(t).namespace(t, "process-move-in-two")
-	p, apply, moving := movingFrom(t, ns)
-	before := moving()
-	// a holds a label that b's folder does not.
-	applyAs(t, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{
-			"name": "moving", "namespace": ns, "labels": map[string]any{"from": "a"},
-			"annotations": map[string]any{protocol.OwnerAnnotation: ns + "/a"},
-		}, "data": map[string]any{"value": "a"},
-	}}, fieldManagerOf(ns+"/a"))
-
-	key := types.NamespacedName{Namespace: ns, Name: "b"}
-	da := p.get(t, key)
-	da.Spec.TakeOverFrom = []string{ns + "/a"}
-	require.NoError(t, p.client.Update(ctx, &da))
-	p.reconcile(t, key)
-	run := apply("b", "b", "moving")
-	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
-	after := moving()
-	require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
-	require.Empty(t, after.Labels, "no field of the old one stays behind")
-	for _, entry := range after.ManagedFields {
-		require.Equal(t, fieldManagerOf(ns+"/b"), entry.Manager)
-	}
-
-	run = apply("a", "a", "moving", "staying")
-	require.Equal(t, protocol.CauseOwnedByAnother, run.Cause, "a does not take it back on its own")
-
-	run = apply("a", "a", "staying")
-	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
-	require.Empty(t, run.Deleted)
-	require.Equal(t, before.UID, moving().UID, "the same object throughout")
+// letGo removes the annotation that names an object's FolderApplier, as
+// "kubectl annotate configmap moving configbutler.ai/folder-applier-" does.
+func letGo(t *testing.T, p *process, ns, name string) {
+	t.Helper()
+	require.NoError(t, p.client.Patch(
+		context.Background(),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}},
+		client.RawPatch(
+			types.MergePatchType,
+			[]byte(`{"metadata":{"annotations":{"`+protocol.OwnerAnnotation+`":null}}}`),
+		),
+		client.FieldOwner("kubectl-annotate"),
+	))
 }
 
-// A move in one commit deletes the object and creates it again: the new folder is refused until the old one's
-// prune deleted it, and its next apply succeeds.
-func TestProcess_AMoveInOneCommitEndsWithTheObjectInTheNewFolder(t *testing.T) {
+// An object moves to another folder without being deleted: a person lets go of it by removing its annotation, and then
+// moves it in one commit, whose two folders are applied in either order. It is the same object throughout, and keeps no
+// field of the folder it came from.
+func TestProcess_AnObjectThatWasLetGoOfMovesInOneCommit(t *testing.T) {
+	for name, newFirst := range map[string]bool{
+		"the old folder is applied first": false, "the new folder is applied first": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ns := startAPIServer(t).namespace(t, "process-move")
+			p, apply, moving := movingFrom(t, ns)
+			before := moving()
+			// a holds a label that b's folder does not.
+			applyAs(t, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{
+					"name": "moving", "namespace": ns, "labels": map[string]any{"from": "a"},
+					"annotations": map[string]any{protocol.OwnerAnnotation: ns + "/a"},
+				}, "data": map[string]any{"value": "a"},
+			}}, fieldManagerOf(ns+"/a"))
+
+			letGo(t, p, ns, "moving")
+			require.NotContains(t, moving().Annotations, protocol.OwnerAnnotation)
+			old := func() protocol.Run { return apply("a", "a", "staying") }
+			taken := func() protocol.Run { return apply("b", "b", "moving") }
+			order := []func() protocol.Run{old, taken}
+			if newFirst {
+				order = []func() protocol.Run{taken, old}
+			}
+			for _, run := range order {
+				run := run()
+				require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+				require.Empty(t, run.Deleted)
+			}
+
+			after := moving()
+			require.Equal(t, before.UID, after.UID, "the same object throughout")
+			require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
+			require.Equal(t, "b", after.Data["value"])
+			require.Empty(t, after.Labels, "no field of the old one stays behind")
+			for _, entry := range after.ManagedFields {
+				require.Equal(t, fieldManagerOf(ns+"/b"), entry.Manager)
+			}
+		})
+	}
+}
+
+// An apply of the old folder between the two steps puts the annotation back: it applies the object still. The new
+// folder is then refused, as if nobody had let go of it.
+func TestProcess_AnApplyOfTheOldFolderPutsTheAnnotationBack(t *testing.T) {
+	ns := startAPIServer(t).namespace(t, "process-move-between")
+	p, apply, moving := movingFrom(t, ns)
+	letGo(t, p, ns, "moving")
+	run := apply("a", "a", "moving", "staying")
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Equal(t, ns+"/a", moving().Annotations[protocol.OwnerAnnotation])
+	run = apply("b", "b", "moving")
+	require.Equal(t, protocol.CauseOwnedByAnother, run.Cause, run.Reason)
+}
+
+// A move in one commit without letting go deletes the object and creates it again: the new folder is refused until the
+// old one's prune deleted it, and its next apply succeeds. The refusal says how to let go of it.
+func TestProcess_AMoveWithoutLettingGoCreatesTheObjectAgain(t *testing.T) {
 	ns := startAPIServer(t).namespace(t, "process-move-in-one")
 	_, apply, moving := movingFrom(t, ns)
 	before := moving()
 
 	run := apply("b", "b", "moving")
 	require.Equal(t, protocol.CauseOwnedByAnother, run.Cause, run.Reason)
+	require.Contains(t, run.Reason, "remove its annotation configbutler.ai/folder-applier with kubectl")
 	require.Empty(t, run.Written)
 	run = apply("a", "a", "staying")
 	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
@@ -101,35 +137,6 @@ func TestProcess_AMoveInOneCommitEndsWithTheObjectInTheNewFolder(t *testing.T) {
 	after := moving()
 	require.Equal(t, ns+"/b", after.Annotations[protocol.OwnerAnnotation])
 	require.NotEqual(t, before.UID, after.UID)
-}
-
-// spec.takeOverFrom lets a FolderApplier take the objects of the ones it names, and of no other.
-func TestProcess_ASpecNamesTheOwnersItTakesFrom(t *testing.T) {
-	ctx := context.Background()
-	ns := startAPIServer(t).namespace(t, "process-take-over-from")
-	p, apply := twoAppliers(t, ns)
-	run := apply("a", "a", "shared")
-	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
-
-	key := types.NamespacedName{Namespace: ns, Name: "b"}
-	for _, tc := range []struct {
-		from  string
-		cause protocol.Cause
-	}{{from: "elsewhere/a", cause: protocol.CauseOwnedByAnother}, {from: ns + "/a"}} {
-		da := p.get(t, key)
-		da.Spec.TakeOverFrom = []string{tc.from}
-		require.NoError(t, p.client.Update(ctx, &da))
-		p.reconcile(t, key)
-		run = apply("b", "b", "shared")
-		require.Equal(t, tc.cause, run.Cause, run.Reason)
-	}
-	var cm corev1.ConfigMap
-	require.NoError(t, p.client.Get(ctx, types.NamespacedName{Namespace: ns, Name: "shared"}, &cm))
-	require.Equal(t, "b", cm.Data["value"])
-
-	da := p.get(t, key)
-	da.Spec.TakeOverFrom = []string{"no-namespace"}
-	require.Error(t, p.client.Update(ctx, &da), "an owner is <namespace>/<name>")
 }
 
 // Another FolderApplier creates the object between the read and the write. The create is sent without force,

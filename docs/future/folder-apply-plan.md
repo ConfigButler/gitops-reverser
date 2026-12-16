@@ -11,12 +11,14 @@ through a `FolderApplyClaim` ([protocol](folder-apply-protocol.md), [name](decis
 ## The bar is Flux
 
 **folder-apply does what Flux does for a folder, and no more.** Where Flux has a rule, it is ours, except
-for [four defaults](../../cmd/folder-apply/README.md#four-defaults-that-were-chosen-for-safety) that leave
+for [three defaults](../../cmd/folder-apply/README.md#three-defaults-that-were-chosen-for-safety) that leave
 objects in the cluster. Where Flux accepts a limit, so do we. It exists for two reasons:
 
 - **It applies the exact commit, through our own render.** There is no artifact to wait for, and
   nothing to suspend and resume.
-- **It sends fewer requests**, so the branch holds its pushes for a shorter time.
+- **It sends fewer requests**, so the branch holds its pushes for a shorter time: a third fewer for a commit that
+  changes every object, and [half as many](#speed-and-why-the-request-count-decides-it) for one that changes a
+  single object.
 
 **Audit has to work, as for Flux and Argo CD.** It names who made an edit. Until the cluster's audit facts
 arrive, the `GitTarget` says `AuditRequired` and no apply is asked for. folder-apply is no way around that
@@ -43,7 +45,7 @@ either is outside this plan.
 | 4 | It applies as its own ServiceAccount, one it impersonates, or the user of [a kubeconfig](#another-cluster) | The operator needs no write access to any cluster |
 | 5 | The operator's ServiceAccount token, a `TokenReview` and RBAC decide who may ask | There is no key to create or rotate |
 | 6 | [One answer, when the apply has ended](#the-answer), lists what it wrote. Everything else is an edit | One rule, one comparison, and no stream to follow |
-| 7 | [One `FolderApplier` per object](#one-applier-per-object), and `spec.takeOverFrom` is the only exception | A person decides when an object changes hands |
+| 7 | [One `FolderApplier` per object](#one-applier-per-object), until a person removes its annotation from the object | A person decides when an object changes hands |
 | 8 | [No recovery after a crash](#recovery-after-a-crash) | The same limit as for Flux and Argo CD |
 | 9 | Encrypted files are decrypted as Flux does, age first | Folders written for Flux keep working |
 | 10 | Audit is required, and the list of what an apply wrote stays | Audit names who made an edit. The list decides which writes are the applier's, so nobody has to know who it writes as |
@@ -57,22 +59,47 @@ Neither side reads the other's object. Only the protocol's calls cross.
 | Object | Owned by | Says |
 | --- | --- | --- |
 | `FolderApplyClaim` | The operator | Which `FolderApplier` to ask, in its own namespace. `status.operation` records the apply asked for |
-| `FolderApplier` | folder-apply | What to apply (`repository`, `branch`, `path`, `ignore`), where (`kubeConfig`, `targetNamespace`), as whom (`serviceAccountName`), `prune`, `takeOverFrom` and `timeout`. Its status holds the last operation and the inventory |
+| `FolderApplier` | folder-apply | What to apply (`repository`, `branch`, `path`, `ignore`), where (`kubeConfig`, `targetNamespace`), as whom (`serviceAccountName`), `prune` and `timeout`. Its status holds the last operation and the inventory |
 
 ### How an apply runs
 
 1. The branch worker flushes, holds its pushes, and sends the commit with its files.
 2. The applier builds the folder and stores the objects it is about to apply in its inventory.
-3. It applies in Flux's order and stages. Each write carries the version read, so the owner that was
-   checked is still the owner when the write lands.
+3. It applies in Flux's order and stages. Each stage starts with [a dry run](#a-dry-run-for-each-stage) of all
+   its objects, and then writes [those that would change](#only-what-would-change). Each write carries the version
+   read, so the owner that was checked is still the owner when the write lands.
 4. When every write succeeded, it [prunes](#prune-and-the-inventory) and stores the inventory.
 5. It answers, and the branch worker pushes again.
+
+#### A dry run for each stage
+
+Every object of a stage is sent as a dry run before anything of that stage is written. When the API server
+refuses one, the run fails and the stage is left as it was. The stages before it stay applied: a custom resource
+can only be checked once its CRD is in the cluster. `ssa.ApplyAll` does the same for Flux.
+
+A dry run follows the rules of the write it stands for: the owner, the version read, and the objects that are
+left alone. It makes no version, so it is never in the answer.
+
+#### Only what would change
+
+The answer of the dry run is compared with the object as it was read, by Flux's rule: the labels, the annotations,
+and the rest without `metadata` and `status`. When nothing differs, no write is sent. Always written are an object
+that does not exist yet, and one whose fields were just [taken over](#a-field-that-leaves-git). An object that is
+left unwritten stays in the inventory, so it is still pruned once it leaves the folder.
+
+**An edit made after the dry run, to an object the commit does not change, therefore stays.** An edit to an object
+the commit does change, or whose fields are taken over, can still be overwritten, as with Flux, and is then
+[put back](#telling-the-appliers-writes-from-edits).
 
 #### A field that leaves Git
 
 As in Flux, the fields that `kubectl` managers hold are taken over before the apply, so a field
 removed from Git also leaves the cluster. `--override-manager` names more managers. The patch that
 takes them over makes a version of its own, and is listed in the answer like any other write.
+
+That patch is a write, so it comes after the dry run. A commit that is only valid without a field `kubectl` set is
+then refused, when no apply came between the edit and it, as with Flux
+([an example](../bi-directional-folder-apply.md#a-commit-is-refused-over-a-field-that-is-not-in-it)).
 
 ### The answer
 
@@ -95,9 +122,9 @@ the run has ended. The applier keeps the lists of its last run in memory only.
 
 ### Telling the applier's writes from edits
 
-The list is there for one case. Somebody edits an object during an apply, and the apply then writes the
-older value over it. The watch delivers both. Without the list, the older value would be mirrored, and the
-edit would be gone from Git.
+The list is there for one case. Somebody edits an object during an apply whose commit changes that object too, and
+the apply then writes the older value over it. The watch delivers both. Without the list, the older value would be
+mirrored, and the edit would be gone from Git.
 
 1. **While an apply runs, the worker holds the events of that applier's folders.** This delays
    nothing, because no push goes out during an apply.
@@ -113,7 +140,9 @@ can be faster than the watch.
 #### A write whose answer is lost
 
 The applier reads the object again. At the version it read before, the write did not land, and is sent
-again. Otherwise the run fails with `NoAnswer`, and the operator asks again after its backoff.
+again. Otherwise the run fails with `NoAnswer`, and the operator asks again after its backoff. An answer of
+`500` is treated the same way, since such a write can have landed. One that gets it on every try, and changed
+nothing, was refused: `WriteRefused`.
 
 If that write did land, it is not in the list, so it is mirrored. Normally that changes nothing, since it
 holds what the commit holds. **The accepted cost:** when somebody edited the same object during that
@@ -143,9 +172,14 @@ There is none.
 The inventory lists each applied object with its `uid`. After an apply whose writes all succeeded, an
 object that left the folder is deleted when its `uid` is unchanged and it still names this
 `FolderApplier` as its owner. Never deleted are a `Namespace`, a CRD, an object annotated
-`configbutler.ai/prune: disabled` or `configbutler.ai/reconcile: disabled`, one that Flux or Argo CD marks,
-and anything at all when the folder is empty. Deleting a `FolderApplier` deletes nothing in the cluster. Flux
+`configbutler.ai/prune: disabled` or `configbutler.ai/reconcile: disabled`, and one that Flux or Argo CD marks.
+Deleting a `FolderApplier` deletes nothing in the cluster. Flux
 deletes more here, and [the README](../../cmd/folder-apply/README.md#if-you-know-flux) says why we do not.
+
+**An emptied folder has everything that was applied from it deleted,** as with Flux. The operator sends an empty
+list for it. It sends none for a folder the commit does not hold, since that would look the same. The operator owns
+the folder, so a missing one is made again by its `GitTarget`'s resync before any apply goes,
+[as for every applier](../bi-directional.md#when-gitops-reverser-asks-for-an-apply).
 
 An object the apply just wrote or read is never deleted, whatever name the inventory has for it. kustomize
 puts a namespace on a cluster-scoped custom resource it does not know, so after a change of the namespace the
@@ -164,20 +198,18 @@ Flux and Argo CD, and must read our annotation too. It must also hold for a dele
 carries the object's last version: otherwise the old folder's prune removes the file from the new
 folder in Git. The event says everything needed, so nothing is remembered about the object.
 
-**To move an object to another folder**, a person does it in two commits:
-
-1. Add it to the new folder, with the old owner in the new `FolderApplier`'s `spec.takeOverFrom`. The
-   new folder takes the object. The old folder's applies may fail until the next step.
-2. Remove it from the old folder. Its prune sees another owner, and leaves the object alone.
-
-Then remove the name from `takeOverFrom`. A move in one commit can delete the object and create it
-again: that is downtime for a `Deployment`, and can lose the data of a `PersistentVolumeClaim`
+**To move an object to another folder**, a person removes that annotation with `kubectl`, and then moves the
+object in one commit. An object without an owner is anyone's to apply, and no prune deletes it, so the order in
+which the two folders are applied does not matter. Without removing it, the move deletes the object and creates
+it again: that is downtime for a `Deployment`, and can lose the data of a `PersistentVolumeClaim`
 ([the guide](../bi-directional-folder-apply.md#move-an-object-to-another-folder)).
 
 ### Limits
 
 - 4 runs at once, with 4 writes each, as in Flux. A fifth run is answered `429`, and asked again.
 - A request may be 8 MiB, and the inventory 1.25 MiB, which is about 7,000 objects.
+- 4 runs of the largest requests fit the chart's 512 MiB, with the objects they read. A run keeps its objects as
+  JSON until it sends them, since decoded they take ten times the memory.
 - One replica serves every `FolderApplier`.
 
 ### One list of files
@@ -214,8 +246,9 @@ stays in [the graph's backlog](dependency-graph-plan-and-backlog.md).
   can change, as in Flux, since each entry names its namespace.
 
 kcp honors `resourceVersion` and field conflicts on a server-side apply, which every write depends on. The e2e
-spec tests that first. One thing differs: the first apply that changes nothing still makes a version there, as kcp
-then stores its `kcp.io/cluster` annotation. The answer lists that version like any other.
+spec tests that first. One thing differs: the first write after a create makes a version there even when it changes
+nothing, as kcp then stores its `kcp.io/cluster` annotation. folder-apply does not send
+[such a write](#only-what-would-change).
 
 ### Encrypted files
 
@@ -232,9 +265,21 @@ kustomize-controller's decryptor is ported, with its notice, and only age is sup
 
 ## Speed, and why the request count decides it
 
-75 changed `ConfigMap`s take folder-apply 76 requests and 75 ms, and Flux 225 requests and 430 ms
-([`speed_test.go`](../../internal/folderapply/speed_test.go)). folder-apply reads the metadata of a
-stage once and sends no dry run. On a cluster that limits requests, the count is the time.
+On a cluster that limits requests, the count is the time. For a folder of 75 `ConfigMap`s:
+
+| The commit changes | folder-apply | Flux |
+| --- | --- | --- |
+| All 75 | 151 requests, 107 ms | 225 requests, 436 ms |
+| One of them | 77 requests, 52 ms | 151 requests, 291 ms |
+
+Both send a dry run of each object, and a write for each that would change. The gain is in the read: Flux reads each
+object by itself, and folder-apply reads all objects of a kind in a namespace with one list, 100 at a time.
+
+That list also carries the objects beside the folder. A folder of 75 small `ConfigMap`s, next to 20 of 32 KB that are
+not in it, reads 706 KB. Only the folder's own objects are kept, until each is compared with its dry run.
+
+The counts are pinned by `TestApply_SendsADryRunForEachObjectAndAWriteForEachThatChanges`. The times are medians of
+five rounds of [`speed_test.go`](../../internal/folderapply/speed_test.go), on one machine.
 
 ## Where the code lives
 
@@ -262,7 +307,7 @@ arrive, and prints each step, with the author of each commit:
 | Push a `ConfigMap` to Git | The cluster has it |
 | Edit it with `kubectl` | Git has the edit, in one commit by the person who made it |
 | Edit it while an apply of an older value runs | Git has the edit, and the cluster ends with it |
-| Push something the API server refuses | The claim says `Failed` and why. The next good commit is applied |
+| Push something the API server refuses | The claim says `Failed` and why, and nothing beside it is applied. The next good commit is |
 | Remove its file from Git | The cluster no longer has it |
 | Push an encrypted `Secret`, without a key and then with one | The apply fails and names the file. Then the cluster has the `Secret`, and no commit follows |
 | Edit that `Secret` with `kubectl` | Git has the edit, encrypted, and the next apply keeps it |

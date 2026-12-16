@@ -29,14 +29,17 @@ apply, and you would install Flux for them alone.
 
 ### Where Flux deletes more
 
-Four defaults differ from Flux, for safety. GitOps Reverser writes the folder too, so a mistake on either
+Three defaults differ from Flux, for safety. GitOps Reverser writes the folder too, so a mistake on either
 side reaches the other, and folder-apply leaves what nobody clearly asked to delete:
 
 - **Deleting a `FolderApplier` leaves its objects.** Deleting a `Kustomization` with `prune` deletes them.
 - **A `Namespace` or a CRD is never pruned.** Flux deletes it, with everything in it.
-- **A folder that no longer holds any object prunes nothing.** Flux deletes everything it had applied.
 - **`spec.ignore` adds to the files left out by default.** In a Flux `GitRepository` it replaces them, and
   `.sops.yaml` is then a file of the source.
+
+**An emptied folder is no exception.** When no object is left in it, everything it applied is deleted, as with
+Flux. A folder that is removed as a whole is made again by GitOps Reverser, from what the cluster runs
+([what is sent](../cmd/folder-apply/README.md#what-is-sent)).
 
 [If you know Flux](../cmd/folder-apply/README.md#if-you-know-flux) has the reason for each, how to delete
 those objects yourself, and the smaller differences, such as the names of the annotations.
@@ -392,35 +395,37 @@ for the other one. What the old one applied stays until you delete it.
 
 Each object folder-apply writes names its `FolderApplier`, in the annotation
 `configbutler.ai/folder-applier`. One `FolderApplier` never takes another's object by itself: that apply
-fails with `OwnedByAnother`, and names the owner. So a person moves an object, in two commits.
+fails with `OwnedByAnother`, and names the owner. So the owner has to let go of the object first, and
+removing the annotation does that.
 
 To move `Deployment` `worker` from `apps/checkout` to `apps/jobs`:
 
-1. **Add it to the new folder.** First let the new `FolderApplier` take from the old one:
+1. **Prepare one commit** that takes `worker.yaml` out of `apps/checkout` and adds it to `apps/jobs`. Do not
+   push it yet.
+2. **Remove the annotation** from the running object:
 
-   ```yaml
-   # FolderApplier team-a/jobs
-   spec:
-     takeOverFrom: [team-a/checkout]
+   ```bash
+   kubectl annotate deployment worker -n team-a configbutler.ai/folder-applier-
    ```
 
-   Then commit `worker.yaml` to `apps/jobs`, and leave it in `apps/checkout`. The apply of `jobs` takes
-   the running object over. From then on the applies of `checkout` fail with `OwnedByAnother`.
-2. **Remove it from the old folder,** in a second commit, once `worker` names its new owner:
+3. **Check that it is still gone, and push the commit:**
 
    ```bash
    kubectl get deployment worker -n team-a \
      -o jsonpath='{.metadata.annotations.configbutler\.ai/folder-applier}{"\n"}'
-   # team-a/jobs
+   # an empty line
    ```
 
-   The prune of `checkout` sees the other owner, and leaves the object alone.
+The apply of `jobs` takes the object as its own, and the prune of `checkout` leaves it alone, whichever of the
+two comes first. The object keeps its `uid`, so nothing restarts. The annotation is never in Git, so removing
+it makes no commit.
 
-Then empty `takeOverFrom`. The object keeps its `uid` throughout, so nothing restarts.
+**An apply of the old folder in between puts the annotation back.** Until the move is in Git, `worker` is
+still in `apps/checkout`, and any other commit can have that folder applied. That is why step 3 checks it just
+before the push.
 
-**A move in one commit can delete the object and create it again.** Without the name in `takeOverFrom` it
-always does: `jobs` is refused until the prune of `checkout` has deleted the object, and then creates a new
-one. With the name, it depends on which of the two folders is applied first. What that costs:
+**Without step 2 the move deletes the object and creates it again.** `jobs` is refused until the prune of
+`checkout` has deleted the object, and then creates a new one. What that costs:
 
 | What moves | What is lost |
 | --- | --- |
@@ -440,12 +445,27 @@ GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs
 | --- | --- |
 | `KubeConfigInvalid` | Check the `Secret` of `spec.kubeConfig`, its key, and folder-apply's `get` on it. The kubeconfig must hold its credentials itself |
 | `BuildFailed` | Build the folder with `kustomize build`. For an encrypted file, check the key in `spec.decryption`'s `Secret` and folder-apply's `get` on it |
-| `WriteRefused` | Read the reason: an invalid object, a missing permission of the ServiceAccount, or an object still being deleted |
+| `WriteRefused` | Read the reason: an invalid object, a kind the cluster does not serve, a missing permission of the ServiceAccount, or an object still being deleted. When it says `dry run`, nothing of that object's stage was written |
 | `OwnedByAnother` | [Move the object](#move-an-object-to-another-folder), or drop it from one of the two folders |
 | `PruneFailed` | Every write succeeded. Look at what refuses the delete |
 | `TimedOut` | Raise `spec.timeout`, or look at the `Namespace` or CRD that does not become ready |
 | `TooLarge` | Split the folder, with a `FolderApplier` for each part: one holds about 7,000 objects |
 | `NoAnswer`, `StateNotStored`, `Interrupted` | Nothing, when it passes: the API server or folder-apply was away |
+
+### A commit is refused over a field that is not in it
+
+The reason says, for instance, that `valueFrom` "may not be specified when `value` is not empty", while the commit
+holds no `value`. It takes three steps to get there:
+
+1. Somebody sets a field with `kubectl edit`, such as the `value` of an `env` entry. GitOps Reverser commits it.
+2. No apply of the folder follows for a while. None is needed, since the cluster runs the edit already.
+3. A commit replaces that field with one that cannot stand beside it, here `valueFrom`.
+
+Kubernetes remembers that `kubectl` set the field, and keeps it until somebody takes it over. Each apply does
+that, but only after its dry run, and the dry run meets both fields. Flux refuses such a commit in the same way.
+
+**To get past it,** make the change of the commit once with `kubectl edit`, and the next apply succeeds. An apply
+between step 1 and step 3 prevents it, so it is rare in a folder that is applied often.
 
 | Condition | Cause | Fix |
 | --- | --- | --- |
@@ -475,7 +495,9 @@ here are ones Flux has too, or are listed in [what we do not do](what-we-do-not-
 | The [complete example](#a-complete-example) decodes strictly, its objects name each other, and its `Role`s hold what folder-apply needs | [`folder_apply_guide_test.go`](../internal/applier/folder_apply_guide_test.go) |
 | Without audit facts the `GitTarget` is `AuditRequired`, and no apply is asked for | [`gittarget_applier_claim_test.go`](../internal/controller/gittarget_applier_claim_test.go), [`applier_claim_test.go`](../internal/git/applier_claim_test.go), [Manager folder-apply](../test/e2e/folder_apply_e2e_test.go) |
 | What Flux decrypts is decrypted; a missing or wrong key names the file and writes nothing; no reason holds a decrypted value, when SOPS, kustomize or the API server quotes one | [`decrypt_test.go`](../internal/folderapply/decrypt_test.go) |
-| A move in two commits keeps the object's `uid`; after one in a single commit the object exists | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
+| An object whose annotation was removed moves in one commit and keeps its `uid`, whichever folder is applied first; an apply of the old folder in between puts the annotation back | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
+| One refused object keeps its stage from being written; a commit over a field `kubectl` set is refused only when no apply came in between | [`dry_run_test.go`](../internal/folderapply/dry_run_test.go) |
+| An emptied folder has everything deleted; one that is removed from Git is made again first | [`scenarios_test.go`](../internal/folderapply/scenarios_test.go), [`applier_folder_apply_test.go`](../internal/git/applier_folder_apply_test.go) |
 | A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
 | An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
 | A folder is applied, changed and pruned in the cluster of a kubeconfig, at the process's request rate, as the user that kubeconfig impersonates; one that reaches into the pod is refused | [`target_test.go`](../internal/folderapply/target_test.go) |

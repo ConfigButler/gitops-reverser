@@ -34,6 +34,31 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 		"the commit's content, whatever came after it")
 }
 
+// A folder the commit holds with nothing to build in it is an empty list, which has the applier delete what it applied.
+// One the commit does not hold is an error that names both, and no request goes. The root is always there.
+func TestRequestFiles_TellAnEmptyFolderFromOneThatIsMissing(t *testing.T) {
+	f := twoFolders(t, "files-empty-or-missing", map[string]string{
+		echoTarget + "/README.md":   "# Nothing left\n",
+		secondFolder + "/cm.yaml":   echoDocument("z", "z1"),
+		"elsewhere/deep/README.md":  "# Not a manifest\n",
+		"elsewhere/kustomized.yaml": "resources: []\n",
+	})
+	tip := f.worker.inbox.lastTip()
+	for folder, missing := range map[string]bool{
+		echoTarget: false, "": false, "elsewhere/deep": false,
+		"team": true, echoTarget + "/below": true, echoTarget + "/README.md": true, "gone/deeper": true,
+	} {
+		files, err := f.worker.sourceFiles(tip, requestFolder{path: folder})
+		if !missing {
+			require.NoError(t, err, folder)
+			assert.NotNil(t, files, folder)
+			assert.Equal(t, folder == "", len(files) > 0, folder)
+			continue
+		}
+		require.ErrorContains(t, err, "the folder "+folder+" is not in commit "+short(tip))
+	}
+}
+
 // Until the FolderApplyClaim publishes the folder its FolderApplier applies, no files can be read for it,
 // and the request is not sent.
 func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {

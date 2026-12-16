@@ -360,7 +360,8 @@ func TestScenario_AWrongKeyWritesNothing(t *testing.T) {
 	}
 }
 
-// The API server quotes a value it refuses. The reason then names the field, and not the value.
+// The API server quotes a value it refuses, in the dry run already. The reason then names the field, and not the
+// value.
 func TestScenario_AReasonNeverQuotesADecryptedValue(t *testing.T) {
 	pair := newKeyPair(t)
 	deployment := func(fx *fixture, policy string) map[string]string {
@@ -372,6 +373,7 @@ func TestScenario_AReasonNeverQuotesADecryptedValue(t *testing.T) {
 	run := plain.run(deployment(plain, plaintext))
 	require.Equal(t, protocol.CauseWriteRefused, run.Cause)
 	require.Contains(t, run.Reason, plaintext, "what the API server says of a value that was never encrypted")
+	require.Contains(t, run.Reason, "dry run")
 
 	fx := newFixture(t, "not-quoted", true)
 	fx.decrypting(pair.private)
@@ -380,8 +382,10 @@ func TestScenario_AReasonNeverQuotesADecryptedValue(t *testing.T) {
 		"^imagePullPolicy$")
 	run = fx.run(files)
 	require.Equal(t, protocol.CauseWriteRefused, run.Cause)
+	require.Contains(t, run.Reason, "dry run")
 	require.Contains(t, run.Reason, "spec.template.spec.containers[0].imagePullPolicy")
 	require.NotContains(t, fx.says(run), plaintext)
+	require.Empty(t, run.Written)
 }
 
 // A refusal of a delete is withheld too, and a lost answer is still told from a refusal.
@@ -448,7 +452,7 @@ func TestProcess_ReadsTheKeyAsItselfAndNotAsWhoItAppliesAs(t *testing.T) {
 
 	_, body := p.call(t, http.MethodPost, key, "/apply", protocol.Request{
 		Protocol: protocol.Version, ID: "run-1", Repository: testRepo, Branch: testBranch, Commit: "c1", Reason: "Test",
-		Files: toBytes(map[string]string{"apps/db.sops.yaml": encryptFor(t, pair.public,
+		Path: "apps", Files: toBytes(map[string]string{"apps/db.sops.yaml": encryptFor(t, pair.public,
 			strings.Replace(secretYAML(plaintext), "team-a", ns, 1), formats.Yaml, secretDataRegex)}),
 	})
 

@@ -32,22 +32,26 @@ func ApplierURL(base, namespace, name string) string {
 }
 
 // OwnerAnnotation names, on every object folder-apply writes, the FolderApplier that applies it, as
-// <namespace>/<name>. A FolderApplier changes no object that carries another one's, unless its
-// spec.takeOverFrom names that one. An object without it is anyone's to apply. The operator keeps it out of
+// <namespace>/<name>. A FolderApplier changes no object that carries another one's. An object without it is
+// anyone's to apply, so removing it is how a FolderApplier lets go of an object. The operator keeps it out of
 // Git: it says who applies the object, which is no part of what the object should be.
 const OwnerAnnotation = "configbutler.ai/folder-applier"
 
-// Request asks the applier to apply one folder at one commit. Files carries the files of the commit's tree
-// that the folder is built from, by slash path from the repository root, without those Describe.Ignore and the
-// repository's .sourceignore files leave out: the applier builds what it is sent.
+// Request asks the applier to apply one folder at one commit: Repository, Branch and Path are the ones describe
+// answered, and the applier refuses any other.
 type Request struct {
-	Protocol   int               `json:"protocol"`
-	ID         string            `json:"id"`
-	Repository string            `json:"repository"`
-	Branch     string            `json:"branch"`
-	Commit     string            `json:"commit"`
-	Reason     string            `json:"reason"`
-	Files      map[string][]byte `json:"files,omitempty"`
+	Protocol   int    `json:"protocol"`
+	ID         string `json:"id"`
+	Repository string `json:"repository"`
+	Branch     string `json:"branch"`
+	Path       string `json:"path"`
+	Commit     string `json:"commit"`
+	Reason     string `json:"reason"`
+	// Files are all the files of the commit's tree that the folder is built from, by slash path from the
+	// repository root, without those Describe.Ignore and the repository's .sourceignore files leave out. The
+	// applier builds what it is sent, and deletes what that no longer holds. An empty object is a folder that
+	// holds nothing to build; a request without it, or with null, is refused.
+	Files map[string][]byte `json:"files"`
 }
 
 // OwnedObject is an object a run refused, since another FolderApplier applies it.
@@ -95,8 +99,8 @@ const (
 	CauseTooLarge Cause = "TooLarge"
 	// CauseOwnedByAnother says objects name another FolderApplier: the end lists them.
 	CauseOwnedByAnother Cause = "OwnedByAnother"
-	// CauseWriteRefused says the API server refused a write, or a read a write needs, or that an object
-	// is being deleted and cannot be written yet.
+	// CauseWriteRefused says the API server refused a write, in its dry run or after it, or a read a write needs,
+	// or does not serve the kind, or that an object is being deleted and cannot be written yet.
 	CauseWriteRefused Cause = "WriteRefused"
 	// CauseNoAnswer says the API server did not answer a read or a write.
 	CauseNoAnswer Cause = "NoAnswer"

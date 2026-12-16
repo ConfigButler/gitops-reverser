@@ -1371,11 +1371,21 @@ Service (the chart's `folderApply.metrics`). They have no `gitopsreverser_` pref
 | --- | --- | --- | --- |
 | `folder_apply_runs_total` | counter | `applier_namespace`, `applier_name`, `phase`, `cause` | Runs that ended, by `FolderApplier`. `phase` is `Succeeded`, `Failed` or `Interrupted`; `cause` is [the code](future/folder-apply-protocol.md#why-a-run-failed) of a run that did not succeed, empty otherwise. A request that was refused, or answered `409` or `429`, is no run |
 | `folder_apply_run_duration_seconds` | histogram | the same | How long a run took, from its start to its end. `apply_duration_seconds` measures the same apply from the operator's side. An `Interrupted` run is not in it |
+| `folder_apply_objects_total` | counter | `applier_namespace`, `applier_name`, `action` | Objects of the runs, each once per run, also in a run that failed later. `action` is `created`, `updated`, `unchanged` or `deleted`. Taking over the fields of `kubectl` and the write after it are one `updated`. An object that is left alone (`configbutler.ai/reconcile: disabled`) is not counted |
+| `folder_apply_step_duration_seconds` | histogram | `step` | How long each step of a run took: `build`, `read`, `dry_run`, `write`, `wait` (for CRDs, Namespaces and classes to be ready) and `prune`. One observation per run for each step it reached, summed over the stages of the apply. It does not name the `FolderApplier`: `folder_apply_run_duration_seconds` says which folder is slow, and this says what the time goes to |
 
 ```promql
 # FolderAppliers whose applies fail, by cause.
 sum by (applier_namespace, applier_name, cause) (
   increase(folder_apply_runs_total{phase!="Succeeded"}[15m])) > 0
+
+# Objects the applies changed, per folder.
+sum by (applier_namespace, applier_name, action) (
+  increase(folder_apply_objects_total{action!="unchanged"}[1h]))
+
+# The share of the time each step takes, over every folder.
+sum by (step) (rate(folder_apply_step_duration_seconds_sum[1h]))
+  / scalar(sum(rate(folder_apply_step_duration_seconds_sum[1h])))
 ```
 
 ---

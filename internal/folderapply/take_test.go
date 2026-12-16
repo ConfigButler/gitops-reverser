@@ -57,13 +57,14 @@ func TestScenario_AFieldKubectlAddedAndGitDroppedIsRemoved(t *testing.T) {
 	fx.edit("settings", setData("size", "xl"))
 	fx.editAs("some-controller", "settings", setData("checksum", "abc"))
 
-	// The commit that mirrors the edit changes no value, and takes nothing over.
+	// The commit that mirrors the edit changes no value, and takes the field over, as every apply does.
 	out := o.apply(fx, withData(webFolder(fx.ns, 1), "size", "xl"))
-	require.Len(t, out.Written, 1, "the applier holds the field too now")
+	require.Equal(t, protocol.PhaseSucceeded, out.Phase, out.Reason)
+	require.Len(t, out.Written, 1, "one takes the field over, and the apply after it changes nothing")
 
 	out = o.apply(fx, greenFolder(fx.ns, 1))
 	require.Equal(t, protocol.PhaseSucceeded, out.Phase, out.Reason)
-	require.Len(t, out.Written, 2, "one takes the field over, one applies the folder")
+	require.Len(t, out.Written, 1)
 	require.Equal(t, map[string]any{"color": "green", "checksum": "abc"}, fx.data("settings"))
 	live := fx.live("ConfigMap", "settings")
 	for _, entry := range live.GetManagedFields() {

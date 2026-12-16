@@ -150,6 +150,11 @@ func mountToken(t *testing.T, token string) string {
 	return file
 }
 
+// webFiles are what the worker read for the folder the stub applies: nothing to build.
+func webFiles() *git.RequestFiles {
+	return &git.RequestFiles{Path: "apps/web", Files: map[string][]byte{}}
+}
+
 func want() Binding { return Binding{RepositoryURL: applierRepo, Branch: applierBranch} }
 
 // The describe answer is what the claim publishes: the binding, the folder, and a Kustomization the
@@ -202,7 +207,7 @@ func TestFolderApply_RequestSendsNoFilesReadForAnotherFolderOrIgnore(t *testing.
 	}
 	assert.Empty(t, stub.applied)
 	_, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t",
-		Files: &git.RequestFiles{Path: "apps/web", Ignore: "/docs/"}})
+		Files: &git.RequestFiles{Path: "apps/web", Ignore: "/docs/", Files: map[string][]byte{}}})
 	require.NoError(t, err)
 	assert.Len(t, stub.applied, 1)
 }
@@ -245,7 +250,7 @@ func TestFolderApply_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 		s.onApply = func() { assert.True(t, recorded, "recorded before the request reached the applier") }
 	})
 	started, err := w.Request(context.Background(), applierRef, Ask{
-		Want: want(), Commit: "c0ffee1", Reason: v1alpha3.ApplyReasonForeignCommit, Token: "tok-1",
+		Want: want(), Commit: "c0ffee1", Reason: v1alpha3.ApplyReasonForeignCommit, Token: "tok-1", Files: webFiles(),
 		Record: func(context.Context) error { recorded = true; return nil },
 	})
 	require.NoError(t, err)
@@ -255,6 +260,7 @@ func TestFolderApply_RequestRecordsThenSendsASignedRequest(t *testing.T) {
 	req := stub.applied[0]
 	assert.Equal(t, protocol.Version, req.Protocol)
 	assert.Equal(t, "tok-1", req.ID)
+	assert.Equal(t, "apps/web", req.Path)
 	assert.Equal(t, "c0ffee1", req.Commit)
 	assert.Equal(t, string(v1alpha3.ApplyReasonForeignCommit), req.Reason)
 }
@@ -271,7 +277,7 @@ func TestFolderApply_RequestRefusesAnApplierThatAppliesAnotherBranch(t *testing.
 func TestFolderApply_RequestAsksNothingOnceTheDecisionNoLongerHolds(t *testing.T) {
 	w, stub := newApplierFixture(t)
 	_, err := w.Request(context.Background(), applierRef, Ask{
-		Want: want(), Commit: "c1", Token: "t", Current: func() bool { return false },
+		Want: want(), Commit: "c1", Token: "t", Files: webFiles(), Current: func() bool { return false },
 	})
 	require.ErrorIs(t, err, errStale)
 	assert.Empty(t, stub.applied)
@@ -295,7 +301,8 @@ func TestFolderApply_RequestTellsARefusalFromABusyApplierFromALostAnswer(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			w, stub := newApplierFixture(t)
 			stub.set(tc.stub)
-			started, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t"})
+			started, err := w.Request(context.Background(), applierRef,
+				Ask{Want: want(), Commit: "c1", Token: "t", Files: webFiles()})
 			if tc.unconfirmed {
 				require.NoError(t, err)
 				require.Error(t, started.Unconfirmed)
@@ -353,7 +360,7 @@ func TestFolderApply_TheAnswerIsTheProgressAndSoIsTheRunsRecord(t *testing.T) {
 				w, applier := newApplierFixture(t)
 				applier.set(func(s *stubApplier) { stub(s, tc.run) })
 				started, err := w.Request(context.Background(), applierRef,
-					Ask{Want: want(), Commit: "c1", Token: "tok-1"})
+					Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles()})
 				require.NoError(t, err)
 				assert.Equal(t, tc.want, progressOf(t, w, &started))
 			}
@@ -388,7 +395,7 @@ func TestFolderApply_AnAnswerNotInYetIsAnApplyThatRuns(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			_ = json.NewEncoder(w).Encode(protocol.Describe{
-				Protocol: protocol.Version, Repository: applierRepo, Branch: applierBranch,
+				Protocol: protocol.Version, Repository: applierRepo, Branch: applierBranch, Path: "apps/web",
 			})
 			return
 		}
@@ -405,7 +412,7 @@ func TestFolderApply_AnAnswerNotInYetIsAnApplyThatRuns(t *testing.T) {
 	w := NewFolderApply(FolderApplyAccess{URL: srv.URL, TokenFile: mountToken(t, applierToken)})
 	abandoned := make(chan struct{})
 	started, err := w.Request(context.Background(), applierRef,
-		Ask{Want: want(), Commit: "c1", Token: "tok-1", Abandoned: abandoned})
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles(), Abandoned: abandoned})
 	require.NoError(t, err)
 	progress, err := w.Progress(context.Background(), applierRef, &started)
 	require.NoError(t, err)

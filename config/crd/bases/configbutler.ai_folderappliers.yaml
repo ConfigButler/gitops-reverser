@@ -52,8 +52,8 @@ spec:
 
           Every object it writes names it in the annotation
           configbutler.ai/folder-applier, as "<namespace>/<name>". An apply fails
-          before it changes an object that names another FolderApplier, unless
-          spec.takeOverFrom names that one. An object annotated
+          before it changes an object that names another FolderApplier. Remove the
+          annotation to let go of an object. One annotated
           configbutler.ai/reconcile: disabled, on the cluster or in Git, is left as
           it is.
 
@@ -200,8 +200,10 @@ spec:
 
                   - A Namespace and a CustomResourceDefinition are never deleted, since
                     everything in them would go too.
-                  - Nothing is deleted when the folder holds no object.
                   - Deleting the FolderApplier deletes none of its objects.
+
+                  As in Flux, a folder that holds no object any more has everything
+                  deleted.
                 type: boolean
               repository:
                 description: |-
@@ -225,21 +227,6 @@ spec:
                   the cluster applied to, granted to whoever it applies as otherwise.
                 maxLength: 253
                 type: string
-              takeOverFrom:
-                description: |-
-                  TakeOverFrom names other FolderAppliers whose objects this one may take,
-                  each as "<namespace>/<name>". An apply fails before it changes an object
-                  that another FolderApplier applies, unless that one is named here. To
-                  move an object, add it to this folder with its owner named here, then
-                  remove it from the other folder in a later commit, and then remove the
-                  name. Omitted, none.
-                items:
-                  maxLength: 317
-                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9]([-.a-z0-9]*[a-z0-9])?$
-                  type: string
-                maxItems: 32
-                type: array
-                x-kubernetes-list-type: set
               targetNamespace:
                 description: |-
                   TargetNamespace puts every namespaced object of the folder in this
@@ -406,7 +393,7 @@ spec:
                       - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
                         lists them.
                       - "WriteRefused": the API server refused a write, or a read it needs, or
-                        an object is being deleted.
+                        does not serve the kind, or an object is being deleted.
                       - "NoAnswer": the API server did not answer.
                       - "PruneFailed": every write succeeded, and a delete did not.
                       - "TimedOut": spec.timeout ran out, or a Namespace or a

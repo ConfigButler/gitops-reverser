@@ -32,8 +32,6 @@ type Config struct {
 	// Owner is the FolderApplier, as <namespace>/<name>: what its objects carry as
 	// protocol.OwnerAnnotation, and what its field manager is named after.
 	Owner string
-	// TakeOverFrom are other FolderAppliers whose objects this one may take, as <namespace>/<name>.
-	TakeOverFrom []string
 	// OverrideManagers are field managers whose fields the applier takes over, matched by prefix, beside
 	// those it always does (takenManagers).
 	OverrideManagers []string
@@ -56,8 +54,8 @@ type Config struct {
 }
 
 var (
-	// ErrRefused is a request this applier does not take: another repository or branch, or a
-	// protocol it does not speak.
+	// ErrRefused is a request this applier does not take: another repository, branch or folder, a
+	// protocol it does not speak, or one that does not say what it is for.
 	ErrRefused = errors.New("request refused")
 	// ErrBusy is a request while another run of the same FolderApplier is in progress.
 	ErrBusy = errors.New("another run is in progress")
@@ -251,7 +249,7 @@ func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, started
 	if err != nil {
 		return protocol.Run{}, fmt.Errorf("load state: %w", err)
 	}
-	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, st: st}
+	r := &run{Applier: a, cfg: cfg, client: c, poller: poller, req: req, st: st, steps: make(map[step]time.Duration)}
 	r.out.Operation = protocol.Operation{ID: req.ID, Commit: req.Commit, Phase: protocol.PhaseRunning}
 	a.recordMu.Lock()
 	a.record = &r.out
@@ -270,7 +268,7 @@ func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, started
 	a.recordMu.Unlock()
 	r.st.Operation = &op
 	a.saveEnd(ctx, r.st)
-	a.metrics.ended(op, time.Since(at))
+	a.metrics.ended(op, time.Since(at), r.steps)
 	return r.out, nil
 }
 
@@ -302,8 +300,13 @@ func check(cfg Config, req protocol.Request) error {
 		return fmt.Errorf("%w: protocol %d, this applier speaks %d", ErrRefused, req.Protocol, protocol.Version)
 	case req.Repository != cfg.Repository || req.Branch != cfg.Branch:
 		return fmt.Errorf("%w: this applier applies %s at %s", ErrRefused, cfg.Repository, cfg.Branch)
+	case req.Path != cfg.Path:
+		return fmt.Errorf("%w: this applier applies %s", ErrRefused, displayDir(cfg.Path))
 	case req.ID == "" || req.Commit == "":
 		return fmt.Errorf("%w: a request needs an id and a commit", ErrRefused)
+	case req.Files == nil:
+		// Not an empty folder: that one is asked for with no file, and has everything it applied deleted.
+		return fmt.Errorf("%w: a request needs its files", ErrRefused)
 	}
 	return nil
 }
@@ -322,6 +325,8 @@ type run struct {
 	st  State
 	// out is the run's answer so far. recordMu guards it, since Record reads it.
 	out protocol.Run
+	// steps is how long each step the run reached took so far.
+	steps map[step]time.Duration
 
 	dead atomic.Bool
 	// faultMu serializes calls to the fault hook.
@@ -346,6 +351,13 @@ func (r *run) stage(name string) error {
 	return nil
 }
 
+// timed does s, and adds how long that took to what the run spent on it.
+func (r *run) timed(s step, do func() error) error {
+	at := time.Now()
+	defer func() { r.steps[s] += time.Since(at) }()
+	return do()
+}
+
 // save stores the run's state, unless the run is dead.
 func (r *run) save(ctx context.Context) error {
 	if r.dead.Load() {
@@ -368,8 +380,12 @@ func (r *run) do(ctx context.Context) error {
 		r.client, r.poller = c, polling.NewStatusPoller(c, mapper, polling.Options{})
 	}
 	dec := newDecryptor(r.cfg.Decryption)
-	objects, err := r.build(ctx, dec)
-	if err != nil {
+	var objects []*unstructured.Unstructured
+	if err := r.timed(stepBuild, func() error {
+		var err error
+		objects, err = r.build(ctx, dec)
+		return err
+	}); err != nil {
 		return err
 	}
 	rec := newRecorder(r.client, fieldManagerOf(r.cfg.Owner), func(w protocol.Write) {
@@ -377,9 +393,12 @@ func (r *run) do(ctx context.Context) error {
 		defer r.recordMu.Unlock()
 		r.out.Written = append(r.out.Written, w)
 	})
-	rec.owner, rec.takeOverFrom = r.cfg.Owner, r.cfg.TakeOverFrom
+	rec.owner, rec.did = r.cfg.Owner, r.metrics.object
 	rec.confidential = func(obj client.Object) bool { return isSecret(obj) || dec.holds(obj) }
 	rec.afterAnswer = func() error { return r.stage("answered") }
+	if err := rec.pack(objects); err != nil {
+		return failed(protocol.CauseBuildFailed, err)
+	}
 	return r.apply(ctx, rec, objects)
 }
 
@@ -430,7 +449,12 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 	if !r.cfg.Prune {
 		return r.saveInventory(ctx, inventory)
 	}
-	kept, pruneErr := r.prune(ctx, rec, old, objects)
+	var kept []InventoryEntry
+	pruneErr := r.timed(stepPrune, func() error {
+		var err error
+		kept, err = r.prune(ctx, rec, old, objects)
+		return err
+	})
 	if errors.Is(pruneErr, errKilled) {
 		return pruneErr
 	}

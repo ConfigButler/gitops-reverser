@@ -19,7 +19,6 @@ func fullFolderApplier() *FolderApplier {
 		Spec: FolderApplierSpec{
 			Repository: "https://git.example/team.git", Branch: "main", Path: "apps", ServiceAccountName: "deployer",
 			Timeout: &metav1.Duration{Duration: time.Minute}, Prune: new(true),
-			TakeOverFrom: []string{"team-a/old-web"},
 		},
 		Status: FolderApplierStatus{
 			ObservedGeneration: 2,
@@ -47,7 +46,6 @@ func TestFolderApplier_DeepCopySharesNothingWithTheOriginal(t *testing.T) {
 	copied.Status.Operation.Phase = "Failed"
 	copied.Status.Operation.OwnedByAnother[0].Owner = "team-a/another"
 	*copied.Spec.Prune = false
-	copied.Spec.TakeOverFrom[0] = "team-b/web"
 	copied.Status.Inventory[0].UID = "u2"
 	copied.Status.Conditions[0].Reason = "Other"
 	require.Equal(t, fullFolderApplier(), original, "changing the copy changed the original")

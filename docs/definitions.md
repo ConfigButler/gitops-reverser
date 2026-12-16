@@ -290,8 +290,8 @@ cluster.
 
 **Owner.** The one applier that applies an object, as the object itself says: the annotation
 `configbutler.ai/folder-applier` names a `FolderApplier`, and Flux and Argo CD leave marks of their own. An
-object changes from one `FolderApplier` to another only when the new one names the old in
-`spec.takeOverFrom`. Not "author", which is who made one write.
+object changes from one `FolderApplier` to another only once a person removed that annotation. Not "author",
+which is who made one write.
 
 **Applier claim.** This operator's resource that declares GitOps Reverser should take and retain
 control of when one applier applies: a `FluxClaim` (`spec.kustomizationRef`), an `ArgoCDClaim`

@@ -60,16 +60,17 @@ author. What costs the same is a write of which the API server's answer was lost
 
 An object belongs to one `FolderApplier`, and another one's apply fails when it meets it. A conflict does not
 say whether the object moved or two folders hold it by mistake, so GitOps Reverser does not guess. A move in
-one commit can delete the object and create it again.
+one commit deletes the object and creates it again.
 
-**Instead:** [move it in two commits](bi-directional-folder-apply.md#move-an-object-to-another-folder), with
-the old owner named in `spec.takeOverFrom`.
+**Instead:** [remove its annotation](bi-directional-folder-apply.md#move-an-object-to-another-folder)
+`configbutler.ai/folder-applier` with `kubectl`, and then move it.
 
 ## Make folder-apply a replacement for Flux
 
 folder-apply applies a folder that GitOps Reverser writes, when asked. It has no sources, intervals, drift
 correction, Helm, `dependsOn`, health checks, hooks or notifications. Its
-limits are Flux's: it does not recover an apply after a crash, and it can write over an edit made during one.
+limits are Flux's: it does not recover an apply after a crash, and it can write over an edit made during one to
+an object the commit changes.
 Encrypted files are opened with age keys only.
 
 **Instead:** use Flux, with [a `FluxClaim`](bi-directional-flux.md) for the folders GitOps Reverser writes.
