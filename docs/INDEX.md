@@ -259,7 +259,7 @@ the counterexample that limits each. It opens by naming what API-first already
 settles, and records why a partial merge would be worse than the rule we have.
 Nine more ideas sit beside them:
 [folder-apply, an applier of our own](future/folder-apply-plan.md) (with [how it talks to the operator](future/folder-apply-protocol.md),
-[how to use it](bi-directional-folder-apply.md),
+[how to use it](bi-directional-folder-apply.md), [its README](../cmd/folder-apply/README.md),
 and [why it has that name](future/decision-applier-name.md)),
 [applier claim ownership](future/idea-applier-claim-ownership.md),
 [claiming an `ApplicationSet`](future/idea-argocd-applicationset-claim.md),

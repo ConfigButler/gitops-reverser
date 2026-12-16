@@ -28,14 +28,14 @@ const FolderApplierDefaultTimeout = "5m"
 // empty are both the root. The rule compares sizes: gofmt rewrites an empty
 // pair of single quotes in a comment, which breaks it.
 
-// Why kubeConfig and targetNamespace have the same kind of rule: the inventory
-// in status names objects of one cluster, in the namespaces they were applied to.
+// Why kubeConfig has the same kind of rule: the inventory in status names
+// objects of one cluster. targetNamespace has none, as in Flux: each entry names
+// its namespace, so an apply after a change still finds and prunes the old ones.
 
 // FolderApplierSpec says what a FolderApplier applies, where, and as whom.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.path) || size(self.path) == 0 ? !has(oldSelf.path) || size(oldSelf.path) == 0 : has(oldSelf.path) && self.path == oldSelf.path",message="spec.path is immutable; delete and recreate the FolderApplier to apply another folder"
 // +kubebuilder:validation:XValidation:rule="has(self.kubeConfig) == has(oldSelf.kubeConfig) && (!has(self.kubeConfig) || self.kubeConfig == oldSelf.kubeConfig)",message="spec.kubeConfig is immutable; delete and recreate the FolderApplier to apply to another cluster"
-// +kubebuilder:validation:XValidation:rule="has(self.targetNamespace) == has(oldSelf.targetNamespace) && (!has(self.targetNamespace) || self.targetNamespace == oldSelf.targetNamespace)",message="spec.targetNamespace is immutable; delete and recreate the FolderApplier to apply to another namespace"
 type FolderApplierSpec struct {
 	// Why immutable: the inventory and the operation in status belong to the
 	// folder they were applied from. Another folder would prune by an inventory it
@@ -81,6 +81,9 @@ type FolderApplierSpec struct {
 	// names it fails the build. In a folder without a kustomization.yaml the
 	// files Flux leaves out by default are never applied either, such as
 	// .sops.yaml and .github/. Omitted, nothing more is left out.
+	//
+	// For safety these lines add to Flux's default exclusions, where the
+	// spec.ignore of a Flux GitRepository replaces them.
 	// +optional
 	// +kubebuilder:validation:MaxLength=16384
 	Ignore string `json:"ignore,omitempty"`
@@ -90,7 +93,10 @@ type FolderApplierSpec struct {
 	// spec.targetNamespace does. The namespace must exist, or be in the
 	// folder: a Namespace object of the folder gets this name too. Omitted,
 	// each object goes where its file says.
-	// Immutable: delete and recreate the FolderApplier to change it.
+	//
+	// A change takes effect with the next apply, which creates the objects in
+	// the new namespace and then prunes them from the old one. What they hold
+	// is not copied: a PersistentVolumeClaim starts empty.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
@@ -105,7 +111,8 @@ type FolderApplierSpec struct {
 
 	// ServiceAccountName names a ServiceAccount in this namespace the applier
 	// impersonates for every read and write of an apply. Omitted, it applies
-	// as its own ServiceAccount, or as the user of spec.kubeConfig.
+	// as its own ServiceAccount, or as the user of spec.kubeConfig, which is
+	// the one that kubeconfig impersonates when it names one.
 	// Impersonating needs the "impersonate" verb on that ServiceAccount, in
 	// the cluster applied to, granted to whoever it applies as otherwise.
 	// +optional
@@ -127,10 +134,15 @@ type FolderApplierSpec struct {
 	// longer names this FolderApplier in its configbutler.ai/folder-applier
 	// annotation is left alone, and so is one annotated
 	// configbutler.ai/prune: disabled, or one that Flux or Argo CD marks as its
-	// own. A Namespace and a CustomResourceDefinition are never deleted, and
-	// nothing is when the folder holds no object. An object annotated
-	// configbutler.ai/reconcile: disabled is neither deleted nor changed.
-	// Defaults to true.
+	// own. An object annotated configbutler.ai/reconcile: disabled is neither
+	// deleted nor changed. Defaults to true.
+	//
+	// For safety it deletes less than Flux does:
+	//
+	// - A Namespace and a CustomResourceDefinition are never deleted, since
+	//   everything in them would go too.
+	// - Nothing is deleted when the folder holds no object.
+	// - Deleting the FolderApplier deletes none of its objects.
 	// +optional
 	// +kubebuilder:default=true
 	Prune *bool `json:"prune,omitempty"`
@@ -353,6 +365,10 @@ type FolderApplierStatus struct {
 // spec.takeOverFrom names that one. An object annotated
 // configbutler.ai/reconcile: disabled, on the cluster or in Git, is left as
 // it is.
+//
+// It applies a folder as a Flux Kustomization does. Where it differs, the
+// default was chosen for safety: deleting a FolderApplier leaves its objects
+// in the cluster, and spec.prune and spec.ignore say what else does.
 type FolderApplier struct {
 	metav1.TypeMeta `json:",inline"`
 

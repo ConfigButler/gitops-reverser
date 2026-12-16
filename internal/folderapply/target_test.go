@@ -15,6 +15,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -172,6 +173,108 @@ func TestProcess_AppliesToTheClusterOfItsKubeConfig(t *testing.T) {
 	}, testWait, 200*time.Millisecond)
 }
 
+// A folder that gets another namespace, from spec.targetNamespace or from its own kustomization, moves: its objects
+// are created there and deleted where they were. A cluster-scoped object of it stays the one it was. kustomize does
+// not know that a Ring has no namespace and names one on it, so it looks like an object that left the folder.
+func TestProcess_AFolderThatGetsAnotherNamespaceMovesAndKeepsItsClusterScopedObjects(t *testing.T) {
+	ctx := context.Background()
+	cfg, remote := anotherCluster(t)
+	const ofKustomization = "apps/kustomization.yaml"
+	for _, tc := range []struct {
+		name string
+		// in makes the folder one of namespace.
+		in func(da *v1alpha3.FolderApplier, files map[string]string, namespace string)
+	}{
+		{name: "by-spec", in: func(da *v1alpha3.FolderApplier, _ map[string]string, namespace string) {
+			da.Spec.TargetNamespace = namespace
+		}},
+		{name: "by-git", in: func(_ *v1alpha3.FolderApplier, files map[string]string, namespace string) {
+			files[ofKustomization] = kustomizationYAML("cm.yaml", "ring.yaml") + "namespace: " + namespace + "\n"
+		}},
+		// The Ring is left as it is from then on, so no write says which object it is.
+		{name: "left-alone", in: func(da *v1alpha3.FolderApplier, files map[string]string, namespace string) {
+			da.Spec.TargetNamespace = namespace
+			if namespace == "left-alone-second" {
+				files["apps/ring.yaml"] = strings.Replace(files["apps/ring.yaml"], "}",
+					", annotations: {"+ReconcileAnnotation+": disabled}}", 1)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := tc.name+"-first", tc.name+"-second"
+			for _, name := range []string{first, second} {
+				require.NoError(t, remote.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+			}
+			ns := startAPIServer(t).namespace(t, "process-moves")
+			p, apply := remoteApplier(t, ns, inCluster("remote"))
+			require.NoError(t, p.client.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "remote"},
+				Data:       map[string][]byte{"value": kubeConfigOf(t, cfg, nil)}}))
+			key := types.NamespacedName{Namespace: ns, Name: "web"}
+			files := map[string]string{"apps/cm.yaml": configMapYAML("web"), "apps/ring.yaml": ring(tc.name)}
+			applyIn := func(namespace string) protocol.Run {
+				t.Helper()
+				da := p.get(t, key)
+				tc.in(&da, files, namespace)
+				require.NoError(t, p.client.Update(ctx, &da))
+				p.reconcile(t, key)
+				run := apply(files)
+				require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+				return run
+			}
+			ringUID := func() types.UID {
+				t.Helper()
+				obj := &metav1.PartialObjectMetadata{}
+				obj.SetGroupVersionKind(
+					schema.GroupVersionKind{Group: "test.configbutler.ai", Version: "v1", Kind: "Ring"},
+				)
+				require.NoError(t, remote.Get(ctx, types.NamespacedName{Name: tc.name}, obj))
+				return obj.UID
+			}
+
+			applyIn(first)
+			var before, after corev1.ConfigMap
+			require.NoError(t, remote.Get(ctx, types.NamespacedName{Namespace: first, Name: "web"}, &before))
+			uid := ringUID()
+
+			run := applyIn(second)
+			require.Equal(t, []string{string(before.UID)}, run.Deleted, "the ConfigMap where it was, and nothing else")
+			require.NoError(t, remote.Get(ctx, types.NamespacedName{Namespace: second, Name: "web"}, &after))
+			err := remote.Get(ctx, types.NamespacedName{Namespace: first, Name: "web"}, &before)
+			require.True(t, apierrors.IsNotFound(err), "%v", err)
+			require.Equal(t, uid, ringUID())
+			require.Len(t, p.get(t, key).Status.Inventory, 2)
+		})
+	}
+}
+
+// A kubeconfig that impersonates a user applies as that user, as in Flux, and not as the credential behind it.
+// spec.serviceAccountName, when it is set, says who instead.
+func TestProcess_AppliesAsTheUserItsKubeConfigImpersonates(t *testing.T) {
+	ctx := context.Background()
+	s := startAPIServer(t)
+	ns := s.namespace(t, "process-impersonates")
+	p, apply := remoteApplier(t, ns, inCluster("self"))
+	require.NoError(t, p.client.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "self"},
+		Data: map[string][]byte{"value": kubeConfigOf(t, s.config,
+			func(_ *clientcmdapi.Cluster, u *clientcmdapi.AuthInfo) { u.Impersonate = "a-restricted-user" })}}))
+	files := map[string]string{"apps/cm.yaml": strings.ReplaceAll(configMapYAML("web"), "team-a", ns)}
+
+	run := apply(files)
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause, "the credential itself may write: %s", run.Reason)
+	require.Contains(t, run.Reason, `User "a-restricted-user"`)
+
+	key := types.NamespacedName{Namespace: ns, Name: "web"}
+	da := p.get(t, key)
+	da.Spec.ServiceAccountName = "deployer"
+	require.NoError(t, p.client.Update(ctx, &da))
+	p.reconcile(t, key)
+	run = apply(files)
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause, run.Reason)
+	require.Contains(t, run.Reason, `User "system:serviceaccount:`+ns+`:deployer"`)
+}
+
 // The client of a kubeconfig has the request rate of the process. One made without it sends 5 requests a second,
 // and these take a quarter of a minute.
 func TestProcess_AKubeConfigsClientKeepsTheRequestRate(t *testing.T) {
@@ -234,21 +337,22 @@ func TestProcess_RefusesAKubeConfigThatReachesIntoItsPod(t *testing.T) {
 	}
 }
 
-// Where a FolderApplier applies to cannot change: its inventory is of that place. What it leaves out can.
-func TestFolderApplier_WhereItAppliesToIsImmutable(t *testing.T) {
+// The cluster a FolderApplier applies to cannot change: its inventory is of that one. The namespace can, as in Flux,
+// and so can what it leaves out.
+func TestFolderApplier_TheClusterItAppliesToIsImmutable(t *testing.T) {
 	ctx := context.Background()
 	p := startProcess(t)
 	ns := startAPIServer(t).namespace(t, "immutable-place")
 	key := p.folderApplier(t, ns)
-	for name, change := range map[string]func(*v1alpha3.FolderApplierSpec){
-		"kubeConfig added":      inCluster("remote"),
-		"targetNamespace added": func(s *v1alpha3.FolderApplierSpec) { s.TargetNamespace = "shop" },
-	} {
-		da := p.get(t, key)
-		change(&da.Spec)
-		require.ErrorContains(t, p.client.Update(ctx, &da), "is immutable", name)
-	}
 	da := p.get(t, key)
+	inCluster("remote")(&da.Spec)
+	require.ErrorContains(t, p.client.Update(ctx, &da), "spec.kubeConfig is immutable")
+	for _, namespace := range []string{"shop", "shop-eu", ""} {
+		da := p.get(t, key)
+		da.Spec.TargetNamespace = namespace
+		require.NoError(t, p.client.Update(ctx, &da), "targetNamespace %q", namespace)
+	}
+	da = p.get(t, key)
 	da.Spec.Ignore = "/docs/"
 	require.NoError(t, p.client.Update(ctx, &da))
 }

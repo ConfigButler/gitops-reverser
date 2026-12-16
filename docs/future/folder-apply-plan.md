@@ -10,8 +10,9 @@ through a `FolderApplyClaim` ([protocol](folder-apply-protocol.md), [name](decis
 
 ## The bar is Flux
 
-**folder-apply does what Flux does for a folder, and no more.** Where Flux has a rule, it is ours.
-Where Flux accepts a limit, so do we. It exists for two reasons:
+**folder-apply does what Flux does for a folder, and no more.** Where Flux has a rule, it is ours, except
+for [four defaults](../../cmd/folder-apply/README.md#four-defaults-that-were-chosen-for-safety) that leave
+objects in the cluster. Where Flux accepts a limit, so do we. It exists for two reasons:
 
 - **It applies the exact commit, through our own render.** There is no artifact to wait for, and
   nothing to suspend and resume.
@@ -143,7 +144,12 @@ The inventory lists each applied object with its `uid`. After an apply whose wri
 object that left the folder is deleted when its `uid` is unchanged and it still names this
 `FolderApplier` as its owner. Never deleted are a `Namespace`, a CRD, an object annotated
 `configbutler.ai/prune: disabled` or `configbutler.ai/reconcile: disabled`, one that Flux or Argo CD marks,
-and anything at all when the folder is empty. Deleting a `FolderApplier` deletes nothing in the cluster.
+and anything at all when the folder is empty. Deleting a `FolderApplier` deletes nothing in the cluster. Flux
+deletes more here, and [the README](../../cmd/folder-apply/README.md#if-you-know-flux) says why we do not.
+
+An object the apply just wrote or read is never deleted, whatever name the inventory has for it. kustomize puts a
+namespace on a cluster-scoped custom resource it does not know, so after a change of the namespace the same
+object is in the inventory under its old name. Its `uid` is what tells.
 
 ### One applier per object
 
@@ -182,8 +188,9 @@ dependency graph draws what is applied from the same rules, so the two cannot di
 1. Leave out what `.sourceignore` and `spec.ignore` name.
 2. With a `kustomization.yaml`, take the files its build reads. Without one, take every YAML file that is
    left, less Flux's default exclusions, and what the builds below the folder read.
-3. When the graph cannot finish the build, take every file that is left. folder-apply can succeed where the
-   graph cannot, since it decrypts first, and otherwise its error is the one to show.
+3. When the graph cannot finish the build, take the files its kustomizations name too, and every file that is
+   left in the folder. folder-apply can succeed where the graph cannot, since it decrypts first, and otherwise
+   its error is the one to show.
 
 A file that is missing from the list is an object that is pruned. So the list is read from the commit the
 request names and from no other: when that tree cannot be read, nothing is sent, and the attempt is tried again.
@@ -201,8 +208,9 @@ stays in [the graph's backlog](dependency-graph-plan-and-backlog.md).
 - `--kube-api-qps` and `--kube-api-burst` hold for it too. A client made from a kubeconfig otherwise falls back
   to 5 requests a second, which is what makes Flux slow on kcp: 75 `ConfigMap`s then take 13 seconds.
 - The decryption key and the `FolderApplier`'s status stay in the cluster folder-apply runs in.
-- Where it applies (`kubeConfig`, `targetNamespace`) is immutable, as the folder is: the inventory names the
-  objects of that place.
+- A kubeconfig that impersonates a user keeps doing so, unless `serviceAccountName` names who to apply as.
+- `kubeConfig` is immutable, as the folder is: the inventory names the objects of one cluster. `targetNamespace`
+  can change, as in Flux, since each entry names its namespace.
 
 kcp honors `resourceVersion` and field conflicts on a server-side apply, which every write depends on. The e2e
 spec tests that first. One thing differs: the first apply that changes nothing still makes a version there, as kcp

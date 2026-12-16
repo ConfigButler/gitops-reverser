@@ -21,15 +21,18 @@ import (
 // The first spec pins what the applier needs of kcp's server-side apply: without it nothing here holds.
 var _ = Describe("folder-apply into a kcp workspace", Label("source-cluster", "folder-apply"), Ordered, func() {
 	const (
-		ws        = "folder-apply-kcp"
-		folder    = "live"
-		namespace = "shop" // in the workspace: nothing in this cluster has that name
-		file      = folder + "/web.yaml"
-		person    = "kcp-admin"
+		ws     = "folder-apply-kcp"
+		folder = "live"
+		file   = folder + "/web.yaml"
+		person = "kcp-admin"
+		// movedTo is the namespace in the workspace the folder moves to.
+		movedTo = "shop-eu"
 		// factsNamespace is another one there, which is not mirrored.
 		factsNamespace = "facts"
 	)
 	var (
+		// namespace is the one in the workspace the folder is applied to: nothing in this cluster has that name.
+		namespace    = "shop"
 		testNs, hash string
 		// pushed is the commit that holds the first ConfigMap.
 		pushed string
@@ -79,7 +82,7 @@ var _ = Describe("folder-apply into a kcp workspace", Label("source-cluster", "f
 		DeferCleanup(kcp.stop)
 		DeferCleanup(kcp.deleteWorkspace, ws)
 		hash = kcp.createWorkspace(ws)
-		for _, ns := range []string{namespace, factsNamespace} {
+		for _, ns := range []string{namespace, movedTo, factsNamespace} {
 			_, err := kcp.wsKubectl(hash, "create", "namespace", ns)
 			Expect(err).NotTo(HaveOccurred())
 		}
@@ -226,6 +229,45 @@ spec:
 			g.Expect(live(g, "web", "{.data.color}")).To(Equal("blue"))
 			g.Expect(inGit(g, file)).To(ContainSubstring("color: blue"))
 		}, 15*time.Second, 3*time.Second).Should(Succeed())
+	})
+
+	It("moves the folder to another namespace, and Git keeps every file and every edit", func() {
+		_, err := kubectlRunInNamespace(testNs, "patch", "folderapplier", ws, "--type=merge", "-p",
+			fmt.Sprintf(`{"spec":{"targetNamespace":%q}}`, movedTo))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			out, err := kubectlRunInNamespace(testNs, "get", "folderapplier", ws, "-o",
+				"jsonpath={.metadata.generation}/{.status.observedGeneration}")
+			g.Expect(err).NotTo(HaveOccurred())
+			generation, observed, _ := strings.Cut(strings.TrimSpace(out), "/")
+			g.Expect(observed).To(Equal(generation))
+		}, time.Minute, time.Second).Should(Succeed())
+
+		By("the next commit moves it: applied where it goes, and then deleted where it was")
+		applied(pushFileFromOutside(repo, folder+"/more.yaml", configMap("more", "yellow"), "e2e: another change"))
+		for _, name := range []string{"web", "more"} {
+			Expect(live(Default, name, "{.metadata.name}")).To(BeEmpty())
+		}
+		namespace = movedTo
+		Expect(live(Default, "web", "{.data.color}")).To(Equal("blue"), "the edit made in the namespace before")
+		Expect(live(Default, "more", "{.data.color}")).To(Equal("yellow"))
+		Consistently(func(g Gomega) {
+			g.Expect(inGit(g, file)).To(ContainSubstring("color: blue"))
+			g.Expect(inGit(g, folder+"/more.yaml")).To(ContainSubstring("color: yellow"))
+		}, 15*time.Second, 3*time.Second).Should(Succeed())
+
+		By("pointing the WatchRule there: an edit made there is mirrored")
+		_, err = kubectlRunInNamespace(testNs, "patch", "watchrule", ws, "--type=json", "-p",
+			fmt.Sprintf(`[{"op":"replace","path":"/spec/rules/0/sourceNamespace","value":%q}]`, movedTo))
+		Expect(err).NotTo(HaveOccurred())
+		verifyResourceCondition("watchrule", ws, testNs, "Ready", "True", "", "", "120s")
+		_, err = kcp.wsKubectl(hash, "-n", movedTo, "patch", "configmap", "more", "--type=merge", "-p",
+			`{"data":{"color":"red"}}`)
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, folder+"/more.yaml")).To(ContainSubstring("color: red"))
+		}, 2*time.Minute, time.Second).Should(Succeed())
+		Expect(inGit(Default, file)).To(ContainSubstring("color: blue"))
 	})
 
 	It(

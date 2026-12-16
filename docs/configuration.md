@@ -196,12 +196,12 @@ Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` i
 | `repository` | **required** | The Git repository whose folder it applies. A request for another is refused. Immutable |
 | `branch` | **required** | The branch whose commits it applies. A request for another is refused. Immutable |
 | `path` | the repository's root | The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable |
-| `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply |
+| `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply. With `kubeConfig` and without this, it applies as the user of that kubeconfig, or the one it impersonates |
 | `kubeConfig.secretRef` | **required** | The Secret, in this namespace, that holds the kubeconfig of the cluster to apply to, and its `key`: `value`, then `value.yaml`, when omitted. Read for each apply; folder-apply's own ServiceAccount needs `get` on it. Immutable. See [another cluster](#another-cluster-speckubeconfig) |
-| `targetNamespace` | each object goes where its file says | Put every namespaced object of the folder in this namespace, as a Flux `Kustomization`'s field does. Immutable. Goes with a `GitTarget`'s `serializeNamespace: false` |
+| `targetNamespace` | each object goes where its file says | Put every namespaced object of the folder in this namespace, as a Flux `Kustomization`'s field does. A change [moves the folder](bi-directional-folder-apply.md#move-a-folder-to-another-namespace) with the next apply. Goes with a `GitTarget`'s `serializeNamespace: false` |
 | `ignore` | `.sourceignore` files alone | Files to leave out, in the `.gitignore` format, with paths from the repository's root. See [what is left out](#what-is-left-out-specignore) |
 | `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
-| `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded; never a `Namespace` or a CRD, and nothing when the folder is empty |
+| `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded. For safety it [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is deleted |
 | `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that moves to this folder, until it has left the other one |
 | `decryption.provider` | **required** | How the folder's encrypted files are encrypted: `sops`, with age keys. Without `decryption`, a folder that holds an encrypted object fails. See [encrypted files](#encrypted-files-specdecryption) |
 | `decryption.secretRef` | **required** | The Secret, in this namespace, that holds the private age keys, in every entry named `*.agekey`. folder-apply's own ServiceAccount needs `get` on it |
@@ -2225,6 +2225,12 @@ spec:
 - **Its user needs** `get`, `list`, `create`, `patch` and `delete` on what the folder holds, in that cluster.
   With `serviceAccountName` too, it needs `impersonate` on that ServiceAccount there, and the ServiceAccount
   the rest.
+- **A kubeconfig that impersonates a user applies as that user**, with that user's rights, as in Flux.
+  `serviceAccountName` replaces it.
+- **`targetNamespace` can change, and `kubeConfig` cannot.** The inventory says in which namespace each object
+  is, so the next apply deletes the objects where they were
+  ([the steps](bi-directional-folder-apply.md#move-a-folder-to-another-namespace)). It cannot reach the objects
+  of another cluster.
 - **The rate is `--kube-api-qps` and `--kube-api-burst`**, 50 and 300 by default, as in folder-apply's own
   cluster.
 - **What stays in folder-apply's own cluster** is the `FolderApplier`, its status, the kubeconfig and the
@@ -2234,13 +2240,16 @@ spec:
 
 GitOps Reverser sends the files a folder is built from, and no other:
 
-- **With a `kustomization.yaml`,** the files its build reads, inside the folder and outside it.
+- **With a `kustomization.yaml`,** the files its build reads, inside the folder and outside it. GitOps Reverser
+  has no key, so a patch that is encrypted as a whole stops its own build: it then sends the files the
+  kustomizations name.
 - **Without one,** every `.yaml` and `.yml` file below the folder, and what the builds of the folders below it
   read. The files Flux leaves out by default are not among them, such as `.sops.yaml` and `.github/`.
 
 `spec.ignore`, and each `.sourceignore` file of the repository, leave out more, in the `.gitignore` format.
-Use it when the folder holds YAML files that are not to be applied. Unlike in a Flux `GitRepository`, its
-lines add to the files left out by default. A `kustomization.yaml` that names a file left out fails with
+Use it when the folder holds YAML files that are not to be applied. Its lines add to the files left out by
+default. In a Flux `GitRepository` they replace them, and the first line you write would bring `.sops.yaml`
+back. A `kustomization.yaml` that names a file left out fails with
 `BuildFailed`. An object whose file is left out from now on has left the folder: it is pruned.
 
 ##### Encrypted files (`spec.decryption`)

@@ -430,7 +430,7 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 	if !r.cfg.Prune {
 		return r.saveInventory(ctx, inventory)
 	}
-	kept, pruneErr := r.prune(ctx, old, objects)
+	kept, pruneErr := r.prune(ctx, rec, old, objects)
 	if errors.Is(pruneErr, errKilled) {
 		return pruneErr
 	}

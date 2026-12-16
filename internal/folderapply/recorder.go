@@ -65,6 +65,8 @@ func refOf(obj client.Object) *protocol.ObjectRef {
 type objectState struct {
 	// version is the resourceVersion the next write is sent at.
 	version string
+	// uid is the object's uid.
+	uid string
 	// managed is who holds which field.
 	managed []metav1.ManagedFieldsEntry
 	// owner is the FolderApplier the object names as applying it; empty for none.
@@ -80,7 +82,7 @@ type objectState struct {
 
 func stateOfObject(obj client.Object) objectState {
 	return objectState{
-		version: obj.GetResourceVersion(), managed: obj.GetManagedFields(),
+		version: obj.GetResourceVersion(), uid: string(obj.GetUID()), managed: obj.GetManagedFields(),
 		owner: obj.GetAnnotations()[protocol.OwnerAnnotation], terminating: obj.GetDeletionTimestamp() != nil,
 		disabled: reconcileDisabled(obj),
 	}

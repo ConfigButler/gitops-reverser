@@ -1,0 +1,130 @@
+# folder-apply
+
+folder-apply is GitOps Reverser's own applier. It is `kubectl apply -k` behind one HTTP call: GitOps
+Reverser sends it the files of a folder at one commit, and it applies them, deletes what left the folder,
+and answers whether that succeeded and what it wrote.
+
+It is for a folder that people change from both sides, in Git and in the cluster. It is not a replacement
+for Flux: it does what a Flux `Kustomization` does for such a folder, and no more.
+
+- **To use it,** follow [Bi-directional GitOps with folder-apply](../../docs/bi-directional-folder-apply.md):
+  installing it, a complete example, decryption, another cluster, and what to do when an apply fails.
+- **If you know Flux,** read [what is different](#if-you-know-flux) first.
+
+## How it works
+
+```mermaid
+flowchart LR
+  git[(Git)] -- commit --> gr[GitOps Reverser]
+  gr -- "1. the files of the folder" --> fa[folder-apply]
+  fa -- "2. server-side apply, then prune" --> k8s[Kubernetes API]
+  fa -- "3. succeeded or not, and what it wrote" --> gr
+  k8s -- "edits people make" --> gr
+  gr -- "commits those edits" --> git
+```
+
+Each folder is a `FolderApplier`. It says what to apply (`repository`, `branch`, `path`, `ignore`), where
+(`kubeConfig`, `targetNamespace`), and as whom (`serviceAccountName`). Its status holds the last apply and
+the inventory, which is the list of objects it applied.
+
+- **It applies only when asked.** A commit in Git is what makes GitOps Reverser ask. Between two applies it
+  does nothing: an edit made in the cluster goes to Git, and is not reverted.
+- **It builds and applies as Flux does:** the same kustomize build, order, server-side apply, SOPS
+  decryption (age keys only), and treatment of fields that leave Git.
+- **The answer lists every version it wrote.** GitOps Reverser uses that to tell the applier's writes from
+  edits people make, so an apply never comes back as a commit.
+- **It holds no Git credential,** and GitOps Reverser needs no write access to the cluster.
+
+## If you know Flux
+
+Most of a `Kustomization` carries over: `path`, `prune`, `targetNamespace`, `serviceAccountName`,
+`kubeConfig` with a Secret, `decryption` with age keys, and `timeout` mean what they mean in Flux.
+
+### Four defaults that were chosen for safety
+
+In each of these cases Flux deletes or applies something, and folder-apply does not. GitOps Reverser writes
+the folder too, and people edit it from the cluster, so a mistake on either side reaches the other. Where
+Flux's default can delete objects that nobody meant to delete, folder-apply leaves them for a person to
+decide.
+
+| | Flux | folder-apply | Why |
+| --- | --- | --- | --- |
+| You delete the applier's object | Deletes every object the `Kustomization` applied, when `prune` is on | **Leaves them all** | Some fields can only be changed by deleting the `FolderApplier` and creating it again. That must not take the workloads down |
+| A `Namespace` or a CRD leaves the folder | Deletes it | **Leaves it, always** | Everything inside goes with it: each object of the namespace, or each custom resource of the type, also those that were never in Git |
+| The folder no longer holds any object | Deletes everything it applied | **Deletes nothing** | An emptied folder is more often a wrong path or a bad merge than a wish to delete it all |
+| You set `spec.ignore`, or add a `.sourceignore` | Replaces the default exclusions | **Adds to them** | `.sops.yaml` and CI files such as `.github/` are not manifests. Otherwise the first line you write makes them part of a folder that has no `kustomization.yaml` |
+
+None of these is a setting. To get what Flux does, do it by hand:
+
+- **To remove everything a `FolderApplier` applied,** read its inventory before you delete it, and delete
+  those objects yourself:
+
+  ```bash
+  kubectl get folderapplier checkout -n team-a \
+    -o jsonpath='{range .status.inventory[*]}{.kind}{"\t"}{.namespace}{"\t"}{.name}{"\n"}{end}'
+  ```
+
+- **To remove a `Namespace` or a CRD,** take it out of Git, and then delete it with `kubectl delete`.
+- **To empty a folder,** keep one object in it, a small `ConfigMap` for instance. Everything else is then
+  pruned as usual.
+
+### What else is different
+
+| | Flux | folder-apply |
+| --- | --- | --- |
+| A change of the spec takes effect | At once | With the next apply, so with the next commit |
+| Drift in the cluster | Is reverted every `interval` | Is an edit: it goes to Git |
+| To keep one object from being pruned | `kustomize.toolkit.fluxcd.io/prune: disabled` | `configbutler.ai/prune: disabled`. Flux's annotation has no effect |
+| To leave one object as it is | `kustomize.toolkit.fluxcd.io/reconcile: disabled` | `configbutler.ai/reconcile: disabled`. Flux's annotation has no effect |
+| Two appliers with the same object | Take it from each other | The apply fails with `OwnedByAnother`, unless `takeOverFrom` names the other one |
+| `path`, `kubeConfig` and the source | Can change | Are immutable: create a new `FolderApplier`. `targetNamespace` can change |
+| Helm, `postBuild`, `patches`, `dependsOn`, health checks | Yes | No |
+
+### Change the target namespace
+
+`targetNamespace` can change, as in Flux. The next apply creates the objects in the new namespace, and then
+deletes them from the old one. A cluster-scoped object stays as it is. What an object holds is not copied, so
+a `PersistentVolumeClaim` starts empty in the new namespace.
+[Move a folder to another namespace](../../docs/bi-directional-folder-apply.md#move-a-folder-to-another-namespace)
+has the steps, since the `WatchRule` has to follow.
+
+## Who it applies as
+
+| `kubeConfig` | `serviceAccountName` | Applies as |
+| --- | --- | --- |
+| omitted | omitted | folder-apply's own ServiceAccount |
+| omitted | set | That ServiceAccount, in folder-apply's own cluster |
+| set | omitted | The user of the kubeconfig. When that kubeconfig impersonates a user (`as`), the one it impersonates |
+| set | set | That ServiceAccount, in the other cluster. It replaces a user the kubeconfig impersonates |
+
+Flux does the same. What differs is that a kubeconfig that runs a command, names a file or skips TLS
+verification is refused with `KubeConfigInvalid`: it has to hold its credentials itself.
+
+## Work on it
+
+| What | Where |
+| --- | --- |
+| The process: flags, TLS, probes | This folder. `go run ./cmd/folder-apply --help` lists the flags |
+| The build, the apply, the prune, the HTTP server | [`internal/folderapply`](../../internal/folderapply/) |
+| What crosses the wire | [`internal/folderapply/protocol`](../../internal/folderapply/protocol/), described in [the protocol](../../docs/future/folder-apply-protocol.md) |
+| The `FolderApplier` type | [`folderapplier_types.go`](../../api/v1alpha3/folderapplier_types.go) |
+| Why it is built this way | [The plan](../../docs/future/folder-apply-plan.md) |
+
+Neither package imports the operator's code, and the linter checks that, so folder-apply can move to a
+repository of its own.
+
+```bash
+go test ./internal/folderapply/... ./cmd/folder-apply/    # a real API server, no cluster
+E2E_LABEL_FILTER=folder-apply task test-e2e               # with GitOps Reverser, in k3d
+SOURCE_CLUSTER_LABEL_FILTER='folder-apply && source-cluster' task test-e2e-source-cluster   # into kcp
+```
+
+Each default above has a test that fails when it changes:
+
+| Default | Test |
+| --- | --- |
+| Deleting the `FolderApplier` leaves its objects | `TestProcess_DeletingAFolderApplierLeavesItsObjects` in [`flux_differences_test.go`](../../internal/folderapply/flux_differences_test.go) |
+| A CRD is left | `TestScenario_ACustomResourceDefinitionThatLeavesTheFolderIsLeftBehind`, in the same file |
+| A `Namespace` is left | `TestScenario_ANamespaceThatLeavesTheFolderIsLeftBehind` in [`scenarios_test.go`](../../internal/folderapply/scenarios_test.go) |
+| An emptied folder deletes nothing | `TestScenario_AnEmptiedFolderPrunesNothing`, in the same file |
+| `spec.ignore` adds to the default exclusions | `TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo` in [`source_files_test.go`](../../internal/depgraph/source_files_test.go) |

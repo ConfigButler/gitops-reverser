@@ -55,3 +55,4 @@ docs/articles/sign-in-as-yourself.md
 docs/articles/settings-deserve-a-pipeline.md
 docs/definitions.md
 charts/gitops-reverser/README.md
+cmd/folder-apply/README.md

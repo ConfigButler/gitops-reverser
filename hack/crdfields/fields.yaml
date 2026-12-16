@@ -363,7 +363,8 @@ kinds:
         default: the applier's own ServiceAccount
         doc: >-
           A ServiceAccount in this namespace the applier impersonates for every read and write of an
-          apply
+          apply. With `kubeConfig` and without this, it applies as the user of that kubeconfig, or the one
+          it impersonates
       - path: kubeConfig.secretRef
         default: the cluster folder-apply runs in
         doc: >-
@@ -375,7 +376,8 @@ kinds:
         default: each object goes where its file says
         doc: >-
           Put every namespaced object of the folder in this namespace, as a Flux `Kustomization`'s field
-          does. Immutable. Goes with a `GitTarget`'s `serializeNamespace: false`
+          does. A change [moves the folder](bi-directional-folder-apply.md#move-a-folder-to-another-namespace)
+          with the next apply. Goes with a `GitTarget`'s `serializeNamespace: false`
       - path: ignore
         default: "`.sourceignore` files alone"
         doc: >-
@@ -387,7 +389,10 @@ kinds:
       - path: prune
         doc: >-
           Delete the objects an earlier apply applied that the folder no longer holds, once every
-          write succeeded; never a `Namespace` or a CRD, and nothing when the folder is empty
+          write succeeded. For safety it
+          [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a
+          `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is
+          deleted
       - path: takeOverFrom
         default: an object of another `FolderApplier` fails the apply
         doc: >-

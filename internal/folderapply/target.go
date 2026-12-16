@@ -25,8 +25,9 @@ type Target struct {
 	Key    string
 	// Reader reads the Secret, as the applier's own ServiceAccount.
 	Reader client.Reader
-	// Settings are what a client has that the kubeconfig does not decide: the request rate, who to impersonate,
-	// and what is done with warnings. Left out, the rate is client-go's of 5 a second.
+	// Settings are what a client has that the kubeconfig does not decide: the request rate, what is done with
+	// warnings, and the ServiceAccount of spec.serviceAccountName, when that names one. Left out, the rate is
+	// client-go's of 5 a second.
 	Settings *rest.Config
 	// Scheme makes the client.
 	Scheme *runtime.Scheme
@@ -70,7 +71,11 @@ func (t *Target) restConfig(ctx context.Context) (*rest.Config, error) {
 		return nil, refusedKubeConfig(err)
 	}
 	cfg.QPS, cfg.Burst = t.Settings.QPS, t.Settings.Burst
-	cfg.Impersonate = t.Settings.Impersonate
+	// As in Flux, a kubeconfig that impersonates a user keeps doing so, unless spec.serviceAccountName names who to
+	// apply as. Dropping it would apply with the rights of the credential behind that user.
+	if t.Settings.Impersonate.UserName != "" {
+		cfg.Impersonate = t.Settings.Impersonate
+	}
 	cfg.WarningHandlerWithContext = t.Settings.WarningHandlerWithContext
 	return cfg, nil
 }

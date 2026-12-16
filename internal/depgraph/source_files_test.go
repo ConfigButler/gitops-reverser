@@ -165,6 +165,80 @@ func TestSourceFiles_OfABuildThatFailsAreEveryFileLeft(t *testing.T) {
 	assert.NotContains(t, files, "apps/web/logo.png")
 }
 
+// The graph cannot build with a patch SOPS encrypted as a whole: it cannot read which object it is for. folder-apply
+// decrypts it first, and then needs what the rest of the build reads too. A kustomization that names the files says
+// which those are: a base beside the folder, an image, which is left out by default, and the patches after that one.
+func TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatComesAfterIt(t *testing.T) {
+	const encrypted = "kind: ENC[AES256_GCM,data:a]\nmetadata: {name: 'ENC[AES256_GCM,data:b]'}\nsops: {version: 3.9.0}\n"
+	tree := map[string]string{
+		"apps/kustomization.yaml":        "resources: [secret, ../base]\ncomponents: [../logo]\n",
+		"apps/secret/kustomization.yaml": "resources: [cm.yaml]\npatches: [{path: first.yaml}, {path: ../../patches/second.yaml}]\n",
+		"apps/secret/cm.yaml":            sourceConfigMap("secret"),
+		"apps/secret/first.yaml":         encrypted,
+		"patches/second.yaml":            sourceConfigMap("secret"),
+		"patches/unused.yaml":            sourceConfigMap("unused"),
+		"base/kustomization.yaml":        "resources: [cm.yaml, deeper]\n",
+		"base/cm.yaml":                   sourceConfigMap("base"),
+		"base/unused.yaml":               sourceConfigMap("unused"),
+		"base/deeper/kustomization.yaml": "resources: [cm.yaml]\n",
+		"base/deeper/cm.yaml":            sourceConfigMap("deeper"),
+		"logo/kustomization.yaml":        "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nconfigMapGenerator: [{name: logo, files: [logo.png]}]\n",
+		"logo/logo.png":                  "png",
+		"other-team/kustomization.yaml":  "resources: [cm.yaml]\n",
+		"other-team/cm.yaml":             sourceConfigMap("other-team"),
+	}
+	g := New(fileContents(tree), Options{})
+	require.ErrorContains(t, g.Render("apps").Err, "ENC[", "the build stops at the patch")
+	files, err := g.SourceFiles("apps", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"apps/kustomization.yaml", "apps/secret/cm.yaml", "apps/secret/first.yaml", "apps/secret/kustomization.yaml",
+		"base/cm.yaml", "base/deeper/cm.yaml", "base/deeper/kustomization.yaml", "base/kustomization.yaml",
+		"logo/kustomization.yaml", "logo/logo.png", "patches/second.yaml",
+	}, files)
+
+	files, err = g.SourceFiles("apps", "/patches/\n")
+	require.NoError(t, err)
+	assert.NotContains(t, files, "patches/second.yaml", "spec.ignore holds for it too")
+}
+
+// Two kustomizations that include each other fail the build, and the list of their files ends.
+func TestSourceFiles_OfABuildThatIncludesItselfEnd(t *testing.T) {
+	tree := map[string]string{
+		"a/kustomization.yaml": "resources: [../b, cm.yaml]\n", "a/cm.yaml": sourceConfigMap("a"),
+		"b/kustomization.yaml": "resources: [../a, cm.yaml]\n", "b/cm.yaml": sourceConfigMap("b"),
+	}
+	files, err := New(fileContents(tree), Options{}).SourceFiles("a", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a/cm.yaml", "a/kustomization.yaml", "b/cm.yaml", "b/kustomization.yaml"}, files)
+}
+
+// The lines of spec.ignore and of a .sourceignore add to what Flux leaves out by default. In a Flux GitRepository they
+// replace it: the .sops.yaml and the workflow here are then files of the source.
+func TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo(t *testing.T) {
+	tree := map[string]string{
+		"cm.yaml": sourceConfigMap(
+			"web",
+		),
+		".sops.yaml":                "creation_rules: []\n",
+		"docs/cm.yaml":              sourceConfigMap("docs"),
+		".github/workflows/ci.yaml": "on: push\n",
+		"notes/cm.yaml":             sourceConfigMap("notes"),
+	}
+	for name, ignore := range map[string]string{".sourceignore alone": "", "spec.ignore too": "/docs/\n"} {
+		t.Run(name, func(t *testing.T) {
+			tree[".sourceignore"] = "/notes/\n"
+			want := []string{"cm.yaml"}
+			if ignore == "" {
+				want = append(want, "docs/cm.yaml")
+			}
+			files, err := New(fileContents(tree), Options{}).SourceFiles("", ignore)
+			require.NoError(t, err)
+			assert.Equal(t, want, files)
+		})
+	}
+}
+
 // kustomize builds a folder from a file named Kustomization too.
 func TestSourceFiles_OfAFileNamedKustomizationAreWhatItsBuildReads(t *testing.T) {
 	tree := map[string]string{

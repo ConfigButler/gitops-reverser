@@ -103,8 +103,9 @@ func (b *builder) sourceFilterOf(dep, dir string, spec map[string]any) *sourceFi
 //   - Without one, every YAML file below dir that no kustomization below it covers, and what the builds of
 //     those kustomizations read.
 //
-// When one of those builds fails here, what it would read is not known, and every file below dir is listed besides.
-// folder-apply can succeed where the graph cannot, as it decrypts first, and otherwise its error is the one to show.
+// When one of those builds fails here, it stopped somewhere, and what it would have read after that is not known. The
+// files its kustomizations name are then listed too (namedBy), and every file below dir. folder-apply can succeed
+// where the graph cannot, as it decrypts first, and otherwise its error is the one to show.
 func (g *Graph) SourceFiles(dir, ignore string) ([]string, error) {
 	dir = cleanPath(dir)
 	ignoreFiles := map[string][]byte{}
@@ -125,8 +126,12 @@ func (g *Graph) SourceFiles(dir, ignore string) ([]string, error) {
 	files, failed := map[string]struct{}{}, false
 	for _, build := range builds {
 		r := g.Render(build)
-		failed = failed || r.Err != nil
-		for _, f := range r.Reads.Files {
+		reads := r.Reads.Files
+		if r.Err != nil {
+			failed = true
+			reads = slices.Concat(reads, g.namedBy(build, map[string]struct{}{}))
+		}
+		for _, f := range reads {
 			if !filter.leavesOut(f) {
 				files[f] = struct{}{}
 			}
@@ -138,6 +143,29 @@ func (g *Graph) SourceFiles(dir, ignore string) ([]string, error) {
 		}
 	}
 	return sortedKeys(files), nil
+}
+
+// namedBy are the files of the tree that the kustomization in dir names, with that of the kustomization itself, and
+// those of every kustomization it includes: what its build reads, as far as that can be told without building it.
+// seen holds the folders looked at.
+func (g *Graph) namedBy(dir string, seen map[string]struct{}) []string {
+	drawn := g.st.frags.at(fragDecl + dir)
+	if _, again := seen[dir]; again || drawn == nil {
+		return nil
+	}
+	seen[dir] = struct{}{}
+	var files []string
+	if file, ok := g.st.builds.get(dir); ok {
+		files = append(files, file)
+	}
+	for _, r := range drawn.reads {
+		if r.isBuild {
+			files = append(files, g.namedBy(r.entry, seen)...)
+		} else {
+			files = append(files, r.entry)
+		}
+	}
+	return files
 }
 
 // sourceBuilds are the folders whose kustomization a build of dir starts from: dir itself when it has one, and

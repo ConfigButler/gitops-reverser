@@ -31,7 +31,7 @@ const (
 // prune deletes the objects of old that left the build, in reverse order, and returns the entries
 // it kept in the inventory: those whose delete failed and will be tried again. Each object it
 // will not delete is dropped from the inventory, and the log says why.
-func (r *run) prune(ctx context.Context, old []InventoryEntry,
+func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 	objects []*unstructured.Unstructured) ([]InventoryEntry, error) {
 	if len(objects) == 0 && len(old) > 0 {
 		// An emptied folder is more often a mistake than a wish to delete everything.
@@ -39,14 +39,11 @@ func (r *run) prune(ctx context.Context, old []InventoryEntry,
 			"folderApplier", r.cfg.Owner, "inventory", len(old))
 		return old, nil
 	}
-	inBuild := map[objectKey]bool{}
-	for _, obj := range objects {
-		inBuild[keyOf(obj)] = true
-	}
+	inBuild := builtBy(rec, objects)
 	var kept []InventoryEntry
 	for i := len(old) - 1; i >= 0; i-- {
 		e := old[i]
-		if inBuild[e.id()] {
+		if inBuild(e) {
 			continue
 		}
 		if err := r.stage("pruning"); err != nil {
@@ -57,7 +54,7 @@ func (r *run) prune(ctx context.Context, old []InventoryEntry,
 			// This one and every candidate not tried yet stay, for the next apply. An entry the build
 			// holds is in the inventory already.
 			for _, rest := range old[:i+1] {
-				if !inBuild[rest.id()] {
+				if !inBuild(rest) {
 					kept = append(kept, rest)
 				}
 			}
@@ -68,6 +65,24 @@ func (r *run) prune(ctx context.Context, old []InventoryEntry,
 		}
 	}
 	return kept, nil
+}
+
+// builtBy reports whether an inventory entry is an object of the build: by its name, or by the uid this run read or
+// was answered for it.
+//
+// The name alone does not tell. kustomize puts its namespace on a custom resource it does not know to be
+// cluster-scoped, and the API server leaves it out. Once the folder has another namespace, such an object is in the
+// old inventory under another name, and pruning that one would delete what was just applied. Flux records the object
+// as the API server answered it, which has the same effect.
+func builtBy(rec *recorder, objects []*unstructured.Unstructured) func(InventoryEntry) bool {
+	names, uids := map[objectKey]bool{}, map[string]bool{}
+	for _, obj := range objects {
+		names[keyOf(obj)] = true
+		if uid := rec.state(keyOf(obj)).uid; uid != "" {
+			uids[uid] = true
+		}
+	}
+	return func(e InventoryEntry) bool { return names[e.id()] || uids[e.UID] }
 }
 
 // pruneOne deletes one candidate if every check holds, and reports whether to keep it in the

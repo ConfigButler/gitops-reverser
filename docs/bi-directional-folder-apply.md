@@ -3,7 +3,7 @@
 This page is for a folder that GitOps Reverser writes and folder-apply, GitOps Reverser's own applier,
 applies. [Bi-directional GitOps](bi-directional.md) explains the model; this page is the complete
 setup: install it, let audit events arrive, apply a first folder, decrypt, apply to another cluster, and
-move an object between folders.
+move a folder or an object.
 
 folder-apply is `kubectl apply -k` behind one HTTP call. GitOps Reverser sends a commit's files, and
 folder-apply answers once the apply has ended: whether it succeeded, and what it wrote. It applies only
@@ -17,7 +17,8 @@ folder-apply does what a Flux `Kustomization` does for a folder that GitOps Reve
 | --- | --- | --- |
 | Gets the files from | Its own fetch of the repository | The request, so it holds no Git credential |
 | Between applies | Is held suspended by the `FluxClaim` | Does nothing |
-| Builds, orders, prunes, decrypts | Yes | The same way, with age keys only |
+| Builds, orders, applies, decrypts | Yes | The same way, with age keys only |
+| Prunes | Yes | The same way, except [where Flux deletes more](#where-flux-deletes-more) |
 | Applies to another cluster, with a kubeconfig | Yes | Yes |
 | Helm, `dependsOn`, `postBuild`, health checks, notifications | Yes | No |
 | Applies folders that nobody mirrors | Yes | No: it never applies on its own |
@@ -25,6 +26,20 @@ folder-apply does what a Flux `Kustomization` does for a folder that GitOps Reve
 
 Take Flux when you already run it. Take folder-apply when the folders GitOps Reverser writes are all you
 apply, and you would install Flux for them alone.
+
+### Where Flux deletes more
+
+Four defaults differ from Flux, for safety. GitOps Reverser writes the folder too, so a mistake on either
+side reaches the other, and folder-apply leaves what nobody clearly asked to delete:
+
+- **Deleting a `FolderApplier` leaves its objects.** Deleting a `Kustomization` with `prune` deletes them.
+- **A `Namespace` or a CRD is never pruned.** Flux deletes it, with everything in it.
+- **A folder that no longer holds any object prunes nothing.** Flux deletes everything it had applied.
+- **`spec.ignore` adds to the files left out by default.** In a Flux `GitRepository` it replaces them, and
+  `.sops.yaml` is then a file of the source.
+
+[If you know Flux](../cmd/folder-apply/README.md#if-you-know-flux) has the reason for each, how to delete
+those objects yourself, and the smaller differences, such as the names of the annotations.
 
 ## Install it
 
@@ -336,9 +351,35 @@ With `targetNamespace`, set `serializeNamespace: false` on the `GitTarget`: GitO
 namespace into the files, so the folder stays one that can be applied anywhere. And let the `WatchRule` name the
 namespace in that cluster with `sourceNamespace`.
 
+A kubeconfig that impersonates a user (`as`) applies as that user, as in Flux, unless `serviceAccountName`
+says who instead.
+
 To keep the folder from changing one object of the cluster, annotate it `configbutler.ai/reconcile: disabled`:
 it is neither written nor deleted. [The reference](configuration.md#another-cluster-speckubeconfig) has the
 details of each field.
+
+## Move a folder to another namespace
+
+`spec.targetNamespace` can change, as in Flux. GitOps Reverser mirrors the namespace its `WatchRule` names, so
+that one has to follow. To move a folder from `storefront` to `storefront-eu`:
+
+1. **Prepare.** The new namespace has to exist, or be in the folder, and whoever the `FolderApplier` applies as
+   needs its rights in both. When the `GitTarget` sets `prune.mode: Always`, set it to `OnEvent` until you are
+   done: a resync of the namespace that was just emptied would otherwise remove the files from Git.
+2. **Change `spec.targetNamespace`** of the `FolderApplier`. Nothing moves yet.
+3. **Push a commit to the folder.** GitOps Reverser asks for an apply when Git changes, and not when a
+   `FolderApplier` does. The apply creates the objects in the new namespace, and then deletes them from the
+   old one. Those deletions are its own, so no file leaves Git.
+4. **Point the `WatchRule` at the new namespace,** with `sourceNamespace`. Until then an edit made there does
+   not reach Git.
+
+**Only what Git holds is moved.** A `PersistentVolumeClaim` starts empty in the new namespace, and the old one
+is deleted with its data when the volume's reclaim policy is `Delete`. Annotate it
+`configbutler.ai/prune: disabled` before step 3 to keep the old one. A cluster-scoped object of the folder stays
+as it is, and the old `Namespace` stays too.
+
+The `kubeConfig` cannot change: the inventory names the objects of one cluster. Create a new `FolderApplier`
+for the other one. What the old one applied stays until you delete it.
 
 ## Move an object to another folder
 
@@ -408,8 +449,8 @@ GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs
 
 ## What to know before you rely on it
 
-Every limit here is one Flux has too, or is listed in
-[what we do not do](what-we-do-not-do.md).
+[Where Flux deletes more](#where-flux-deletes-more) has what folder-apply leaves in the cluster. The limits
+here are ones Flux has too, or are listed in [what we do not do](what-we-do-not-do.md).
 
 - **An edit made during an apply can be reverted on the cluster for a moment.** Git gets the edit, and a
   `Repair` puts it back ([the life of an apply](bi-directional.md#the-life-of-an-apply)).
@@ -417,7 +458,8 @@ Every limit here is one Flux has too, or is listed in
   When GitOps Reverser starts on a cluster where an apply stopped half way, it mirrors what it finds, so
   the part of the commit that was not applied can be reverted in Git. The commit stays in the history.
 - **One replica serves every `FolderApplier`,** 4 applies at once. A restart waits for a running apply.
-- **Deleting a `FolderApplier` deletes nothing in the cluster.**
+- **A change of a `FolderApplier` waits for the next apply,** and so for the next commit. Flux reconciles at
+  once.
 
 ## What the tests prove
 
@@ -429,9 +471,11 @@ Every limit here is one Flux has too, or is listed in
 | A move in two commits keeps the object's `uid`; after one in a single commit the object exists | [`ownership_test.go`](../internal/folderapply/ownership_test.go) |
 | A commit is applied and its writes do not come back to Git; an edit is committed by the person who made it, also one made during an apply; a refused commit says why; an object that leaves Git leaves the cluster | Manager folder-apply |
 | An encrypted `Secret` is applied and its write does not come back; an edit of it is committed encrypted, and the cluster keeps it | Manager folder-apply |
-| A folder is applied, changed and pruned in the cluster of a kubeconfig, at the process's request rate; a kubeconfig that reaches into the pod is refused | [`target_test.go`](../internal/folderapply/target_test.go) |
+| A folder is applied, changed and pruned in the cluster of a kubeconfig, at the process's request rate, as the user that kubeconfig impersonates; one that reaches into the pod is refused | [`target_test.go`](../internal/folderapply/target_test.go) |
+| A folder that gets another namespace is created there and deleted where it was, and keeps its cluster-scoped objects; Git keeps every file | `target_test.go`, [folder-apply into a kcp workspace](../test/e2e/folder_apply_kcp_e2e_test.go) |
+| Each default that differs from Flux | [the list](../cmd/folder-apply/README.md#work-on-it) |
 | `targetNamespace` does what it does in Flux; an object annotated `configbutler.ai/reconcile: disabled` is left as it is | [`build_test.go`](../internal/folderapply/build_test.go), [`disabled_test.go`](../internal/folderapply/disabled_test.go) |
-| A request carries the files the folder is built from, without what `ignore` and `.sourceignore` name, and the dependency graph draws the same | [`source_files_test.go`](../internal/depgraph/source_files_test.go) |
+| A request carries the files the folder is built from, without what `ignore` and `.sourceignore` name, and the dependency graph draws the same; a build the graph cannot finish, for an encrypted patch, still has all its files | [`source_files_test.go`](../internal/depgraph/source_files_test.go) |
 | The root of a repository is applied into a kcp workspace, in a `targetNamespace`; an edit made there is committed by the person who made it, and kept by the next apply | [folder-apply into a kcp workspace](../test/e2e/folder_apply_kcp_e2e_test.go) |
 
 `E2E_LABEL_FILTER=folder-apply task test-e2e` runs the Manager folder-apply rows, and prints what Git

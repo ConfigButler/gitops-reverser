@@ -56,6 +56,10 @@ spec:
           spec.takeOverFrom names that one. An object annotated
           configbutler.ai/reconcile: disabled, on the cluster or in Git, is left as
           it is.
+
+          It applies a folder as a Flux Kustomization does. Where it differs, the
+          default was chosen for safety: deleting a FolderApplier leaves its objects
+          in the cluster, and spec.prune and spec.ignore say what else does.
         properties:
           apiVersion:
             description: |-
@@ -134,6 +138,9 @@ spec:
                   names it fails the build. In a folder without a kustomization.yaml the
                   files Flux leaves out by default are never applied either, such as
                   .sops.yaml and .github/. Omitted, nothing more is left out.
+
+                  For safety these lines add to Flux's default exclusions, where the
+                  spec.ignore of a Flux GitRepository replaces them.
                 maxLength: 16384
                 type: string
               kubeConfig:
@@ -186,10 +193,15 @@ spec:
                   longer names this FolderApplier in its configbutler.ai/folder-applier
                   annotation is left alone, and so is one annotated
                   configbutler.ai/prune: disabled, or one that Flux or Argo CD marks as its
-                  own. A Namespace and a CustomResourceDefinition are never deleted, and
-                  nothing is when the folder holds no object. An object annotated
-                  configbutler.ai/reconcile: disabled is neither deleted nor changed.
-                  Defaults to true.
+                  own. An object annotated configbutler.ai/reconcile: disabled is neither
+                  deleted nor changed. Defaults to true.
+
+                  For safety it deletes less than Flux does:
+
+                  - A Namespace and a CustomResourceDefinition are never deleted, since
+                    everything in them would go too.
+                  - Nothing is deleted when the folder holds no object.
+                  - Deleting the FolderApplier deletes none of its objects.
                 type: boolean
               repository:
                 description: |-
@@ -207,7 +219,8 @@ spec:
                 description: |-
                   ServiceAccountName names a ServiceAccount in this namespace the applier
                   impersonates for every read and write of an apply. Omitted, it applies
-                  as its own ServiceAccount, or as the user of spec.kubeConfig.
+                  as its own ServiceAccount, or as the user of spec.kubeConfig, which is
+                  the one that kubeconfig impersonates when it names one.
                   Impersonating needs the "impersonate" verb on that ServiceAccount, in
                   the cluster applied to, granted to whoever it applies as otherwise.
                 maxLength: 253
@@ -234,7 +247,10 @@ spec:
                   spec.targetNamespace does. The namespace must exist, or be in the
                   folder: a Namespace object of the folder gets this name too. Omitted,
                   each object goes where its file says.
-                  Immutable: delete and recreate the FolderApplier to change it.
+
+                  A change takes effect with the next apply, which creates the objects in
+                  the new namespace and then prunes them from the old one. What they hold
+                  is not copied: a PersistentVolumeClaim starts empty.
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -263,10 +279,6 @@ spec:
                 to apply to another cluster
               rule: has(self.kubeConfig) == has(oldSelf.kubeConfig) && (!has(self.kubeConfig)
                 || self.kubeConfig == oldSelf.kubeConfig)
-            - message: spec.targetNamespace is immutable; delete and recreate the
-                FolderApplier to apply to another namespace
-              rule: has(self.targetNamespace) == has(oldSelf.targetNamespace) && (!has(self.targetNamespace)
-                || self.targetNamespace == oldSelf.targetNamespace)
           status:
             description: status defines the observed state of FolderApplier.
             properties:
