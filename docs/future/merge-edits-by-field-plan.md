@@ -111,14 +111,35 @@ found only after that is kept.
 - **The edit removed what Git changed:** it goes, with everything in it. When Alice replaces a volume's `emptyDir` with
   a `configMap`, a pushed `emptyDir.sizeLimit` must not stay behind. The price: an edit that removes the last label also
   removes a label that was pushed in the meantime.
+- **Some maps are one value.** Kubernetes declares that too (`x-kubernetes-map-type: atomic`), for a `secretKeyRef` or a
+  label selector. The API's map then wins as a whole, so a reference is never half of one and half of the other.
 
 ### Lists
 
-A list is merged by item when every item has a `name` and no `name` occurs twice, in all three versions: before the
-edit, after it, and in Git. Containers, environment variables and volumes are such lists. A push of a new image and an
-edit of an environment variable then both survive.
+**Kubernetes already says how each list merges, in the schema of its type.** Server-side apply uses the same
+declaration, and it works for custom resources as well:
 
-Every other list, such as `args`, counts as one field: when both sides changed it, the API's list wins.
+| `x-kubernetes-list-type` | How we merge it | For example |
+|---|---|---|
+| `map`, with its keys in `x-kubernetes-list-map-keys` | By item, matched on those keys | Containers and environment variables by `name`, volume mounts by `mountPath`, container ports by `containerPort` and `protocol` |
+| `set` | By value: what the edit added or removed | Finalizers |
+| `atomic`, or not declared | As one field: when both sides changed it, the API's list wins | `args`, the `subjects` of a `RoleBinding` |
+
+A push of a new image and an edit of an environment variable then both survive.
+
+**We do not guess from a field called `name`.** Of the 67 keyed lists in the built-in types of our test cluster, only 27
+have `name` as their key. Two mounts of one volume have the same `name`, so guessing would not merge them. And the
+subjects of a `RoleBinding` have names, while Kubernetes says the list is one value. A custom resource gets a better merge
+when its CRD declares the key, and that improves server-side apply at the same time.
+
+**Where the declaration comes from.** The cluster that the object lives in serves it at `/openapi/v3`, per group and
+version, for built-in types and custom resources alike. Every authenticated user may read that by default. The worker
+needs only the types in folders that are applied back, reads them again when a CRD changes, and keeps only the
+declarations: one document can be more than 1 MiB. When it cannot be read, every list is one field, and the log says so.
+
+**When the items do not fit the declaration,** because a key is missing or occurs twice in one of the three versions
+(before the edit, after it, and in Git), that list is one field too. A key that has a default is not missing: a file can
+leave out `protocol: TCP`, which the cluster always fills in.
 
 For a list that is merged by item:
 
@@ -128,7 +149,7 @@ For a list that is merged by item:
 | The edit removes an item that Git changed | The item goes: the API wins |
 | Git removed an item that the edit changed | The item comes back, whole, as the API has it |
 | Only Git has the item | It stays, also when the edit removes every item that the API had |
-| The edit renames an item | The old item goes, also when Git changed it, and the new one is written as the API has it |
+| The edit changes the key of an item, such as its name | The old item goes, also when Git changed it, and the new one is written as the API has it |
 | The edit adds an item | It goes after the item that it follows in the API, or first when there is none |
 | The edit changes the order | The API's order. An item that only Git has goes after the item that it follows in Git |
 | Only Git changed the order | Git's order |
@@ -180,11 +201,25 @@ The prototype is about 165 lines. It runs the branch worker with a Git server:
 It does not do everything on this page yet:
 
 - It compares only the first and the last version of a commit window, so the fifth row gives `a9`.
-- It ignores a new order of a named list, and puts every new item last.
+- It matches list items by `name`, and does not read the schema.
+- It ignores a new order of such a list, and puts every new item last.
 - When both sides add a list or a map that was not there, it keeps only the API's.
 - When the edit removes the last item of a list and the list is gone, it also removes the items that only Git has.
 
-It was not tried with an applier in a cluster, with a kustomize overlay of its own, or at scale.
+Reading the schema was tried apart from it, with `structured-merge-diff`: the Go library behind server-side apply, which
+is already in our build. It matches container ports, volume mounts and the lists of a custom resource right, also when
+the file leaves out `protocol`. **We should use it to read the declarations, and keep the merge itself our own.** As a
+merge it does not follow the rules on this page:
+
+- It does not see a new order, and puts every new item last.
+- An item that Git removed comes back with only the fields that the edit changed.
+- When the edit removes the last item, the items that only Git has go too.
+- One field in the file that the schema does not know stops the merge of the whole object.
+
+[krm-stream](https://github.com/ConfigButler/krm-stream) makes the same choice for edits in a browser: it takes the keys
+from the schema, has a merge of its own, and treats every list without a key as one value.
+
+Neither was tried with an applier in a cluster, with a kustomize overlay of its own, or at scale.
 
 ## What can go wrong
 
@@ -205,6 +240,9 @@ It was not tried with an applier in a cluster, with a kustomize overlay of its o
   `Deployment`s that was 3.5 MiB as JSON and 28 MiB as Go objects, so it should be kept as JSON.
 - **Reading Git has a trap.** One of our two YAML readers turns a plain `y` or `on` into `true`. The merge has to read
   with the one the writer uses, or it changes values that nobody edited.
+- **The schema is one more thing to read from the cluster.** It can be missing for a moment, or change with a CRD. Both
+  make the merge of a list coarser or finer, and never write an item twice. Not checked yet: what kcp serves per
+  workspace.
 
 ## What we promise changes
 
@@ -243,15 +281,18 @@ One rule is different: that design drops a field that is set back in the same wi
 One PR, in this order:
 
 1. **The merge**, as a function of its own, with a test for every row and rule of [lists](#lists) and
-   [maps](#fields-and-maps).
-2. **The version before**, with a test for every row of [its table](#how-it-works).
-3. **Use it** when a document is written and when several edits fall in one window, with the exceptions above.
-4. **The docs, the log line and the counter.** `apply_edits_possibly_lost_total` then counts only what still writes the
+   [maps](#fields-and-maps). It asks one question of the schema: how does the list or map at this path merge? Where the
+   rules are the same, `structured-merge-diff` is an independent check of the result.
+2. **The declarations**, from `/openapi/v3` of the source cluster.
+3. **The version before**, with a test for every row of [its table](#how-it-works).
+4. **Use it** when a document is written and when several edits fall in one window, with the exceptions above.
+5. **The docs, the log line and the counter.** `apply_edits_possibly_lost_total` then counts only what still writes the
    whole object, such as a `Secret`.
 
 Tests by use case, beside the five rows:
 
 - a push and an edit of one container, and two pushes and an edit;
+- a push and an edit of one custom resource, in a list that its CRD keys by another field than `name`;
 - a value that is set and set back, in one window and in two, with a push to the same field;
 - an apply between two edits in one window;
 - an edit after a refused one;
