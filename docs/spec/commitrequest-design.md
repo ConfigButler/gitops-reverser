@@ -218,9 +218,11 @@ terminal outcome. Publication has to settle the request or the worker must estab
 no longer execute it before the controller can report failure.
 
 `Ready=Unknown` with `Reconciling=True` is the normal in-progress state, with the phase the worker
-reports as its reason: `Saving` (claimed, not yet registered), `WaitingForWorker`, `WaitingForWindow`,
-`CollectingWindow`, `WaitingForPush`. Once the
-request is `CollectingWindow` or `WaitingForPush` the worker holds it, and only the worker ends it. Before
+reports as its reason: `Saving` (claimed, not yet registered), `WaitingForWorker`, `WaitingForApply`,
+`WaitingForWindow`, `CollectingWindow`, `WaitingForPush`. `WaitingForApply` is a request made while
+folder-apply applies its folder: the edits made before it are held until that ends, so it is registered
+then, and its `attachTimeout` counts from there. Once the request has waited for an apply, or is
+`CollectingWindow` or `WaitingForPush`, the worker holds it, and only the worker ends it. Before
 that, a request still unresolved `attachTimeout + maxDuration + 120s` after creation is withdrawn from the
 worker, which cancels it for good, and fails with `FinalizeFailed`; a GitTarget that never started a worker
 is named in the message. The withdraw rides the worker's queue behind every attach, and is a no-op for a

@@ -46,10 +46,11 @@ event.
 
 ### Coordinate changes from Kubernetes and Git
 
-For a folder that Flux or Argo CD also applies. Start with the path above, then:
+For a folder that Flux, Argo CD or folder-apply also applies. Start with the path above, then:
 
 1. **Understand why coordination is needed:** [bi-directional GitOps](bi-directional.md).
-2. **Configure the applier:** [Flux](bi-directional-flux.md) or [Argo CD](bi-directional-argocd.md).
+2. **Configure the applier:** [Flux](bi-directional-flux.md), [Argo CD](bi-directional-argocd.md),
+   or [folder-apply](bi-directional-folder-apply.md), GitOps Reverser's own applier.
 3. **React promptly to Git pushes:** [point the Git host's push webhook at GitOps Reverser](push-webhook.md),
    then push a test change and watch it apply.
 4. **Optional: record who made each change**, as in the path above.

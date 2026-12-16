@@ -370,7 +370,7 @@ status write, which reports it in `status.author`, so no condition carries it.
 Canonical reads:
 
 - in progress: `Ready=Unknown`, `Reconciling=True` reason `Saving` or `WaitingForWorker`, then
-  `WaitingForWindow`, `CollectingWindow` or `WaitingForPush` as the worker reports it,
+  `WaitingForApply`, `WaitingForWindow`, `CollectingWindow` or `WaitingForPush` as the worker reports it,
   `Pushed=Unknown` → kstatus InProgress
 - committed: `Ready=True`, `Pushed=True`, `Stalled=False`, reason `Committed` → kstatus Current
 - benign no-commit (nothing to save / already present / foreign open window):

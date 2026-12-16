@@ -106,11 +106,14 @@ abuse, not something the workflow files control.
 On a release (release-please PR merged to `main`), `release.yml` publishes. The image
 bytes are not rebuilt at release time: `build-release-amd64`/`-arm64` in the `ci` run built
 and pushed the per-arch digests (and `image-scan-release` scanned them), and the release
-step merges those exact digests into a multi-arch manifest tagged with the semver:
+step merges those exact digests into a multi-arch manifest tagged with the semver.
+folder-apply, GitOps Reverser's own applier, takes the same route: `build-release-folder-apply`
+pushes both architectures under one digest, and the release tags it:
 
 | Artifact | Where | Integrity |
 | --- | --- | --- |
 | Multi-arch image (`linux/amd64`, `linux/arm64`) | `ghcr.io/configbutler/gitops-reverser` | cosign keyless signature, SLSA build provenance attestation, SPDX SBOM attestation |
+| folder-apply image (`linux/amd64`, `linux/arm64`) | `ghcr.io/configbutler/folder-apply` | cosign keyless signature, SLSA build provenance attestation |
 | Helm chart | `oci://ghcr.io/configbutler/charts/gitops-reverser` | cosign keyless signature |
 | Artifact Hub repository metadata (`charts/artifacthub-repo.yml`) | `oci://ghcr.io/configbutler/charts/gitops-reverser:artifacthub.io` | unsigned; plain OCI artifact pushed with `oras` |
 | `crds.yaml`, `install.yaml`, `commitrequest-crd.yaml`, `change-policy.yaml`, `sbom.spdx.json` | GitHub release assets | each signed directly (`<asset>.sigstore.json`) and SLSA-attested (`<asset>.intoto.jsonl`), also uploaded as release assets |
@@ -158,9 +161,9 @@ GitHub's OIDC identity and logged in the public Rekor transparency log.
   [Dockerfile](../Dockerfile), `golang-bookworm` in
   [.devcontainer/Dockerfile](../.devcontainer/Dockerfile)); Dependabot's `docker`
   ecosystem keeps the digests moving.
-- **Trivy scans images** in every run: on PRs, `image-scan` scans the built project image
-  (report to the job log); on `main`, `image-scan-release` scans **both** shipped arches
-  (`amd64` + `arm64`) by digest and uploads SARIF to code scanning — so the exact bytes a
+- **Trivy scans images** in every run: on PRs, `image-scan` scans the built project image and
+  folder-apply's image (report to the job log); on `main`, `image-scan-release` scans **both**
+  shipped arches (`amd64` + `arm64`) of both images by digest and uploads SARIF to code scanning — so the exact bytes a
   release retags are scanned *before* the release. Either way the job fails on CRITICAL
   vulnerabilities that have a fix available.
 - **Minimal token permissions** per job; the workflow default is `contents: read`.

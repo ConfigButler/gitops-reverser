@@ -71,12 +71,12 @@ commit of an existing cluster's state. Nothing about your current GitOps setup c
 - [Start mirroring a team's resources](team-onboarding.md): the grants, the branch, the team's
   folder, and how to adopt an existing repository on a scratch branch first.
 
-**2. Coordinate.** Let GitOps Reverser write a folder that Flux or Argo CD applies, so a change can
+**2. Coordinate.** Let GitOps Reverser write a folder that Flux, Argo CD or folder-apply applies, so a change can
 come from either side. This needs the cluster's audit events, so set up
 [attribution](attribution-setup-guide.md) first.
 
-- [Bi-directional GitOps](bi-directional.md), then the [Flux](bi-directional-flux.md) or
-  [Argo CD](bi-directional-argocd.md) setup.
+- [Bi-directional GitOps](bi-directional.md), then the [Flux](bi-directional-flux.md),
+  [Argo CD](bi-directional-argocd.md) or [folder-apply](bi-directional-folder-apply.md) setup.
 - [React promptly to Git pushes](push-webhook.md), so a push to the repository is applied within
   seconds.
 

@@ -14,7 +14,7 @@ Reverser pushes nothing while an apply runs. See
 > cross-namespace grant for appliers, the push receiver, `onRefusal: Reapply`,
 > and, since 2026-10-20, flush then apply, the applier's own writes kept out of Git, and `CatchUp`
 > as adopt and converge for both appliers. The argument for the 2026-10-20 change is
-> [`applier-echoes.md`](applier-echoes.md). The webhook applier is the aim. Index:
+> [`applier-echoes.md`](applier-echoes.md). GitOps Reverser's own applier is the aim. Index:
 > [`../INDEX.md`](../INDEX.md).
 > How to use it: [`../bi-directional.md`](../bi-directional.md),
 > [`../bi-directional-flux.md`](../bi-directional-flux.md) and
@@ -767,12 +767,29 @@ reaches it as it reaches a Flux in another cluster. Out of scope: multi-source `
 generated `Application`s are supported while the template keeps automated sync off); and Argo CD's
 own sharding and HA.
 
-## The aim beyond Flux and Argo CD
+## GitOps Reverser's own applier
 
-**A webhook applier** for any other tool: a third trigger kind that POSTs `{"repository", "branch",
-"commit", "reason"}`, signed `X-Signature: sha256=<hex HMAC>` the way Flux's `generic-hmac`
-`Receiver` checks. It gets every reason, `CatchUp` included, as Flux and Argo CD do. No in-process
-plugin: it would run with every credential the operator holds.
+**The `FolderApplyClaim`**, the third applier claim kind, asks a `FolderApplier` of
+folder-apply, GitOps Reverser's own applier, over HTTP ([configuration](../configuration.md#folder-apply-folderapplyclaim),
+[plan](../future/folder-apply-plan.md)). It POSTs
+`{"protocol", "id", "repository", "branch", "commit", "reason", "files"}` to `{url}/apply`, with
+GitOps Reverser's own ServiceAccount token, and gets every
+reason, `CatchUp` included, as Flux and Argo CD do. It speaks the
+[folder-apply protocol](../future/folder-apply-protocol.md):
+
+- **Describe is required.** `GET {url}` answers the repository, branch and folder the
+  `FolderApplier` applies, and its last operation; the claim is `Configured` only while it answers,
+  and the binding is checked against it, before every request too. The folder is drawn in the
+  dependency graph as a Flux `Kustomization` of that path.
+- **Completion.** The request is answered once the apply has ended. A request whose answer was lost, or
+  one recovered after a restart, is asked again unless the applier's record says it ran.
+- **Its writes** are told from edits by that answer, which lists the version each write made. Audit is
+  required as for the other two, and names an edit's author.
+- **It holds nothing.** No finalizer, no `InControl`: the `FolderApplier` applies only when asked.
+
+The kind is for GitOps Reverser's own applier only. A kind for other tools can come back if a
+second implementation of the protocol ever exists. No in-process plugin: it would run with every
+credential the operator holds.
 
 ## What it costs
 
@@ -819,7 +836,7 @@ What gitops-api, the first adopter, needs before it can drop its own gate is bui
 receiver, the hold while an apply runs, the Argo CD applier with automated sync off, and the Flux applier held
 suspended. Next, in order, each one pull request:
 
-1. **The webhook applier**, as a third trigger kind.
+1. **Done: the `FolderApplyClaim`**, the third applier claim kind, for GitOps Reverser's own applier.
 2. **More than one replica.** Leader election is not switched on, and the chart runs one replica.
    Standbys need ownership coordination first
    ([the HA plan](../future/ha-gittarget-distribution-plan.md)), and deliveries then need routing to

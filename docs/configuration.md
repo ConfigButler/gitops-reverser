@@ -129,7 +129,7 @@ The destination fields are immutable: to move a target, delete it and create a n
 | `placement.useKustomize` | off | Keep the folder a kustomize folder. See [keeping the folder a kustomize folder](#keeping-the-folder-a-kustomize-folder-specplacementusekustomize) |
 | `serializeNamespace` | inferred per document | Whether a committed document carries its own `metadata.namespace`. An explicit `false` admits exactly one source namespace. See [whether documents carry their namespace](#whether-documents-carry-their-namespace-specserializenamespace) |
 | `prune.mode` | `OnEvent` | Which deletions reach Git. See [deletion policy](#deletion-policy-specprunemode) |
-| `applierClaimRef` | the applier applies on its own schedule | The `FluxClaim` or `ArgoCDClaim`, in this namespace, holding the applier of this folder, which GitOps Reverser then asks to apply. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
+| `applierClaimRef` | the applier applies on its own schedule | The `FluxClaim`, `ArgoCDClaim` or `FolderApplyClaim`, in this namespace, holding the applier of this folder, which GitOps Reverser then asks to apply. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
 | `onRefusal` | `Ignore` | What happens to an edit with no legal destination. See [reverting a refused edit](#reverting-a-refused-edit-speconrefusal) |
 | `encryption` | off | SOPS + age encryption for sensitive resources |
 | `suspend` | `false` | Stop writing without deleting the target. See [stopping a target from writing](#stopping-a-target-from-writing-specsuspend) |
@@ -176,6 +176,30 @@ The references are immutable: to hold another `Application`, delete the applier 
 | `kubeProviderRef` | **required** | The `KubeProvider` whose cluster holds the `Application`: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace |
 | `applicationRef` | **required** | The `Application`, with automated sync off, that syncs the folders of the `GitTarget`s naming this applier claim. See [who applies this folder](#who-applies-this-folder-specapplierclaimref) |
 | `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `Application`'s last sync stays behind the branch after a push of GitOps Reverser's own before a sync of the tip is asked for. A sync also runs the `Application`'s hooks, and Argo CD's refresh already compares the live state against the tip. Otherwise `10s` to `24h` |
+
+### `FolderApplyClaim` (namespaced): asks folder-apply, GitOps Reverser's own applier, over HTTP
+
+The `FolderApplier` applies only when asked, and answers what it applies. See [folder-apply](#folder-apply-folderapplyclaim).
+
+| Field | Default | What it does |
+|---|---|---|
+| `kubeProviderRef` | **required** | The `KubeProvider` of the cluster the `FolderApplier` applies to: the applier claim's own namespace, or `namespace` names another. Its `allowedApplierClaims` must admit this namespace. No apply is asked for until audit facts arrive |
+| `folderApplierRef` | **required** | The `FolderApplier` to ask, by `name`, in this namespace, which must be in the `applierNamespaces` the `KubeProvider` gives it, as it is by default. Where folder-apply is served is the installation's to say, not the claim's. Immutable |
+| `catchUpAfter` | `0s` | As a `FluxClaim`'s: how long the `FolderApplier` stays behind the branch after a push of GitOps Reverser's own before an apply of the tip is asked for. `0s` never asks for this reason; otherwise `10s` to `24h` |
+
+### `FolderApplier` (namespaced): one folder that folder-apply applies, reconciled by folder-apply
+
+Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` in its namespace names it.
+
+| Field | Default | What it does |
+|---|---|---|
+| `repository` | **required** | The Git repository whose folder it applies. A request for another is refused. Immutable |
+| `branch` | **required** | The branch whose commits it applies. A request for another is refused. Immutable |
+| `path` | the repository's root | The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable |
+| `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply |
+| `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
+| `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded. For safety it [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is deleted |
+| `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that moves to this folder, until it has left the other one |
 
 ### `CommitRequest` (namespaced, here or on a source cluster): save now
 
@@ -1982,7 +2006,7 @@ Git-host configuration. Seconds-fresh is the job of the
 
 ### Who applies this folder (`spec.applierClaimRef`)
 
-Set this only when Flux or Argo CD applies the folder this `GitTarget` writes. A folder nothing
+Set this only when Flux, Argo CD or folder-apply applies the folder this `GitTarget` writes. A folder nothing
 applies, and every folder Flux or Argo CD applies that GitOps Reverser does not write, needs no
 applier claim: leave the field out, and GitOps Reverser never touches Flux or Argo CD.
 
@@ -1992,14 +2016,15 @@ Reverser asks; a GitReceiver picks up pushes made in Git](images/config-bi-direc
 
 When the folder is shared, an **applier claim** holds the object that applies it (its applier), and
 GitOps Reverser decides when it applies: a `FluxClaim` holds a Flux `Kustomization`, an
-`ArgoCDClaim` an Argo CD `Application`. Naming one makes the folder
+`ArgoCDClaim` an Argo CD `Application`, and a `FolderApplyClaim` asks a `FolderApplier` of
+folder-apply, GitOps Reverser's own applier, over HTTP ([below](#folder-apply-folderapplyclaim)). Naming one makes the folder
 [coordinated](definitions.md#applying-back). The `GitTarget` names the applier claim, in its own
 namespace.
 [Bi-directional GitOps](bi-directional.md) is the model, and the complete setups, with the
 lifecycle of an apply, every condition reason and the permissions, are
-[bi-directional GitOps with Flux](bi-directional-flux.md) and
-[bi-directional GitOps with Argo CD](bi-directional-argocd.md). The reason it has to be this way is
-the [applier claim design](design/apply-trigger.md).
+[bi-directional GitOps with Flux](bi-directional-flux.md),
+[with Argo CD](bi-directional-argocd.md) and [with folder-apply](bi-directional-folder-apply.md). The
+reason it has to be this way is the [applier claim design](design/apply-trigger.md).
 
 **An applier claim acts only while an eligible `GitTarget` references it**: one in its namespace
 that names it, is admitted by its `KubeProvider`s, and writes the repository and branch the applier
@@ -2078,6 +2103,105 @@ spec:
     namespace: flux-system
     name: prod-eu-1-apps
 ```
+
+#### folder-apply (`FolderApplyClaim`)
+
+folder-apply is GitOps Reverser's own applier: a service in the cluster that serves one `FolderApplier`
+per folder. It never fetches from Git: GitOps Reverser sends it the files. A `FolderApplyClaim` asks one
+`FolderApplier` to apply, over HTTP, with [its protocol](future/folder-apply-protocol.md). The
+`FolderApplier` applies only when asked, so the claim holds nothing: it has no finalizer and no
+`InControl` condition, and deleting it leaves the `FolderApplier` as it is. One claim asks a
+`FolderApplier`; a second one naming it reports `HeldByAnotherClaim`.
+
+The chart installs it with `folderApply.enabled`, and
+[the guide](bi-directional-folder-apply.md) has the complete setup. As with Flux, an apply is not
+recovered after a crash: when GitOps Reverser starts on a cluster where an apply stopped half way, it
+mirrors what it finds, so the part of the commit that had not been applied yet can be reverted in Git
+([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
+
+- **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
+  `FolderApplier` applies, the `path` of its folder, whether it prunes, and its last `operation`. The claim is
+  `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
+  `UnsupportedSource`, `TokenNotFound` or `FolderApplyNotInstalled` otherwise, and each `GitTarget`
+  naming it must write that repository and branch, inside that folder.
+- **Apply.** `POST {url}/apply` carries `protocol`, `id`, `repository`, `branch`, `commit`, `reason`
+  and the `files` the folder is built from, and no other. It is answered once the apply has ended:
+  whether it succeeded, and the versions it wrote. When the connection breaks first,
+  `GET {url}/runs/{id}` is the same answer. A `4xx` answer other than `408`, `409` and `429` is a refusal no
+  retry changes; anything else is tried again by the branch worker.
+- **One endpoint, and the token goes nowhere else.** `{url}` is `/appliers/<namespace>/<name>` at the
+  operator's `--folder-apply-url`, which the chart sets to the Service it renders. No object a user
+  creates can change it, a redirect is never followed, no proxy is used, and the certificate must be
+  signed by the CA the chart mounts.
+- **One `FolderApplier` applies an object.** Each object it writes names it in the annotation
+  `configbutler.ai/folder-applier: <namespace>/<name>`, which never reaches Git. An object without it, one
+  created through the API for instance, is taken at the next apply. One that names another
+  `FolderApplier` fails the apply before anything beside it is written, and the `FolderApplier`'s
+  `status.operation` lists the objects and their owners; a prune leaves it alone. So two folders cannot
+  share an object, through a common kustomize base for instance. In a folder that is applied back, what
+  another applier does to an object is not mirrored.
+- **Moving an object to another folder takes two commits.** Name the old `FolderApplier` in the new
+  one's `takeOverFrom`, and add the object to the new folder. Then remove it from the old folder, and
+  the name from `takeOverFrom`. A move in one commit can delete the object and create it again
+  ([what that costs](bi-directional-folder-apply.md#move-an-object-to-another-folder)).
+- **A field that leaves Git leaves the cluster.** An apply first takes over the fields `kubectl` set on
+  an object, when one of them is not in the folder, so a field somebody added with `kubectl edit` and a
+  commit then dropped is removed. The fields of any other manager stay, unless the installation names it
+  in `folderApply.overrideManagers`. What was set through the `scale` subresource always stays, so
+  `replicas` can be handed to an autoscaler by removing it from Git. Flux does the same.
+- **An apply that fails says why as a code**, in `status.operation.cause`: `BuildFailed`, `TooLarge`,
+  `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`, `StateNotStored` or
+  `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
+  [counts its runs](interpreting-metrics.md#folder-apply) by it.
+- **What the API server says of a secret is left out.** For a `Secret`, the reason of
+  a failure names the field and not the message, which can quote the value.
+- **One folder holds about 7,000 objects**, and the files of one request 5.4 MiB. A larger folder fails
+  before anything of it is applied: give each part a `FolderApplier` of its own.
+- **Only Kubernetes decides who may ask.** Every call carries GitOps Reverser's own ServiceAccount
+  token, issued for the audience `folder-apply` and renewed by the kubelet. The applier asks the API
+  server whose token it is, and whether RBAC lets that ServiceAccount `describe` or `apply` this
+  `FolderApplier`. The chart mounts the token and grants the verbs (`folderApply.allowOperator`), so
+  there is no key or `Secret` to create or rotate. The applier runs in the same cluster as GitOps
+  Reverser, and applies to that cluster.
+
+**Audit has to work, as for Flux and Argo CD.** Until the `GitTarget`'s `KubeProvider` has received
+audit facts, the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied
+([how to set it up](attribution-setup-guide.md)). Audit names who made an edit. Which writes are the
+applier's is told by the answer to an apply, which lists every version it wrote, so
+`ApplierIdentityUnknown` does not apply here.
+
+While an apply runs, the edits made in its folders are held, for 5 minutes
+at most, and mirrored once it has ended. A `CommitRequest` made meanwhile waits for that too, with the
+`Reconciling` reason `WaitingForApply`, and its `attachTimeout` counts from there.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplyClaim
+metadata:
+  name: checkout
+  namespace: team-a
+spec:
+  kubeProviderRef:             # the cluster the FolderApplier applies to
+    name: local
+    namespace: gitops-reverser
+  folderApplierRef:            # the FolderApplier to ask, in this namespace
+    name: checkout
+```
+
+##### What is applied
+
+GitOps Reverser sends the files a folder is built from, and no other:
+
+- **With a `kustomization.yaml`,** the files its build reads, inside the folder and outside it. A
+  [generator input](../cmd/folder-apply/README.md#files-that-are-not-manifests) is among them.
+- **Without one,** every `.yaml` and `.yml` file below the folder, and what the builds of the folders below it
+  read. The files Flux leaves out by default are not among them, such as `.sops.yaml` and `.github/`.
+
+##### Encrypted files
+
+folder-apply opens no encrypted file. An apply of a folder that holds an object SOPS encrypted fails with
+`BuildFailed`, names the file, and writes nothing. GitOps Reverser writes each `Secret` encrypted, so leave
+`secrets` out of the `WatchRule` of a folder that folder-apply applies.
 
 **When a request is made.** After a [flush](bi-directional.md#flush-then-apply): when an apply comes
 due, the branch worker closes every open commit window, publishes the writes decided up to that
@@ -3849,8 +3973,9 @@ The conditions:
 - **Reconciling** / **Stalled**: the kstatus progress/blocked pair. `Reconciling=True` while the
   request is in progress, with the phase the branch worker reports as its reason: `Saving`
   (claimed, not yet registered), `WaitingForWorker` (the GitTarget has no branch worker yet),
-  `WaitingForWindow`, `CollectingWindow`, or `WaitingForPush`. Each phase, and the outcome, is
-  written as soon as the branch worker reports it.
+  `WaitingForApply` (folder-apply is applying the folder, and edits made before the save are held),
+  `WaitingForWindow`, `CollectingWindow`, or `WaitingForPush`. Each phase, and the outcome, is written
+  as soon as the branch worker reports it.
   `Stalled=True` when the request failed and needs attention (kstatus reports the object Failed).
 - **Pushed**: `True` once the commit, empty or not, is in the remote repository.
 
@@ -3880,6 +4005,7 @@ own, and the status says which limit ended it. To save again, create a new reque
 | Stage | Ends after | What the request then says |
 | --- | --- | --- |
 | Picked up, author named, waiting for a branch worker | `attachTimeout` + `maxDuration` + 2 minutes, counted from creation | `Ready=False`, `Stalled=True`, reason `FinalizeFailed`: the `GitTarget` did not start a branch worker, or the request was not acted on, within the safety window |
+| Waiting for folder-apply (`WaitingForApply`) | the apply ends, at most `5m` | the request goes on to wait for a window |
 | Waiting for a window (`WaitingForWindow`) | `attachTimeout` | `Ready=True`, reason `NoWindow` (see [When there is nothing to commit](#when-there-is-nothing-to-commit)) |
 | Collecting its window (`CollectingWindow`) | `maxDuration`, at most `5m` | the window closes and is committed |
 | Waiting for the push (`WaitingForPush`) | no limit of its own | stays `Ready=Unknown`; `Reconciling` says why the push waits |

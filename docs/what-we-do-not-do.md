@@ -23,11 +23,15 @@ after you change it, before people edit the old folder's objects.
 
 ## Apply a folder back on a cluster that sends no audit events
 
-A folder that Flux or Argo CD applies, and GitOps Reverser writes, must not have the applier's writes
+A folder that is applied, and that GitOps Reverser writes, must not have the applier's writes
 mirrored as edits. Each one carries a commit Git already holds, and one that lands over a newer edit would
 put the older value back in Git. Only the audit fact of a write says who made it, so applying back needs
 the source cluster's audit events, at `RequestResponse` level for the types the folder holds. AKS, EKS and
 GKE do not let you point the API server's audit at a webhook.
+
+[folder-apply](bi-directional-folder-apply.md), GitOps Reverser's own applier, lists what it wrote, so it
+could do without. It does not: one rule holds for every applier, and an edit on a folder that is applied
+back has an author.
 
 Reading `managedFields` instead was tried. A write that only removes a field leaves no trace of its author
 there, entries are stamped to the second, and an undo leaves an earlier apply's entry as the newest: each
@@ -46,8 +50,29 @@ reverted value, and no `Repair` puts the edit back.
 Holding every write of an unknown author until its fact shows up, or treating it as the applier's, would
 guard against a broken audit setup with rules that are themselves a source of lost or late edits.
 
+folder-apply's writes are told by the list in its answer, so there a missing fact costs only an edit's
+author. What costs the same is a write of which the API server's answer was lost: it is not in the list.
+
 **Instead:** send the folder's types at `RequestResponse` level, and look into any commit by
 `unknown (attribution unresolved)` on a branch that is applied back: on a working setup there are none.
+
+## Move an object between folder-apply's folders by itself
+
+An object belongs to one `FolderApplier`, and another one's apply fails when it meets it. A conflict does not
+say whether the object moved or two folders hold it by mistake, so GitOps Reverser does not guess. A move in
+one commit can delete the object and create it again.
+
+**Instead:** [move it in two commits](bi-directional-folder-apply.md#move-an-object-to-another-folder), with
+the old owner named in `spec.takeOverFrom`.
+
+## Make folder-apply a replacement for Flux
+
+folder-apply applies a folder that GitOps Reverser writes, when asked. It has no sources, intervals, drift
+correction, Helm, `dependsOn`, health checks, hooks or notifications, and it applies to no other cluster. Its
+limits are Flux's: it does not recover an apply after a crash, and it can write over an edit made during one.
+It opens no encrypted files.
+
+**Instead:** use Flux, with [a `FluxClaim`](bi-directional-flux.md) for the folders GitOps Reverser writes.
 
 ## Follow an apply across a restart, or across a change to its applier claim
 
