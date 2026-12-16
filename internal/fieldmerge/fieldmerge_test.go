@@ -27,6 +27,7 @@ func podDeclaration() *Declaration {
 		"metadata": {Fields: map[string]*Declaration{"finalizers": {List: ListSet}}},
 		"spec": {Fields: map[string]*Declaration{
 			"selector":       {AtomicMap: true},
+			"cpu":            {Quantity: true},
 			"containers":     keyedBy(container, Key{Name: "name"}),
 			"initContainers": keyedBy(container, Key{Name: "name"}),
 			"volumes":        keyedBy(nil, Key{Name: "name"}),
@@ -399,6 +400,22 @@ func TestCompose_IsTheTwoEditsOneAfterTheOther(t *testing.T) {
 	}
 }
 
+// Where an item only Git has goes follows from its neighbors, so it can depend on whether two edits are put on Git as one:
+// here the first edit moves the item it stood behind, and the second removes that one. The API's own items are in the
+// API's order either way. It takes a push that is not applied yet, a new order and a removal in one commit window.
+func TestCompose_WhereAPushedItemGoesCanDependOnTheWindow(t *testing.T) {
+	d := podDeclaration()
+	start := fromYAML(t, `{spec: {initContainers: [{name: a}, {name: b}]}}`)
+	reordered := fromYAML(t, `{spec: {initContainers: [{name: b}, {name: a}]}}`)
+	removed := fromYAML(t, `{spec: {initContainers: [{name: b}]}}`)
+	git := fromYAML(t, `{spec: {initContainers: [{name: a}, {name: pushed}, {name: b}]}}`)
+	one, two := Diff(start, reordered, d), Diff(reordered, removed, d)
+	assert.Equal(t, fromYAML(t, `{spec: {initContainers: [{name: b}, {name: pushed}]}}`),
+		two.Apply(removed, one.Apply(reordered, git)), "a commit for each")
+	assert.Equal(t, fromYAML(t, `{spec: {initContainers: [{name: pushed}, {name: b}]}}`),
+		Compose(one, two).Apply(removed, git), "one commit for both")
+}
+
 func TestKept_NamesWhatTheClusterNeverHeld(t *testing.T) {
 	cases := []struct {
 		name, merged, live string
@@ -407,6 +424,30 @@ func TestKept_NamesWhatTheClusterNeverHeld(t *testing.T) {
 		{name: "the same object", merged: `{data: {a: "1"}}`, live: `{data: {a: "1"}}`},
 		{name: "a field the cluster filled in", merged: `{spec: {}}`, live: `{spec: {dnsPolicy: ClusterFirst}}`},
 		{name: "one quantity in two spellings", merged: `{spec: {cpu: 1000m}}`, live: `{spec: {cpu: "1"}}`},
+		{name: "a quantity written as a number", merged: `{spec: {cpu: 1}}`, live: `{spec: {cpu: "1"}}`},
+		{
+			name:   "text that could be one quantity in two spellings",
+			merged: `{data: {a: 1000m, b: "1.0"}}`,
+			live:   `{data: {a: "1", b: "1"}}`,
+			want:   []string{"data.a", "data.b"},
+		},
+		{name: "one number in two spellings", merged: `{spec: {ratio: 1.0}}`, live: `{spec: {ratio: 1}}`},
+		{
+			name:   "the same items in another order",
+			merged: `{spec: {initContainers: [{name: b}, {name: a}]}}`,
+			live:   `{spec: {initContainers: [{name: a}, {name: b}]}}`,
+			want:   []string{"spec.initContainers (order)"},
+		},
+		{
+			name:   "an item that only Git has, between the others",
+			merged: `{spec: {volumes: [{name: a}, {name: pushed}, {name: b}]}}`,
+			live:   `{spec: {volumes: [{name: a}, {name: b}]}}`,
+			want:   []string{"spec.volumes[pushed]"},
+		},
+		{
+			name:   "a set in another order",
+			merged: `{metadata: {finalizers: [b, a]}}`, live: `{metadata: {finalizers: [a, b]}}`,
+		},
 		{
 			name:   "another value",
 			merged: `{data: {a: "1", b: b9}}`,

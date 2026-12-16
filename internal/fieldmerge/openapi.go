@@ -6,15 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/kube-openapi/pkg/schemaconv"
 	"k8s.io/kube-openapi/pkg/spec3"
+	"k8s.io/kube-openapi/pkg/validation/spec"
 	smdschema "sigs.k8s.io/structured-merge-diff/v6/schema"
 )
 
 // groupVersionKindExtension names, on a type of an OpenAPI document, the kinds that are it.
 const groupVersionKindExtension = "x-kubernetes-group-version-kind"
+
+// untypedScalar is what the library declares a quantity as, and a value with no type.
+const untypedScalar = smdschema.Scalar("untyped")
 
 // FromOpenAPI is how each kind of an OpenAPI v3 document, as /openapi/v3/<group version> serves it, merges. It
 // reads the declarations through the library behind server-side apply, and keeps nothing else of the document.
@@ -25,6 +30,9 @@ func FromOpenAPI(document []byte) (map[schema.GroupVersionKind]*Declaration, err
 	}
 	if parsed.Components == nil {
 		return map[schema.GroupVersionKind]*Declaration{}, nil
+	}
+	for _, model := range parsed.Components.Schemas {
+		dropUnusedDefaults(model)
 	}
 	types, err := schemaconv.ToSchemaFromOpenAPI(parsed.Components.Schemas, false)
 	if err != nil {
@@ -43,6 +51,29 @@ func FromOpenAPI(document []byte) (map[schema.GroupVersionKind]*Declaration, err
 		out[schema.GroupVersionKind(kinds[0])] = r.read(smdschema.TypeRef{NamedType: &typeName})
 	}
 	return out, nil
+}
+
+// dropUnusedDefaults takes away the defaults that the API server never fills in. A built-in type carries the zero value
+// of each required field as its default, and an object without the field is refused, so such a key is missing when it is
+// left out. A zero value that a CRD declares for an optional field is a default like any other.
+func dropUnusedDefaults(s *spec.Schema) {
+	if s == nil {
+		return
+	}
+	for name, property := range s.Properties {
+		if value := reflect.ValueOf(property.Default); value.IsValid() && value.IsZero() &&
+			slices.Contains(s.Required, name) {
+			property.Default = nil
+		}
+		dropUnusedDefaults(&property)
+		s.Properties[name] = property
+	}
+	if s.Items != nil {
+		dropUnusedDefaults(s.Items.Schema)
+	}
+	if s.AdditionalProperties != nil {
+		dropUnusedDefaults(s.AdditionalProperties.Schema)
+	}
 }
 
 func decodeInto(from, into any) error {
@@ -76,6 +107,7 @@ func (r *declarationReader) read(ref smdschema.TypeRef) *Declaration {
 	if !ok {
 		return d
 	}
+	d.Quantity = atom.Scalar != nil && *atom.Scalar == untypedScalar
 	if atom.Map != nil {
 		r.readMap(d, atom.Map)
 	}
@@ -114,11 +146,7 @@ func (r *declarationReader) readList(d *Declaration, l *smdschema.List) {
 	defaults := map[string]any{}
 	if item, ok := r.types.Resolve(l.ElementType); ok && item.Map != nil {
 		for _, field := range item.Map.Fields {
-			// A built-in type carries the zero value of every required field as its default, and the API server
-			// fills none of them in: a key that is left out is missing.
-			if value := reflect.ValueOf(field.Default); value.IsValid() && !value.IsZero() {
-				defaults[field.Name] = field.Default
-			}
+			defaults[field.Name] = field.Default
 		}
 	}
 	for _, name := range l.Keys {

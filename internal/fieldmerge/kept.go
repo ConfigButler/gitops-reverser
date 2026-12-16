@@ -11,11 +11,15 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
+// orderMark follows the path of a list whose items are the same and in another order.
+const orderMark = " (order)"
+
 // Kept is the places where merged holds another value than live, the object as the cluster has it: what a merge kept
 // of the other side, by path and sorted. An object for which it names any was never in the cluster in that form.
 //
 // A field that merged does not hold is not named, since a file usually leaves out what the API server fills in. An
-// item of a list that merges by item is: the API server adds none.
+// item of a list that merges by item is: the API server adds none. Where such a list holds its items in another order
+// than live, which can change what runs, it is named with orderMark.
 func Kept(merged, live map[string]any, d *Declaration) []string {
 	var paths []string
 	keptInMap(merged, live, d, "", &paths)
@@ -42,7 +46,7 @@ func keptInMap(merged, live map[string]any, d *Declaration, path string, paths *
 }
 
 func keptInValue(merged, live any, has bool, d *Declaration, path string, paths *[]string) {
-	if sameValue(merged, live) {
+	if sameValue(merged, live, d) {
 		return
 	}
 	switch m := merged.(type) {
@@ -77,6 +81,9 @@ func keptInItems(merged, live []any, d *Declaration, path string, paths *[]strin
 		return false
 	}
 	holds, held := byKey(l), byKey(m)
+	if d.ordered() && !slices.Equal(commonKeys(m, holds), commonKeys(l, held)) {
+		*paths = append(*paths, path+orderMark)
+	}
 	for _, item := range m {
 		at := fmt.Sprintf("%s[%s]", path, describeKey(item.key))
 		other, has := holds[item.key]
@@ -99,21 +106,33 @@ func describeKey(key string) string {
 	return strings.NewReplacer(`"`, "", "[", "", "]", "").Replace(key)
 }
 
-// sameValue reports whether two values are one to the API server: equal, or one quantity written in two ways.
-func sameValue(a, b any) bool {
+// sameValue reports whether two values of a field that d declares are one to the API server: equal, one number, or one
+// quantity written in two ways. A field that is not declared as a quantity is compared as it is: in a ConfigMap, "1" and
+// "1000m" are two values.
+func sameValue(a, b any, d *Declaration) bool {
 	if equality.Semantic.DeepEqual(a, b) {
 		return true
+	}
+	if !d.quantity() && (!isNumber(a) || !isNumber(b)) {
+		return false
 	}
 	x, xOK := quantity(a)
 	y, yOK := quantity(b)
 	return xOK && yOK && x.Cmp(y) == 0
 }
 
-func quantity(value any) (resource.Quantity, bool) {
+func isNumber(value any) bool {
 	switch value.(type) {
-	case string, int64, float64:
-		q, err := resource.ParseQuantity(fmt.Sprint(value))
-		return q, err == nil
+	case int64, float64:
+		return true
 	}
-	return resource.Quantity{}, false
+	return false
+}
+
+func quantity(value any) (resource.Quantity, bool) {
+	if _, text := value.(string); !text && !isNumber(value) {
+		return resource.Quantity{}, false
+	}
+	q, err := resource.ParseQuantity(fmt.Sprint(value))
+	return q, err == nil
 }

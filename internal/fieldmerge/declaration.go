@@ -45,6 +45,9 @@ type Declaration struct {
 	Values *Declaration
 	// Items declares the items of a list.
 	Items *Declaration
+	// Quantity is a value that can be written in more than one way, such as 1 and 1000m: one declared as a quantity, or
+	// with no type, as a custom resource declares its quantities.
+	Quantity bool
 }
 
 func (d *Declaration) field(name string) *Declaration {
@@ -65,6 +68,11 @@ func (d *Declaration) items() *Declaration {
 }
 
 func (d *Declaration) atomicMap() bool { return d != nil && d.AtomicMap }
+
+func (d *Declaration) quantity() bool { return d != nil && d.Quantity }
+
+// ordered reports whether the order of a list that merges by item means something. That of a set does not.
+func (d *Declaration) ordered() bool { return d.listKind() == ListKeyed }
 
 func (d *Declaration) listKind() ListKind {
 	if d == nil {

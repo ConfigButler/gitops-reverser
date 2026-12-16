@@ -242,7 +242,7 @@ func (c *Change) overlap(other *Change) []string {
 	if c == nil || other == nil {
 		return nil
 	}
-	if c.whole && other.whole {
+	if c.whole || other.whole {
 		return []string{"."}
 	}
 	for _, pair := range [][2]map[string]*Change{{c.fields, other.fields}, {c.items, other.items}} {

@@ -121,8 +121,7 @@ func diffList(before, after []any, d *Declaration) *Change {
 			c.items[item.key] = change
 		}
 	}
-	// The order of a set means nothing.
-	c.order = d.List == ListKeyed && !slices.Equal(commonKeys(b, holds), commonKeys(a, held))
+	c.order = d.ordered() && !slices.Equal(commonKeys(b, holds), commonKeys(a, held))
 	if len(c.items) == 0 && !c.order {
 		return nil
 	}

@@ -69,6 +69,13 @@ func TestFromOpenAPI_ReadsWhatTheBuiltInTypesDeclare(t *testing.T) {
 	assert.True(t, d.at("spec", "selector").atomicMap(), "a label selector is one value")
 	assert.True(t, container.at("env", "[]", "valueFrom", "secretKeyRef").atomicMap(), "and so is a reference")
 	assert.False(t, d.at("metadata", "labels").atomicMap())
+	assert.True(t, container.at("resources", "limits", "cpu").quantity(), "1 and 1000m are one value")
+	for name, text := range map[string]*Declaration{
+		"image": container.at("image"), "args": container.at("args", "[]"), "env": container.at("env", "[]", "value"),
+		"annotations": d.at("metadata", "annotations", "example.com/a"),
+	} {
+		assert.False(t, text.quantity(), "%s is text", name)
+	}
 }
 
 // A custom resource declares its own keys, and a type can refer to itself.
@@ -80,6 +87,8 @@ func TestFromOpenAPI_ReadsWhatACustomResourceDeclares(t *testing.T) {
 			"properties":{"spec":{"type":"object","properties":{
 				"lines":{"type":"array","x-kubernetes-list-type":"map","x-kubernetes-list-map-keys":["sku"],
 					"items":{"type":"object","properties":{"sku":{"type":"string"},"name":{"type":"string"},"count":{"type":"integer"}}}},
+				"weight":{"anyOf":[{"type":"integer"},{"type":"string"}],"x-kubernetes-int-or-string":true},
+				"code":{"type":"string"},
 				"notes":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"}}}},
 				"tree":{"$ref":"#/components/schemas/shop.v1.Node"}
 			}}}
@@ -96,6 +105,8 @@ func TestFromOpenAPI_ReadsWhatACustomResourceDeclares(t *testing.T) {
 
 	assert.Equal(t, []Key{{Name: "sku"}}, order.at("spec", "lines").Keys)
 	assert.Equal(t, ListAtomic, order.at("spec", "notes").listKind(), "a field called name declares nothing")
+	assert.True(t, order.at("spec", "weight").quantity(), "how a CRD declares a quantity")
+	assert.False(t, order.at("spec", "code").quantity())
 	deep := order.at("spec", "tree", "children", "[]", "children", "[]", "children")
 	assert.Equal(t, []Key{{Name: "id"}}, deep.Keys, "a recursive type declares the same at every depth")
 
@@ -112,4 +123,28 @@ func TestFromOpenAPI_RefusesWhatItCannotRead(t *testing.T) {
 	declared, err := FromOpenAPI([]byte(`{"openapi":"3.0.0"}`))
 	require.NoError(t, err)
 	assert.Empty(t, declared)
+}
+
+// The API server fills in a default that is empty like any other, and a file in Git can leave it out. A required key has
+// none: the zero value that a type of Kubernetes itself carries for it is never filled in.
+func TestFromOpenAPI_ReadsAnEmptyDefaultOfAKey(t *testing.T) {
+	declared, err := FromOpenAPI([]byte(`{"openapi":"3.0.0","info":{"title":"t","version":"v"},"components":{"schemas":{
+		"shop.v1.Order":{
+			"type":"object",
+			"x-kubernetes-group-version-kind":[{"group":"shop.example.com","version":"v1","kind":"Order"}],
+			"properties":{"lines":{"type":"array","x-kubernetes-list-type":"map","x-kubernetes-list-map-keys":["sku","size"],
+				"items":{"type":"object","required":["sku"],"properties":{
+					"sku":{"type":"string","default":""},"size":{"type":"string","default":""},"count":{"type":"integer"}}}}}
+		}
+	}}}`))
+	require.NoError(t, err)
+	order := declared[schema.GroupVersionKind{Group: "shop.example.com", Version: "v1", Kind: "Order"}]
+	require.NotNil(t, order)
+	assert.Equal(t, []Key{{Name: "sku"}, {Name: "size", Default: ""}}, order.at("lines").Keys)
+
+	before := fromYAML(t, `{lines: [{sku: a, size: "", count: 1}, {sku: b, size: "", count: 1}]}`)
+	after := fromYAML(t, `{lines: [{sku: a, size: "", count: 1}, {sku: b, size: "", count: 2}]}`)
+	git := fromYAML(t, `{lines: [{sku: a, count: 9}, {sku: b, count: 1}]}`)
+	assert.Equal(t, fromYAML(t, `{lines: [{sku: a, count: 9}, {sku: b, count: 2}]}`),
+		Diff(before, after, order).Apply(after, git))
 }
