@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.63.0...v0.64.0) (2026-12-16)
+
+
+### Features
+
+* **applier:** add folder-apply, GitOps Reverser's own applier for the folders it writes ([#570](https://github.com/ConfigButler/gitops-reverser/issues/570)) ([f6be1eb](https://github.com/ConfigButler/gitops-reverser/commit/f6be1ebce850baabf8a853736e93f678f2cf8de4))
+* **applier:** check a whole stage, write only what changes, and measure what folder-apply does ([#574](https://github.com/ConfigButler/gitops-reverser/issues/574)) ([d8dfb6e](https://github.com/ConfigButler/gitops-reverser/commit/d8dfb6ed6603eadcbc452146f5b24177ce81d655))
+* **applier:** decrypt a folder's SOPS files in folder-apply, as Flux does ([#571](https://github.com/ConfigButler/gitops-reverser/issues/571)) ([6e57fb1](https://github.com/ConfigButler/gitops-reverser/commit/6e57fb161ed986369b461bae816f5c3209ceeb64))
+* **applier:** let folder-apply apply into another cluster, and choose what is applied ([#572](https://github.com/ConfigButler/gitops-reverser/issues/572)) ([3404cb1](https://github.com/ConfigButler/gitops-reverser/commit/3404cb14053263b8583b8fc18bc99193fa3df588))
+
+
+### Bug Fixes
+
+* **render:** refuse every kustomize field that would fetch a URL ([#557](https://github.com/ConfigButler/gitops-reverser/issues/557)) ([d5f8b5e](https://github.com/ConfigButler/gitops-reverser/commit/d5f8b5e0c70ad1cbe0e0252d828be7fe1996f406))
+
 ## [0.63.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.62.1...v0.63.0) (2026-12-14)
 
 

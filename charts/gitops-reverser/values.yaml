@@ -13,7 +13,7 @@ deploymentStrategy:
 image:
   repository: ghcr.io/configbutler/gitops-reverser
   pullPolicy: IfNotPresent
-  tag: 0.63.0 # x-release-please-version
+  tag: 0.64.0 # x-release-please-version
 
 imagePullSecrets: []
 nameOverride: ""
@@ -151,7 +151,7 @@ folderApply:
   image:
     repository: ghcr.io/configbutler/folder-apply
     pullPolicy: IfNotPresent
-    tag: 0.63.0 # x-release-please-version
+    tag: 0.64.0 # x-release-please-version
   port: 9443
   # Serve over TLS with a certificate cert-manager mints from the chart's Issuer (certManager, below);
   # GitOps Reverser trusts that certificate's ca.crt. Without it a bearer token and an answer cross the
