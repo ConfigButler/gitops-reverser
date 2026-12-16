@@ -77,6 +77,8 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
   "branch": "main",
   "path": "apps/web",
   "prune": true,
+  "targetNamespace": "shop",
+  "ignore": "/docs/\n",
   "operation": {"id": "2026-12-14T10:02:11.48Z", "commit": "9d1e4b2", "phase": "Succeeded"}
 }
 ```
@@ -86,7 +88,9 @@ that path. `operation` is the last run, whose `phase` is `Running`, `Succeeded`,
 `Interrupted`. One that did not succeed has [a `cause`](#why-a-run-failed) and a `reason` in words. Any
 other answer leaves the claim not `Configured`.
 
-`prune` says whether an apply deletes what left the folder.
+`prune` says whether an apply deletes what left the folder, `targetNamespace` where every namespaced object of
+the folder is put, and `ignore` which files are left out, in the `.gitignore` format. The operator's dependency
+graph draws what they change.
 
 ### Apply
 
@@ -143,6 +147,7 @@ The `cause` is the same in the answer, in describe and in the `FolderApplier`'s 
 
 | `cause` | The run did not succeed because |
 | --- | --- |
+| `KubeConfigInvalid` | The kubeconfig of `spec.kubeConfig` cannot be read, or is refused. Nothing was written |
 | `BuildFailed` | The folder does not build, or a file of it cannot be decrypted. Nothing was written |
 | `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
 | `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
@@ -184,8 +189,8 @@ operator trusts only the CA the chart mounts, follows no redirect and uses no pr
 token protects neither the request nor the answer on the way, and a forged `written` entry would make
 an edit look like the applier's.
 
-**Both run in one cluster**, since a `TokenReview` can only check a token of its own. The applier writes
-to that cluster too.
+**Both run in one cluster**, since a `TokenReview` can only check a token of its own. The cluster the
+applier writes to can be another one (`spec.kubeConfig`).
 
 ## A normal apply
 

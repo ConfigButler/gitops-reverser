@@ -41,6 +41,12 @@ type Config struct {
 	Decryption *Decryption
 	// Prune deletes the objects that left the folder.
 	Prune bool
+	// TargetNamespace is where every namespaced object of the folder is put; empty for where its file says.
+	TargetNamespace string
+	// Ignore is what describe answers the operator leaves out of a request.
+	Ignore string
+	// Target is the cluster applied to; nil for the applier's own.
+	Target *Target
 	// Timeout bounds one run. Defaults to five minutes.
 	Timeout time.Duration
 	// WaitTimeout bounds the wait for CRDs and Namespaces between stages. Defaults to a minute.
@@ -209,7 +215,7 @@ func (a *Applier) Describe(ctx context.Context) (protocol.Describe, error) {
 	cfg, _, _ := a.settings()
 	return protocol.Describe{
 		Protocol: protocol.Version, Repository: cfg.Repository, Branch: cfg.Branch, Path: cfg.Path,
-		Prune: cfg.Prune, Operation: st.Operation,
+		Prune: cfg.Prune, TargetNamespace: cfg.TargetNamespace, Ignore: cfg.Ignore, Operation: st.Operation,
 	}, nil
 }
 
@@ -307,7 +313,7 @@ type run struct {
 	*Applier
 
 	// cfg, client and poller are the applier's settings when the run started: they shadow the
-	// applier's, which Update may replace meanwhile.
+	// applier's, which Update may replace meanwhile. With a Config.Target, the last two are that cluster's.
 	cfg    Config
 	client client.Client
 	poller *polling.StatusPoller
@@ -354,6 +360,13 @@ func (r *run) do(ctx context.Context) error {
 	if err := r.save(ctx); err != nil {
 		return failed(protocol.CauseStateNotStored, fmt.Errorf("record operation: %w", err))
 	}
+	if r.cfg.Target != nil {
+		c, mapper, err := r.cfg.Target.connect(ctx)
+		if err != nil {
+			return failed(protocol.CauseKubeConfigInvalid, err)
+		}
+		r.client, r.poller = c, polling.NewStatusPoller(c, mapper, polling.Options{})
+	}
 	dec := newDecryptor(r.cfg.Decryption)
 	objects, err := r.build(ctx, dec)
 	if err != nil {
@@ -373,7 +386,7 @@ func (r *run) do(ctx context.Context) error {
 // build makes the folder's objects, as this FolderApplier's, and refuses a folder whose inventory would
 // not fit the status: nothing is written yet.
 func (r *run) build(ctx context.Context, dec *decryptor) ([]*unstructured.Unstructured, error) {
-	objects, err := buildFolder(ctx, r.req.Files, r.cfg.Path, dec)
+	objects, err := buildFolder(ctx, r.req.Files, r.cfg.Path, r.cfg.TargetNamespace, dec)
 	r.req.Files = nil // a run holds its objects from here on, not their files too
 	if err != nil {
 		return nil, failed(protocol.CauseBuildFailed, err)
@@ -413,7 +426,7 @@ func (r *run) apply(ctx context.Context, rec *recorder, objects []*unstructured.
 		return errors.Join(applyErr, saveErr)
 	}
 
-	inventory := built(objects, rec)
+	inventory := built(old, objects, rec)
 	if !r.cfg.Prune {
 		return r.saveInventory(ctx, inventory)
 	}
@@ -469,11 +482,24 @@ func withUIDs(entries []InventoryEntry, objects []*unstructured.Unstructured, re
 	return out
 }
 
-// built is the inventory of the build alone, with the uids the apply answered.
-func built(objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
+// built is the inventory of the build alone, with the uids the apply answered. An object that was left as it is
+// keeps the uid it had in old, also when old has it under another name (builtBy): without it, it would never be pruned.
+// One that old does not have gets none, as it is not this FolderApplier's.
+func built(old []InventoryEntry, objects []*unstructured.Unstructured, rec *recorder) []InventoryEntry {
+	before, ours := map[objectKey]string{}, map[string]bool{}
+	for _, e := range old {
+		before[e.id()], ours[e.UID] = e.UID, true
+	}
 	out := make([]InventoryEntry, 0, len(objects))
 	for _, obj := range objects {
-		out = append(out, entryOf(obj, rec.state(keyOf(obj)).appliedUID))
+		seen := rec.state(keyOf(obj))
+		uid := seen.appliedUID
+		if rec.leavesAlone(obj) {
+			if uid = before[keyOf(obj)]; uid == "" && ours[seen.uid] {
+				uid = seen.uid
+			}
+		}
+		out = append(out, entryOf(obj, uid))
 	}
 	return out
 }

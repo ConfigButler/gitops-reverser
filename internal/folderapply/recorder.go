@@ -73,6 +73,8 @@ type objectState struct {
 	owner string
 	// terminating says the object has a deletionTimestamp.
 	terminating bool
+	// disabled says the object is annotated ReconcileAnnotation: disabled.
+	disabled bool
 	// appliedUID is the uid a write that left the object this FolderApplier's was answered with. One that
 	// was only read is none of its.
 	appliedUID string
@@ -82,7 +84,21 @@ func stateOfObject(obj client.Object) objectState {
 	return objectState{
 		version: obj.GetResourceVersion(), uid: string(obj.GetUID()), managed: obj.GetManagedFields(),
 		owner: obj.GetAnnotations()[protocol.OwnerAnnotation], terminating: obj.GetDeletionTimestamp() != nil,
+		disabled: reconcileDisabled(obj),
 	}
+}
+
+// ReconcileAnnotation set to "disabled" leaves an object as it is: an apply neither writes nor prunes it. As in
+// Flux, it counts on the object in the cluster and on the one in Git.
+const ReconcileAnnotation = "configbutler.ai/reconcile"
+
+func reconcileDisabled(obj client.Object) bool {
+	return obj.GetAnnotations()[ReconcileAnnotation] == "disabled"
+}
+
+// leavesAlone reports an object no write is sent for.
+func (r *recorder) leavesAlone(u *unstructured.Unstructured) bool {
+	return reconcileDisabled(u) || r.state(keyOf(u)).disabled
 }
 
 // writeRetries bounds how often one write is sent again.
@@ -139,7 +155,10 @@ func (r *recorder) write(ctx context.Context, u *unstructured.Unstructured) erro
 func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured,
 	do func(at string) (client.Object, error)) error {
 	for attempt := 0; ; attempt++ {
-		// Before every send, the first and each after a read again: the owner can have changed since.
+		// Before every send, the first and each after a read again: the object can have changed since.
+		if r.leavesAlone(u) {
+			return nil
+		}
 		if err := r.refuse(u); err != nil {
 			return err
 		}
@@ -204,6 +223,8 @@ var errOwnedByAnother = errors.New("applied by another")
 func (r *recorder) refuse(u *unstructured.Unstructured) error {
 	s := r.state(keyOf(u))
 	switch {
+	case r.leavesAlone(u):
+		return nil
 	case s.terminating:
 		return failed(protocol.CauseWriteRefused, fmt.Errorf("%s: %w", refOf(u), errTerminating))
 	case s.owner == "" || s.owner == r.owner || slices.Contains(r.takeOverFrom, s.owner):

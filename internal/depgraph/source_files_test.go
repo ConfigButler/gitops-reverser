@@ -49,13 +49,16 @@ func fileContents(files map[string]string) []manifestedit.FileContent {
 }
 
 // folderApplier is a FolderApplier as its claim observes it (internal/applier, folderApplyDeclaration).
-func folderApplier(t *testing.T, dir string) Applier {
+func folderApplier(t *testing.T, dir, ignore, targetNamespace string) Applier {
 	t.Helper()
+	spec := map[string]any{"path": dir, "prune": true,
+		"sourceRef": map[string]any{"kind": "GitRepository", "name": "web", "ignore": ignore}}
+	if targetNamespace != "" {
+		spec["targetNamespace"] = targetNamespace
+	}
 	raw, err := json.Marshal(map[string]any{
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
-		"metadata": map[string]any{"namespace": "team-a", "name": "web"},
-		"spec": map[string]any{"path": dir, "prune": true,
-			"sourceRef": map[string]any{"kind": "GitRepository", "name": "web", "ignore": ""}},
+		"metadata": map[string]any{"namespace": "team-a", "name": "web"}, "spec": spec,
 	})
 	require.NoError(t, err)
 	if dir == "" {
@@ -79,8 +82,9 @@ func appliedNames(g *Graph, a Applier) []string {
 // comes from those files and no other.
 func TestSourceFiles_AreWhatTheFolderIsBuiltFrom(t *testing.T) {
 	for _, tc := range []struct {
-		name, dir      string
-		files, applied []string
+		name, dir, ignore string
+		change            map[string]string
+		files, applied    []string
 	}{
 		{
 			name: "a folder without a kustomization: its manifests, and what the builds below it read", dir: "apps/web",
@@ -95,15 +99,42 @@ func TestSourceFiles_AreWhatTheFolderIsBuiltFrom(t *testing.T) {
 			files:   []string{"apps/kustomized/kustomization.yaml", "apps/kustomized/logo.png"},
 			applied: []string{"team-a/g"},
 		},
+		{
+			name: "the root, with spec.ignore leaving a folder out", dir: "", ignore: "# ours\n/.gitops-api/\n/base/\n/apps/\n",
+			change: map[string]string{"cm.yaml": sourceConfigMap("root")},
+			files:  []string{"cm.yaml"}, applied: []string{"team-a/root"},
+		},
+		{
+			name: "a folder below that spec.ignore leaves out is not built", dir: "apps/web", ignore: "/apps/web/db/",
+			files: []string{"apps/web/cm.yaml", "apps/web/deep/cm.yml"}, applied: []string{"team-a/deep", "team-a/web"},
+		},
+		{
+			name: "the repository's .sourceignore, above the folder and in it, for the folder each is in",
+			dir:  "apps/web", change: map[string]string{
+				".sourceignore": "/apps/web/db\n", "apps/web/.sourceignore": "/deep/\n/base/\n",
+			},
+			files: []string{"apps/web/cm.yaml"}, applied: []string{"team-a/web"},
+		},
+		{
+			name: "spec.ignore takes back what a .sourceignore leaves out", dir: "apps/web", ignore: "!/apps/web/deep/",
+			change: map[string]string{".sourceignore": "/apps/web/d*\n"},
+			files:  []string{"apps/web/cm.yaml", "apps/web/deep/cm.yml"}, applied: []string{"team-a/deep", "team-a/web"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree := sourceTree()
-			a := folderApplier(t, tc.dir)
+			for p, content := range tc.change {
+				tree[p] = content
+			}
+			a := folderApplier(t, tc.dir, tc.ignore, "")
 			g := New(fileContents(tree), Options{Appliers: []Applier{a}})
-			files := g.SourceFiles(tc.dir)
+			files, err := g.SourceFiles(tc.dir, tc.ignore)
+			require.NoError(t, err)
 			assert.Equal(t, tc.files, files)
-			assert.Empty(t, g.Bind(a).Unknown, "what it applies is known")
-			assert.Equal(t, tc.applied, appliedNames(g, a))
+			if tc.applied != nil {
+				assert.Empty(t, g.Bind(a).Unknown, "what it applies is known")
+				assert.Equal(t, tc.applied, appliedNames(g, a))
+			}
 
 			// A graph built over the files of the request alone applies the same.
 			sent := map[string]string{}
@@ -121,11 +152,13 @@ func TestSourceFiles_AreWhatTheFolderIsBuiltFrom(t *testing.T) {
 func TestSourceFiles_OfABuildThatFailsAreEveryFileLeft(t *testing.T) {
 	tree := sourceTree()
 	tree["apps/kustomized/kustomization.yaml"] = "resources: [missing.yaml]\n"
-	files := New(fileContents(tree), Options{}).SourceFiles("apps/kustomized")
-	assert.Equal(t, []string{"apps/kustomized/kustomization.yaml", "apps/kustomized/not-a-member.yml"}, files)
+	files, err := New(fileContents(tree), Options{}).SourceFiles("apps/kustomized", "*.yml")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"apps/kustomized/kustomization.yaml"}, files)
 
 	tree["apps/web/db/kustomization.yaml"] = "resources: [missing.yaml]\n"
-	files = New(fileContents(tree), Options{}).SourceFiles("apps/web")
+	files, err = New(fileContents(tree), Options{}).SourceFiles("apps/web", "")
+	require.NoError(t, err)
 	assert.Contains(t, files, "apps/web/README.md")
 	assert.Contains(t, files, "apps/web/db/unused.yaml")
 	assert.NotContains(t, files, "apps/web/.sops.yaml")
@@ -156,11 +189,17 @@ func TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatComesAfterIt(t *
 	}
 	g := New(fileContents(tree), Options{})
 	require.ErrorContains(t, g.Render("apps").Err, "ENC[", "the build stops at the patch")
+	files, err := g.SourceFiles("apps", "")
+	require.NoError(t, err)
 	assert.Equal(t, []string{
 		"apps/kustomization.yaml", "apps/secret/cm.yaml", "apps/secret/first.yaml", "apps/secret/kustomization.yaml",
 		"base/cm.yaml", "base/deeper/cm.yaml", "base/deeper/kustomization.yaml", "base/kustomization.yaml",
 		"logo/kustomization.yaml", "logo/logo.png", "patches/second.yaml",
-	}, g.SourceFiles("apps"))
+	}, files)
+
+	files, err = g.SourceFiles("apps", "/patches/\n")
+	require.NoError(t, err)
+	assert.NotContains(t, files, "patches/second.yaml", "spec.ignore holds for it too")
 }
 
 // What a generator or a transformer is configured with is in a file of its own, or in the kustomization, and names
@@ -221,7 +260,9 @@ func TestSourceFiles_OfABuildThatStopsAtAnEncryptedPatchHoldWhatAGeneratorReads(
 			tree["secret/patch.yaml"] = encrypted
 			g := New(fileContents(tree), Options{})
 			require.Error(t, g.Render("apps").Err)
-			assert.Equal(t, sortedKeys(want), g.SourceFiles("apps"))
+			files, err := g.SourceFiles("apps", "")
+			require.NoError(t, err)
+			assert.Equal(t, sortedKeys(want), files)
 		})
 	}
 }
@@ -232,8 +273,35 @@ func TestSourceFiles_OfABuildThatIncludesItselfEnd(t *testing.T) {
 		"a/kustomization.yaml": "resources: [../b, cm.yaml]\n", "a/cm.yaml": sourceConfigMap("a"),
 		"b/kustomization.yaml": "resources: [../a, cm.yaml]\n", "b/cm.yaml": sourceConfigMap("b"),
 	}
-	assert.Equal(t, []string{"a/cm.yaml", "a/kustomization.yaml", "b/cm.yaml", "b/kustomization.yaml"},
-		New(fileContents(tree), Options{}).SourceFiles("a"))
+	files, err := New(fileContents(tree), Options{}).SourceFiles("a", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a/cm.yaml", "a/kustomization.yaml", "b/cm.yaml", "b/kustomization.yaml"}, files)
+}
+
+// The lines of spec.ignore and of a .sourceignore add to what Flux leaves out by default. In a Flux GitRepository they
+// replace it: the .sops.yaml and the workflow here are then files of the source.
+func TestSourceFiles_KeepOutWhatFluxLeavesOutByDefaultWithAnIgnoreToo(t *testing.T) {
+	tree := map[string]string{
+		"cm.yaml": sourceConfigMap(
+			"web",
+		),
+		".sops.yaml":                "creation_rules: []\n",
+		"docs/cm.yaml":              sourceConfigMap("docs"),
+		".github/workflows/ci.yaml": "on: push\n",
+		"notes/cm.yaml":             sourceConfigMap("notes"),
+	}
+	for name, ignore := range map[string]string{".sourceignore alone": "", "spec.ignore too": "/docs/\n"} {
+		t.Run(name, func(t *testing.T) {
+			tree[".sourceignore"] = "/notes/\n"
+			want := []string{"cm.yaml"}
+			if ignore == "" {
+				want = append(want, "docs/cm.yaml")
+			}
+			files, err := New(fileContents(tree), Options{}).SourceFiles("", ignore)
+			require.NoError(t, err)
+			assert.Equal(t, want, files)
+		})
+	}
 }
 
 // kustomize builds a folder from a file named Kustomization too.
@@ -242,5 +310,40 @@ func TestSourceFiles_OfAFileNamedKustomizationAreWhatItsBuildReads(t *testing.T)
 		"web/Kustomization": "resources: [cm.yaml]\n", "web/cm.yaml": sourceConfigMap("web"),
 		"web/unused.yaml": sourceConfigMap("unused"),
 	}
-	assert.Equal(t, []string{"web/Kustomization", "web/cm.yaml"}, New(fileContents(tree), Options{}).SourceFiles("web"))
+	files, err := New(fileContents(tree), Options{}).SourceFiles("web", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"web/Kustomization", "web/cm.yaml"}, files)
+}
+
+// The graph puts the objects of the folder where the FolderApplier's spec.targetNamespace does.
+func TestFolderApplier_ATargetNamespaceMovesWhatIsApplied(t *testing.T) {
+	a := folderApplier(t, "apps/web", "/apps/web/db/", "shop")
+	g := New(fileContents(sourceTree()), Options{Appliers: []Applier{a}})
+	assert.Equal(t, []string{"shop/deep", "shop/web"}, appliedNames(g, a))
+}
+
+// A change of a .sourceignore, also one above the folder, changes what is drawn as a graph built anew would be.
+func TestFolderApplier_AChangedSourceIgnoreIsDrawnAgain(t *testing.T) {
+	a := folderApplier(t, "apps/web", "", "")
+	opts := Options{Appliers: []Applier{a}}
+	before := sourceTree()
+	for _, change := range []struct{ path, content string }{
+		{".sourceignore", "/apps/web/db/\n"}, {"apps/.sourceignore", "deep/\n"}, {"apps/web/deep/.sourceignore", "*.yml\n"},
+	} {
+		after := sourceTree()
+		after[change.path] = change.content
+		was, now := fileContents(before), fileContents(after)
+		updated := New(was, opts).Apply(Diff(was, now))
+		assert.Empty(t, graphDiff(updated, New(now, opts)), change.path)
+		assert.NotEqual(t, appliedNames(New(was, opts), a), appliedNames(updated, a), change.path)
+		assert.Empty(t, graphDiff(updated.Apply(Diff(now, was)), New(was, opts)), "%s taken away", change.path)
+	}
+}
+
+// Only a FolderApplier's declaration names the files to leave out; a Flux source's spec.ignore stays a gap.
+func TestDeclaredIgnore(t *testing.T) {
+	a := folderApplier(t, "apps/web", "/docs/\n", "")
+	assert.Equal(t, "/docs/\n", DeclaredIgnore(a.Declaration))
+	assert.Empty(t, DeclaredIgnore(`{"spec":{"sourceRef":{"name":"web"}}}`))
+	assert.Empty(t, DeclaredIgnore("no declaration"))
 }

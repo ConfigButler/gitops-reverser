@@ -68,7 +68,7 @@ the old owner named in `spec.takeOverFrom`.
 ## Make folder-apply a replacement for Flux
 
 folder-apply applies a folder that GitOps Reverser writes, when asked. It has no sources, intervals, drift
-correction, Helm, `dependsOn`, health checks, hooks or notifications, and it applies to no other cluster. Its
+correction, Helm, `dependsOn`, health checks, hooks or notifications. Its
 limits are Flux's: it does not recover an apply after a crash, and it can write over an edit made during one.
 Encrypted files are opened with age keys only.
 

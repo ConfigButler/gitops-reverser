@@ -26,8 +26,9 @@ import (
 
 // RequestFiles is what a request to an applier that builds from the request carries.
 type RequestFiles struct {
-	// Path is the folder the files were read for: the applier's, as its claim last read it.
-	Path string
+	// Path is the folder the files were read for, and Ignore what was left out of it: the applier's, as its
+	// claim last read them.
+	Path, Ignore string
 	// Files holds each file's content, by slash path from the repository root.
 	Files map[string][]byte
 	// Err says why the files could not be read: the request is not sent, and the attempt is tried
@@ -45,19 +46,29 @@ var errFolderNotPublished = errors.New("the FolderApplyClaim has not read the fo
 	"applies yet")
 
 // requestFolder is what an applier that builds from the request applies: the folder, "" for the root of the
-// repository.
+// repository, and the files it leaves out (spec.ignore).
 type requestFolder struct {
-	path string
+	path, ignore string
 }
 
 // requestFolderOf is the folder a claim's applier applies, as the claim last read it: nil while it has not, and
-// for an applier that does not build from the request.
-func requestFolderOf(claim v1alpha3.ApplierClaim) *requestFolder {
+// for an applier that does not build from the request. What it leaves out is in the declaration the graph draws it
+// from, so the two are always of one reading.
+func (w *BranchWorker) requestFolderOf(claim v1alpha3.ApplierClaim) *requestFolder {
 	folderApply, ok := claim.(*v1alpha3.FolderApplyClaim)
 	if !ok || folderApply.Status.Source == nil || folderApply.Status.Source.Repository == "" {
 		return nil
 	}
-	return &requestFolder{path: cleanFolder(folderApply.Status.Source.Path)}
+	folder := &requestFolder{path: cleanFolder(folderApply.Status.Source.Path)}
+	if w.observed == nil {
+		return folder // the CLI, and tests that build a worker by hand
+	}
+	declaration, _, read := w.observed.Of(claim)
+	if !read {
+		return nil
+	}
+	folder.ignore = depgraph.DeclaredIgnore(declaration)
+	return folder
 }
 
 // cleanFolder is a folder as a slash path from the repository root, "" for the root.
@@ -75,7 +86,7 @@ func (l *branchWorkerEventLoop) requestFiles(state *applierState, commit string)
 		return &RequestFiles{Err: errFolderNotPublished}
 	}
 	files, err := l.w.sourceFiles(commit, *state.folder)
-	return &RequestFiles{Path: state.folder.path, Files: files, Err: err}
+	return &RequestFiles{Path: state.folder.path, Ignore: state.folder.ignore, Files: files, Err: err}
 }
 
 // sourceFiles are the files folder is built from at commit, with their content.
@@ -84,7 +95,11 @@ func (w *BranchWorker) sourceFiles(commit string, folder requestFolder) (map[str
 	if err != nil {
 		return nil, err
 	}
-	return w.commitFiles(commit, g.SourceFiles(folder.path))
+	paths, err := g.SourceFiles(folder.path, folder.ignore)
+	if err != nil {
+		return nil, err
+	}
+	return w.commitFiles(commit, paths)
 }
 
 // graphOf is the graph of the tree of commit, and of no other: a file the graph does not hold is one the request

@@ -259,7 +259,7 @@ func (w *BranchWorker) appliersOnBranch(ctx context.Context) ([]branchTarget, er
 			continue
 		}
 		listed = append(listed, branchTarget{
-			applierFolder: requestFolderOf(applierClaim),
+			applierFolder: w.requestFolderOf(applierClaim),
 			writers:       writers,
 			ref:           itypes.NewResourceReference(target.Name, target.Namespace),
 			uid:           target.UID,

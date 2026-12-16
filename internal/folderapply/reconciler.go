@@ -87,8 +87,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	c, err := r.clientFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil)
-	if err != nil {
+	c := own
+	if k := da.Spec.KubeConfig; k != nil {
+		cfg.Target = &Target{
+			Secret: types.NamespacedName{Namespace: req.Namespace, Name: k.SecretRef.Name}, Key: k.SecretRef.Key,
+			Reader: own, Scheme: r.Scheme,
+			Settings: r.settingsFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil),
+		}
+	} else if c, err = r.clientFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil); err != nil {
 		return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse,
 			ReasonClientNotCreated, err.Error())
 	}
@@ -121,7 +127,7 @@ func ConfigOf(da *v1alpha3.FolderApplier) Config {
 	cfg := Config{
 		Owner:      da.Namespace + "/" + da.Name,
 		Repository: da.Spec.Repository, Branch: da.Spec.Branch, Path: da.Spec.Path, Prune: da.Prunes(),
-		TakeOverFrom: da.Spec.TakeOverFrom,
+		TakeOverFrom: da.Spec.TakeOverFrom, TargetNamespace: da.Spec.TargetNamespace, Ignore: da.Spec.Ignore,
 	}
 	if da.Spec.Timeout != nil {
 		cfg.Timeout = da.Spec.Timeout.Duration
@@ -142,14 +148,7 @@ func (r *Reconciler) clientFor(namespace, name string, quiet bool) (client.Clien
 	if c, ok := r.clients[key]; ok {
 		return c, nil
 	}
-	cfg := rest.CopyConfig(r.REST)
-	if name != "" {
-		cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + namespace + ":" + name}
-	}
-	if quiet {
-		cfg.WarningHandlerWithContext = rest.NoWarnings{}
-	}
-	c, err := client.New(cfg, client.Options{Scheme: r.Scheme, Mapper: r.Mapper})
+	c, err := client.New(r.settingsFor(namespace, name, quiet), client.Options{Scheme: r.Scheme, Mapper: r.Mapper})
 	if err != nil {
 		return nil, fmt.Errorf("create the client to apply with: %w", err)
 	}
@@ -158,6 +157,18 @@ func (r *Reconciler) clientFor(namespace, name string, quiet bool) (client.Clien
 	}
 	r.clients[key] = c
 	return c, nil
+}
+
+// settingsFor is REST as the ServiceAccount name of namespace, when name is set, and quiet or not.
+func (r *Reconciler) settingsFor(namespace, name string, quiet bool) *rest.Config {
+	cfg := rest.CopyConfig(r.REST)
+	if name != "" {
+		cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + namespace + ":" + name}
+	}
+	if quiet {
+		cfg.WarningHandlerWithContext = rest.NoWarnings{}
+	}
+	return cfg
 }
 
 // setReady writes the Ready condition, leaving the rest of the status, which runs write, as it is.

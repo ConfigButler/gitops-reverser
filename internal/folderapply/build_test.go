@@ -108,7 +108,7 @@ func TestBuildFolder_BuildsAPlainFolderAsFluxDoes(t *testing.T) {
 		}, fails: "values.yaml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			objects, err := buildFolder(context.Background(), toBytes(tc.files), tc.dir, nil)
+			objects, err := buildFolder(context.Background(), toBytes(tc.files), tc.dir, "", nil)
 
 			root, at := fluxFolder(t, tc.files, tc.dir)
 			manifest, _, _, genErr := fluxkustomize.NewGenerator(root, unstructured.Unstructured{
@@ -157,7 +157,7 @@ func TestBuildFolder_NormalizesObjectsAsFluxDoes(t *testing.T) {
 		"apps/secret.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\nstringData:\n  motto: hello\n",
 		"apps/service.yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\nspec:\n  ports:\n" +
 			"    - port: 80\n",
-	}), "apps", nil)
+	}), "apps", "", nil)
 	require.NoError(t, err)
 	byKind := map[string]*unstructured.Unstructured{}
 	for _, obj := range objects {
@@ -183,7 +183,7 @@ func TestBuildFolder_RefusesAnObjectThatIsStillEncrypted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := buildFolder(context.Background(),
 				toBytes(map[string]string{"apps/a.yaml": configMapYAML("a"), "apps/x.yaml": tc.doc}),
-				"apps", nil,
+				"apps", "", nil,
 			)
 			require.ErrorIs(t, err, errEncrypted)
 			require.ErrorContains(t, err, "apps/x.yaml")
@@ -191,7 +191,61 @@ func TestBuildFolder_RefusesAnObjectThatIsStillEncrypted(t *testing.T) {
 	}
 	objects, err := buildFolder(context.Background(), toBytes(map[string]string{
 		"apps/x.yaml": "apiVersion: example.com/v1\nkind: Kitchen\nmetadata:\n  name: soup\nsops:\n  stock: true\n",
-	}), "apps", nil)
+	}), "apps", "", nil)
 	require.NoError(t, err)
 	require.Len(t, objects, 1)
+}
+
+// spec.targetNamespace puts every namespaced object in it, over what its file or the folder's kustomization says,
+// and renames a Namespace object, as Flux's does. Two objects that end up as one fail the build.
+func TestBuildFolder_PutsTheFolderInItsTargetNamespaceAsFluxDoes(t *testing.T) {
+	none := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: none}\n"
+	namespace := "apiVersion: v1\nkind: Namespace\nmetadata: {name: team-a}\n"
+	role := "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: reader}\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+		fails string
+	}{
+		{name: "a folder without a kustomization", files: map[string]string{
+			"apps/a.yaml": configMapYAML("a"), "apps/none.yaml": none, "apps/ns.yaml": namespace, "apps/role.yaml": role,
+		}, want: []string{"ClusterRole//reader", "ConfigMap/shop/a", "ConfigMap/shop/none", "Namespace//shop"}},
+		{name: "a kustomization with a namespace of its own", files: map[string]string{
+			"apps/kustomization.yaml": "namespace: theirs\n" + kustomizationYAML("a.yaml", "base"),
+			"apps/a.yaml":             configMapYAML("a"), "apps/base/kustomization.yaml": kustomizationYAML("b.yaml"),
+			"apps/base/b.yaml": none,
+		}, want: []string{"ConfigMap/shop/a", "ConfigMap/shop/none"}},
+		{name: "two objects that become one", files: map[string]string{
+			"apps/a.yaml": configMapYAML("a"), "apps/b.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n" +
+				"  name: a\n  namespace: team-b\n",
+		}, fails: "namespace transformation produces ID conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objects, err := buildFolder(context.Background(), toBytes(tc.files), "apps", "shop", nil)
+			root, at := fluxFolder(t, tc.files, "apps")
+			manifest, kfile, _, genErr := fluxkustomize.NewGenerator(root, unstructured.Unstructured{
+				Object: map[string]any{"spec": map[string]any{"targetNamespace": "shop"}},
+			}).GenerateManifest(at)
+			require.NoError(t, genErr)
+			require.NoError(t, os.WriteFile(kfile, manifest, 0o600))
+			built, fluxErr := fluxkustomize.SecureBuild(root, at, false)
+			if tc.fails != "" {
+				require.ErrorContains(t, err, tc.fails)
+				require.ErrorContains(t, fluxErr, tc.fails)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, fluxErr)
+			ours, flux := []string{}, []string{}
+			for _, o := range objects {
+				ours = append(ours, o.GetKind()+"/"+o.GetNamespace()+"/"+o.GetName())
+			}
+			for _, r := range built.Resources() {
+				flux = append(flux, r.GetKind()+"/"+r.GetNamespace()+"/"+r.GetName())
+			}
+			require.ElementsMatch(t, tc.want, ours)
+			require.ElementsMatch(t, flux, ours)
+		})
+	}
 }

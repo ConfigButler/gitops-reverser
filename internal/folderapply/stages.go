@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 
@@ -52,7 +53,12 @@ func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstruc
 			return err
 		}
 		if stage.wait {
-			set := object.UnstructuredSetToObjMetadataSet(stage.objects)
+			// Nothing was written to an object left as it is, so there is nothing to wait for.
+			written := slices.DeleteFunc(slices.Clone(stage.objects), rec.leavesAlone)
+			if len(written) == 0 {
+				continue
+			}
+			set := object.UnstructuredSetToObjMetadataSet(written)
 			if err := rm.WaitForSetWithContext(ctx, set, ssa.WaitOptions{
 				Interval: waitInterval, Timeout: r.cfg.WaitTimeout,
 			}); err != nil {
@@ -158,7 +164,7 @@ func (r *recorder) listFor(ctx context.Context, stage []*unstructured.Unstructur
 		}
 		for i := range list.Items {
 			item := &list.Items[i]
-			// kustomize puts its namespace on a custom resource it does not know to be cluster-scoped.
+			// kustomize puts spec.targetNamespace on a custom resource it does not know to be cluster-scoped.
 			// The API server leaves it out.
 			namespace := cmp.Or(item.Namespace, sc.namespace)
 			key := objectKey{group: sc.gvk.Group, kind: sc.gvk.Kind, namespace: namespace, name: item.Name}

@@ -196,7 +196,10 @@ Served by folder-apply at `/appliers/<namespace>/<name>`. A `FolderApplyClaim` i
 | `repository` | **required** | The Git repository whose folder it applies. A request for another is refused. Immutable |
 | `branch` | **required** | The branch whose commits it applies. A request for another is refused. Immutable |
 | `path` | the repository's root | The folder it applies, read as Flux reads a `Kustomization`'s `spec.path`. Immutable |
-| `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply |
+| `serviceAccountName` | the applier's own ServiceAccount | A ServiceAccount in this namespace the applier impersonates for every read and write of an apply. With `kubeConfig` and without this, it applies as the user of that kubeconfig, or the one it impersonates |
+| `kubeConfig.secretRef` | **required** | The Secret, in this namespace, that holds the kubeconfig of the cluster to apply to, and its `key`: `value`, then `value.yaml`, when omitted. Read for each apply; folder-apply's own ServiceAccount needs `get` on it. Immutable. See [another cluster](#another-cluster-speckubeconfig) |
+| `targetNamespace` | each object goes where its file says | Put every namespaced object of the folder in this namespace, as a Flux `Kustomization`'s field does. A change [moves the folder](bi-directional-folder-apply.md#move-a-folder-to-another-namespace) with the next apply. Goes with a `GitTarget`'s `serializeNamespace: false` |
+| `ignore` | `.sourceignore` files alone | Files to leave out, in the `.gitignore` format, with paths from the repository's root. See [what is left out](#what-is-left-out-specignore) |
 | `timeout` | `5m` | How long one apply may take before it fails: `10s` to `1h` |
 | `prune` | `true` | Delete the objects an earlier apply applied that the folder no longer holds, once every write succeeded. For safety it [deletes less than Flux](bi-directional-folder-apply.md#where-flux-deletes-more): never a `Namespace` or a CRD, nothing when the folder is empty, and nothing when the `FolderApplier` is deleted |
 | `takeOverFrom` | an object of another `FolderApplier` fails the apply | Other `FolderApplier`s whose objects this one may take, each as `<namespace>/<name>`. For an object that moves to this folder, until it has left the other one |
@@ -2122,7 +2125,8 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
 ([recovery](future/folder-apply-plan.md#recovery-after-a-crash)).
 
 - **Describe.** `GET {url}` answers, as JSON, `protocol: 1`, the `repository` and `branch` the
-  `FolderApplier` applies, the `path` of its folder, whether it prunes, and its last `operation`. The claim is
+  `FolderApplier` applies, the `path` of its folder, whether it prunes, its `targetNamespace`, what it
+  leaves out (`ignore`), and its last `operation`. The claim is
   `Configured` only while it answers, with `DescribeRefused`, `ProtocolNotSupported`,
   `UnsupportedSource`, `TokenNotFound` or `FolderApplyNotInstalled` otherwise, and each `GitTarget`
   naming it must write that repository and branch, inside that folder.
@@ -2151,9 +2155,11 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   commit then dropped is removed. The fields of any other manager stay, unless the installation names it
   in `folderApply.overrideManagers`. What was set through the `scale` subresource always stays, so
   `replicas` can be handed to an autoscaler by removing it from Git. Flux does the same.
-- **An apply that fails says why as a code**, in `status.operation.cause`: `BuildFailed`, `TooLarge`,
-  `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`, `StateNotStored` or
-  `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
+- **An object annotated `configbutler.ai/reconcile: disabled` is left as it is**: neither written nor
+  deleted, whether the annotation is on the object in the cluster or in Git. Edits of it are still mirrored.
+- **An apply that fails says why as a code**, in `status.operation.cause`: `KubeConfigInvalid`,
+  `BuildFailed`, `TooLarge`, `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`,
+  `StateNotStored` or `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
   [counts its runs](interpreting-metrics.md#folder-apply) by it.
 - **What the API server says of a secret is left out.** For a `Secret`, and for an object that can hold a
   decrypted value, the reason of a failure names the field and not the message, which can quote the value.
@@ -2164,7 +2170,7 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   server whose token it is, and whether RBAC lets that ServiceAccount `describe` or `apply` this
   `FolderApplier`. The chart mounts the token and grants the verbs (`folderApply.allowOperator`), so
   there is no key or `Secret` to create or rotate. The applier runs in the same cluster as GitOps
-  Reverser, and applies to that cluster.
+  Reverser, and can [apply to another one](#another-cluster-speckubeconfig).
 
 **Audit has to work, as for Flux and Argo CD.** Until the `GitTarget`'s `KubeProvider` has received
 audit facts, the `GitTarget` is `ApplierClaimReady=False`, reason `AuditRequired`, and nothing is applied
@@ -2190,7 +2196,47 @@ spec:
     name: checkout
 ```
 
-##### What is applied
+##### Another cluster (`spec.kubeConfig`)
+
+A `FolderApplier` applies to the cluster folder-apply runs in, or to the one `spec.kubeConfig` names, such as
+a [kcp workspace](kcp-workspaces.md). The claim's `kubeProviderRef` then names the `KubeProvider` of that
+cluster too: the one the `GitTarget` mirrors.
+
+```yaml
+apiVersion: configbutler.ai/v1alpha3
+kind: FolderApplier
+metadata:
+  name: shop
+  namespace: team-shop
+spec:
+  repository: https://github.com/acme/shop
+  branch: main
+  kubeConfig:
+    secretRef:
+      name: shop-workspace-applier
+  targetNamespace: storefront
+  ignore: |
+    /docs/
+```
+
+- **The kubeconfig is read for each apply**, so a renewed credential is used at once. It must hold its
+  credentials itself: one that runs a command, names a file or skips TLS verification fails the apply with
+  `KubeConfigInvalid`, as a `KubeProvider` refuses it.
+- **Its user needs** `get`, `list`, `create`, `patch` and `delete` on what the folder holds, in that cluster.
+  With `serviceAccountName` too, it needs `impersonate` on that ServiceAccount there, and the ServiceAccount
+  the rest.
+- **A kubeconfig that impersonates a user applies as that user**, with that user's rights, as in Flux.
+  `serviceAccountName` replaces it.
+- **`targetNamespace` can change, and `kubeConfig` cannot.** The inventory says in which namespace each object
+  is, so the next apply deletes the objects where they were
+  ([the steps](bi-directional-folder-apply.md#move-a-folder-to-another-namespace)). It cannot reach the objects
+  of another cluster.
+- **The rate is `--kube-api-qps` and `--kube-api-burst`**, 50 and 300 by default, as in folder-apply's own
+  cluster.
+- **What stays in folder-apply's own cluster** is the `FolderApplier`, its status, the kubeconfig and the
+  decryption key.
+
+##### What is left out (`spec.ignore`)
 
 GitOps Reverser sends the files a folder is built from, and no other:
 
@@ -2200,6 +2246,12 @@ GitOps Reverser sends the files a folder is built from, and no other:
   [generator input](../cmd/folder-apply/README.md#files-that-are-not-manifests) is among them.
 - **Without one,** every `.yaml` and `.yml` file below the folder, and what the builds of the folders below it
   read. The files Flux leaves out by default are not among them, such as `.sops.yaml` and `.github/`.
+
+`spec.ignore`, and each `.sourceignore` file of the repository, leave out more, in the `.gitignore` format.
+Use it when the folder holds YAML files that are not to be applied. Its lines add to the files left out by
+default. In a Flux `GitRepository` they replace them, and the first line you write would bring `.sops.yaml`
+back. A `kustomization.yaml` that names a file left out fails with
+`BuildFailed`. An object whose file is left out from now on has left the folder: it is pruned.
 
 ##### Encrypted files (`spec.decryption`)
 
@@ -2830,7 +2882,7 @@ section for whichever you set.
 | You want | Set | What the folder looks like |
 |---|---|---|
 | Each document to say which namespace it is in. Someone can `kubectl apply -f` the folder and land everything where it came from | `serializeNamespace: true` | every namespaced document carries `metadata.namespace` |
-| The folder to be installable into a namespace chosen at install time, by a Flux `targetNamespace`, an Argo `destination.namespace`, or a `kustomization.yaml` you wrote | `serializeNamespace: false` | no document carries `metadata.namespace`, and nothing in the folder pins one |
+| The folder to be installable into a namespace chosen at install time, by a Flux or `FolderApplier` `targetNamespace`, an Argo `destination.namespace`, or a `kustomization.yaml` you wrote | `serializeNamespace: false` | no document carries `metadata.namespace`, and nothing in the folder pins one |
 | Neither claim, because the folder is a tree of nested kustomize roots that each supply their own namespace | leave it **unset** | each document is resolved against the root governing its own path |
 
 **Question 2: does the operator maintain this folder's `kustomization.yaml`?**
@@ -2891,8 +2943,8 @@ The two explicit values are for the two shapes people declare:
 - **`true` for a flat folder applied directly.** Nothing downstream supplies a namespace, so a
   document without one is ambiguous. It also keeps the document portable: it means the same thing
   pasted anywhere.
-- **`false` for a folder whose namespace comes from outside it**: a Flux `Kustomization`'s
-  `spec.targetNamespace`, an Argo CD `Application`'s `spec.destination.namespace`, or a
+- **`false` for a folder whose namespace comes from outside it**: a Flux `Kustomization`'s or a
+  `FolderApplier`'s `spec.targetNamespace`, an Argo CD `Application`'s `spec.destination.namespace`, or a
   hand-written `kustomization.yaml` in the folder that sets `namespace:`. A root the operator
   creates never sets one.
 

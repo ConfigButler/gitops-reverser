@@ -424,7 +424,8 @@ the worker decides any retry. See [the applier claim](design/apply-trigger.md).
 builds, orders, prunes and decrypts as kustomize-controller does, and accepts the same limits. The request
 carries the files the build reads, as Git holds them, so folder-apply needs no Git credential. An encrypted
 file is sent encrypted, and folder-apply alone reads the key that opens it. GitOps Reverser proves who it is
-with its ServiceAccount token, and RBAC on the `FolderApplier` decides whether it may ask.
+with its ServiceAccount token, and RBAC on the `FolderApplier` decides whether it may ask. It applies to
+the cluster it runs in, or to the one a kubeconfig names.
 
 **One applier per object.** folder-apply writes the name of its `FolderApplier` on each object, as Flux and
 Argo CD mark theirs. An apply that meets an object of another `FolderApplier` fails and changes nothing of

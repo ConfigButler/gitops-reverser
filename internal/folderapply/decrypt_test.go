@@ -168,7 +168,7 @@ func TestBuildFolder_OpensWhatFluxOpens(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dec := decryptWith(&keySecrets{data: map[string]string{"identity.agekey": "# a comment\n" + pair.private}})
-			objects, err := buildFolder(context.Background(), toBytes(tc.files), "apps", dec)
+			objects, err := buildFolder(context.Background(), toBytes(tc.files), "apps", "", dec)
 			require.NoError(t, err)
 			require.Len(t, objects, 1)
 			require.NotContains(t, objects[0].Object, "sops")
@@ -182,7 +182,7 @@ func TestBuildFolder_OpensWhatFluxOpens(t *testing.T) {
 			require.Contains(t, value, plaintext)
 			require.True(t, dec.holds(objects[0]), "what the API server says of it is withheld")
 
-			_, err = buildFolder(context.Background(), toBytes(tc.files), "apps", decryptWith(&keySecrets{
+			_, err = buildFolder(context.Background(), toBytes(tc.files), "apps", "", decryptWith(&keySecrets{
 				data: map[string]string{"identity.agekey": newKeyPair(t).private},
 			}))
 			require.ErrorContains(t, err, "no age key of Secret team-a/sops-age opens it")
@@ -224,7 +224,7 @@ func TestBuildFolder_NamesTheFileItCannotOpen(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := buildFolder(context.Background(), toBytes(map[string]string{
 				"apps/a.yaml": configMapYAML("a"), "apps/db.sops.yaml": tc.file,
-			}), "apps", decryptWith(&tc.keys))
+			}), "apps", "", decryptWith(&tc.keys))
 			require.ErrorContains(t, err, "apps/db.sops.yaml")
 			require.ErrorContains(t, err, tc.says)
 			require.NotContains(t, err.Error(), plaintext)
@@ -246,7 +246,7 @@ func TestBuildFolder_LeavesOutWhatKustomizeSaysOfADecryptedFile(t *testing.T) {
 		"apps/kustomization.yaml": kustomizationYAML("a.yaml") + "patches: [{path: patch.yaml}]\n",
 		"apps/a.yaml":             configMapYAML("a"),
 		"apps/patch.yaml":         encryptFor(t, pair.public, "password: "+plaintext+"\n", formats.Yaml, ""),
-	}), "apps", decryptWith(&keySecrets{data: map[string]string{"identity.agekey": pair.private}}))
+	}), "apps", "", decryptWith(&keySecrets{data: map[string]string{"identity.agekey": pair.private}}))
 	require.ErrorContains(t, err, "apps/patch.yaml")
 	require.NotContains(t, err.Error(), plaintext)
 }
@@ -256,7 +256,7 @@ func TestBuildFolder_ReadsTheKeyOnceAndOnlyWhenItIsNeeded(t *testing.T) {
 	pair := newKeyPair(t)
 	keySecret := &keySecrets{data: map[string]string{"identity.agekey": pair.private}}
 	plain := map[string]string{"apps/a.yaml": configMapYAML("a")}
-	_, err := buildFolder(context.Background(), toBytes(plain), "apps", decryptWith(keySecret))
+	_, err := buildFolder(context.Background(), toBytes(plain), "apps", "", decryptWith(keySecret))
 	require.NoError(t, err)
 	require.Zero(t, keySecret.reads)
 
@@ -264,7 +264,7 @@ func TestBuildFolder_ReadsTheKeyOnceAndOnlyWhenItIsNeeded(t *testing.T) {
 		plain["apps/"+name+".yaml"] = encryptFor(t, pair.public,
 			strings.Replace(secretYAML(plaintext), "name: db", "name: "+name, 1), formats.Yaml, secretDataRegex)
 	}
-	_, err = buildFolder(context.Background(), toBytes(plain), "apps", decryptWith(keySecret))
+	_, err = buildFolder(context.Background(), toBytes(plain), "apps", "", decryptWith(keySecret))
 	require.NoError(t, err)
 	require.Equal(t, 1, keySecret.reads)
 }
@@ -277,7 +277,7 @@ func TestBuildFolder_LeavesAnObjectEncryptedThatSaysSo(t *testing.T) {
 			"    kustomize.toolkit.fluxcd.io/decrypt: disabled\nspec:\n  password: "+plaintext+"\n",
 		formats.Yaml, "^spec$")})
 	for _, dec := range []*decryptor{nil, decryptWith(&keySecrets{})} {
-		objects, err := buildFolder(context.Background(), files, "apps", dec)
+		objects, err := buildFolder(context.Background(), files, "apps", "", dec)
 		require.NoError(t, err)
 		require.Contains(t, objects[0].Object, "sops")
 		password, _, _ := unstructured.NestedString(objects[0].Object, "spec", "password")

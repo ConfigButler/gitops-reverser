@@ -29,7 +29,10 @@ const secondFolder = "team-b"
 
 // folderApplierOf declares, on target, a FolderApplyClaim of its own for a FolderApplier of the same name that
 // answered it applies target's folder, as its reconciler would publish it.
-func folderApplierOf(f *echoFixture, target string) {
+func folderApplierOf(f *echoFixture, target string) { folderApplierLeavingOut(f, target, "") }
+
+// folderApplierLeavingOut is folderApplierOf with a spec.ignore.
+func folderApplierLeavingOut(f *echoFixture, target, ignore string) {
 	f.t.Helper()
 	w := f.worker
 	if w.observed == nil {
@@ -56,7 +59,7 @@ func folderApplierOf(f *echoFixture, target string) {
 		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
 		"metadata": map[string]any{"namespace": "default", "name": target},
 		"spec": map[string]any{"path": target, "prune": true,
-			"sourceRef": map[string]any{"kind": "GitRepository", "name": target, "ignore": ""}},
+			"sourceRef": map[string]any{"kind": "GitRepository", "name": target, "ignore": ignore}},
 	})
 	require.NoError(f.t, err)
 	w.observed.Observe(claim, string(declaration), target, ApplierWriters{})
