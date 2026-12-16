@@ -95,12 +95,34 @@ burst of edits, and recovery after a restart records the cluster as it is then.
 
 **Instead:** use the API server's audit log when you need every request.
 
-## Decide who wins when Git and the cluster change one field together
+## Choose who wins when Git and the cluster change one field together
 
-There is no conflict policy: the API side wins, and only for that field. A push that reached the cluster before the
-edit was made is no conflict. See [what is still exposed](bi-directional.md#what-is-still-exposed-and-what-it-costs).
+The policy is fixed: the API wins, for the field that both sides changed. Git cannot be made to win, a conflict does
+not wait for a person, and two values are never kept side by side. A push that reached the cluster before the edit was
+made is no conflict.
 
-**Instead:** agree which side people edit for a given field.
+Another policy would have to stop an edit that the API server already accepted, or leave Git and the cluster apart until
+somebody decides. A fixed rule keeps edits fast, and it can be explained in one sentence.
+
+The rule is for an edit that is [merged by field](spec/merge-edits-by-field.md). Where
+[the whole object is written](spec/merge-edits-by-field.md#when-the-whole-object-is-still-written), the API wins for all
+of it.
+
+**Instead:** agree which side people edit for a given field, or
+[hand the field to one side](bi-directional.md#the-split-ownership-alternative).
+
+## Make an edit, its commit and its apply one transaction
+
+An edit is live when the API server accepts it, its commit follows, and an apply brings Git's version to the cluster
+after that. Between those moments the cluster and Git can differ, an apply can write an older value over an edit until
+the `Repair`, and edits of two objects are not undone together.
+
+Ruling that out would need a lock that the API server, everybody who pushes and the applier all take. Every edit would
+wait for it, and would fail while the Git host is down. See
+[what the design optimizes for](architecture.md#what-the-design-optimizes-for).
+
+**Instead:** watch the object for what is live, and use a
+[`CommitRequest`](configuration.md#commitrequest) to know when a change is in Git.
 
 ## Render or edit Helm charts
 

@@ -344,9 +344,10 @@ nothing else.
 - **A second edit to the same object before the `Repair` keeps the first.** Somebody edits field
   `a` while an apply runs, the applier writes the old `a` back, and somebody edits field `b` before
   the `Repair` has written the object. That event carries the old `a`, and only `b` changed in it, so Git
-  gets `b` beside the new `a`, and the `Repair` applies both. An object that is written whole, such as an
-  encrypted `Secret`, loses the first edit: the log line `An edit may be lost` names the object and both
-  authors, and `apply_edits_possibly_lost_total` counts it
+  gets `b` beside the new `a`, and the `Repair` applies both. Two edits of one field are another matter: the
+  second wins, and a list that does not merge by item, such as `args`, is one field. An object that is
+  written whole, such as an encrypted `Secret`, loses the first edit: the log line `An edit may be lost`
+  names the object and both authors, and `apply_edits_possibly_lost_total` counts it
   ([why audit cannot save it](facts/second-edit-before-a-repair.md)).
 - **A failed operation is decided again from scratch**, after that applier's own backoff (2 seconds
   doubling to 5 minutes), after a flush, at the tip as it is then.
@@ -416,7 +417,10 @@ write onto it again, and pushes. An edit that changed nothing writes nothing.
 
 When the API server refuses the two changes together, such as a pushed `minReplicas: 5` and an edit to
 `maxReplicas: 3`, the object goes back to the version in the cluster, in a commit that names the fields it dropped.
-`apply_merged_objects_total` counts that.
+`apply_merged_objects_total` counts that. It needs an applier that names the object it could not write, and a
+`GitTarget` that may be written: while one is suspended, Git keeps the refused object, and its applies fail until
+somebody corrects it or the `GitTarget` is resumed
+([every case](spec/merge-edits-by-field.md#when-the-api-server-refuses-the-two-together)).
 
 The whole object is still written, and wins over a push that was not applied yet, when GitOps Reverser does not know
 the version before the edit (after a start, or for a new object), for an encrypted object, and in a folder that is only
@@ -506,6 +510,8 @@ returns to `Ready=True` only after a resync covering the refused scope. The elig
   ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
 - **A push that does not fit an edit** is dropped for that object when the API server refuses the two together. The
   object goes back to the version in the cluster, and `apply_merged_objects_total{outcome="fell_back"}` counts it.
+  When the applier does not name the object, or the `GitTarget` is suspended, the refused object stays in Git and the
+  applies of the folder keep failing: the applier's own status says why.
 - **Pushes wait for the apply.** A save made during an apply is committed and reported `Committed`
   only after the apply ends and its commit is pushed.
 - **A write whose audit fact is late or missing is mirrored.** If it was the applier's, Git gets a
@@ -538,5 +544,5 @@ deployed Flux and Argo CD, each configured as those guides say; `task test-e2e-b
 it, and the [corner specification](spec/e2e-bi-directional-corner.md) describes the setup.
 
 **No spec tests simultaneous writes to one field from both sides**, because the outcome depends on
-an arrival order the corner does not control. The replay is covered; a conflict policy is not,
-because there is not one.
+an arrival order the corner does not control. The replay is covered, and so is the fixed rule that the API
+wins; there is [no other policy to choose](what-we-do-not-do.md#choose-who-wins-when-git-and-the-cluster-change-one-field-together).

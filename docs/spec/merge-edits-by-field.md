@@ -15,9 +15,41 @@ Reverser writes only what the edit changed:
    [counted](#when-the-api-server-refuses-the-two-together).
 
 **The promise:** in a folder that is applied back, an edit changes in Git only the fields it changed in the cluster.
-It holds while GitOps Reverser has followed the object without a gap and the document can be merged. In every other
-case the whole object is written, and a change can still be lost:
+It holds when three things are true:
+
+- **GitOps Reverser has followed the object without a gap,** so it knows the version before the edit.
+- **The document can be merged.** An encrypted one cannot.
+- **The audit facts arrive in time.** They tell the writes of Flux or Argo CD from edits. When the fact of such a write
+  is late or missing, it looks like an edit that sets the older values back, and Git gets them
+  ([why that is accepted](../what-we-do-not-do.md#keep-an-applys-edits-safe-when-an-audit-fact-does-not-arrive)).
+  folder-apply lists its own writes.
+
+Without the first two, the whole object is written, and a change can still be lost:
 [the full list](#when-the-whole-object-is-still-written).
+
+## Design choices and limits
+
+This is built for configuration that people and programs edit through an API, and it
+[puts speed, ease of use and truth before a guarantee for every race](../architecture.md#what-the-design-optimizes-for).
+
+| We chose this | Why |
+|---|---|
+| The API wins when both sides changed one field | One rule that needs no person and no waiting |
+| What an edit changed is what the watch shows: the object before it and after it, with what admission webhooks and defaults made of it | It is what the API server stored. What somebody meant cannot be seen |
+| A list merges by item only when its type declares that, and a map that is declared atomic is one value | [Kubernetes declares both](#lists), and guessing would break some of them |
+| Two changes that each were fine can be wrong together. Only a refusal by the API server is put back | Whether a configuration works is for the API server, health checks and people to say |
+| Each object is merged and put back on its own | Kubernetes has no transaction over objects |
+
+| A limit today | What it costs |
+|---|---|
+| Encrypted objects are [written whole](#when-the-whole-object-is-still-written) | A push to the same `Secret` that is not applied yet can be undone, and so can an edit that an apply wrote over |
+| [A restart](#after-a-restart) or a gap in the watch loses the version before | The same, for the objects that differ at that moment |
+| A schema that cannot be read makes every list one value | The API's list wins as a whole until it can be read |
+| In one commit window, [a pushed item can land in another place](#several-edits-in-one-commit-window) | Order can matter, for init containers and environment variables |
+
+Two things remain possible with all of this in place. **The cluster can run an older value for a moment,** when an apply
+writes over an edit, until the `Repair`. And **what is put back or written whole can take a good change with it,** which
+then has to be made again. Its commit is in the history.
 
 ## What it fixes
 
@@ -36,18 +68,25 @@ even need an apply to go wrong: it can happen with every push to an object that 
 
 ### What the commits look like
 
-**Every edit in the Kubernetes API ends up in an ordinary commit by the person who made it.** In the first row,
-Alice's commit sets `a2` and Bob's commit sets `b2`. With whole objects, Bob's commit also takes `a2` away, under his
-name.
+**Edits in the Kubernetes API end up in ordinary commits by the people who made them.** A commit holds what its author
+changed in one [commit window](../configuration.md#the-commit-window-speccommitwindow), as the API server
+stored it. In the first row, Alice's commit sets `a2` and Bob's commit sets `b2`. With whole objects, Bob's commit also
+takes `a2` away, under his name.
 
 - **The apply's own write gets no commit.** It holds older values from Git, so writing it to Git is how `a2` would
   be lost. GitOps Reverser does remember it, and compares Bob's edit with it. That is how it knows that Bob changed
   only `b`.
-- **There is no special message for a merge.** The commit holds exactly what its author changed, so it needs no
-  explanation. A push that was kept is an earlier commit, with its own author. Alice and Bob have done what two people
+- **Not every edit has a commit of its own.** Several edits in one window become one commit that holds the last value of
+  each field. An edit that leaves Git as it is has none. An edit whose author is not known in time is committed under
+  [an unknown author](attribution.md), and a commit that [writes the whole object](#when-the-whole-object-is-still-written)
+  can also hold values that its author did not touch.
+- **There is no special message for a merge.** The commit holds its author's changes and nothing of the push, so it needs
+  no explanation. A push that was kept is an earlier commit, with its own author. Alice and Bob have done what two people
   do who commit to the same file.
 - **The log says it.** When Git held other values in the fields that were kept, the object in Git was never in the
-  cluster in that form. The worker logs the object and those fields, as `keptFromGit`.
+  cluster in that form. The worker logs the object and those fields, as `keptFromGit`. A list of which Git has only
+  another order counts too, as `spec.initContainers (order)`. Two spellings of one quantity, such as `1` and `1000m`, do
+  not, and only where the type declares a quantity: in a `ConfigMap` they are two texts.
 
 ## When the API server refuses the two together
 
@@ -74,7 +113,11 @@ whole. It does so for an object that was merged and that the applier names as re
   `applied` or `fell_back`. Alert on `fell_back`, and compare it with `written` to see how rare it is.
 
 The applier names the object in its own way: Flux in the `Ready` message of the `Kustomization`, Argo CD in the sync's
-result of each resource, and folder-apply in the reason of the run. An error that names no object is not acted on.
+result of each resource, and folder-apply in the reason of the run. An error that names no object is not acted on. Flux
+does not name the API group, so when two merged objects differ in nothing else, neither is put back.
+
+Two `GitTarget`s can hold one object, each in its own folder. What is refused or fails in one of them changes nothing for
+the other.
 
 What goes back is the whole object, so what is dropped can also be an earlier edit that the applier had written over.
 The commit names that field too, and the edit's own commit is in the history.
@@ -128,10 +171,25 @@ version of the window is not the same, and it is wrong in two ways:
 - **An apply between two edits would hide the first.** Alice sets `a2`, an apply writes `a1` back, and Alice sets `b2`.
   Comparing the first version with the last shows only `b2`, and `a2` is lost.
 
-So where a commit window ends does not decide what Git holds. The window does not need to keep every version: for each
-field that changed, the last value is enough. [A test](../../internal/fieldmerge/property_test.go) checks that this gives
-the same as putting the edits on Git one by one. Only where an item goes can differ, when Git has items or an order of
-its own.
+So where a commit window ends does not decide which fields and items Git holds. The window does not need to keep every
+version: for each field that changed, the last value is enough. [A test](../../internal/fieldmerge/property_test.go)
+checks that this gives the same as putting the edits on Git one by one.
+
+**The place of a pushed item is the exception.** The test leaves order out when there is a push, because an item that
+only Git has goes after the item that it follows, and that one can move or go:
+
+| | Init containers |
+|---|---|
+| The cluster | `a`, `b` |
+| Git, with a push that is not applied yet | `a`, `x`, `b` |
+| The edits: first the order `b`, `a`, and then `a` is removed | `b` |
+| Git, when each edit has a commit of its own | `b`, `x` |
+| Git, when one window holds both | `x`, `b` |
+
+The API's own items are in the API's order either way, and nothing is lost. But `x` runs before `b` in one case and after
+it in the other. It takes a push that is not applied yet, a new order and a removal in one window, and nothing in the API
+says where `x` belongs. The log names `x` as kept from Git. When the place of an item matters, look at the file after
+such an edit, or change the order in Git.
 
 One case writes nothing: when the edits end at what Git already holds, there is nothing to commit. A push that is
 found only after that is kept.
@@ -233,8 +291,8 @@ to survive a restart. That belongs to the work on [restarts](../architecture.md#
   as a quota that is full. The push then has to be made again. The commit and the log name it. An API server that gives
   no answer, or fails itself, refuses nothing, and neither does an admission webhook that cannot be called.
 - **A field that a push removed** is not seen as a difference, because a file usually leaves out what the API server
-  fills in. Items of a keyed list are. So an object that is refused only since a push removed a plain field is not put
-  back.
+  fills in. Items of a keyed list, and their order, are. So an object that is refused only since a push removed a
+  plain field is not put back.
 - **Setting the old value on purpose is not seen.** If Bob finds `a1` and saves `a1`, nothing changed for Kubernetes.
   Git keeps `a2`, and the `Repair` brings it back.
 - **An apply that keeps failing.** Snapshots wait for it for 5 minutes at most. Then one is used anyway, and
@@ -248,7 +306,8 @@ to survive a restart. That belongs to the work on [restarts](../architecture.md#
 
 - [`fieldmerge_test.go`](../../internal/fieldmerge/fieldmerge_test.go) has a case for every rule of
   [maps](#fields-and-maps) and [lists](#lists). [`property_test.go`](../../internal/fieldmerge/property_test.go) checks
-  thousands of random `Deployment`s with the declarations of a real API server, also against `structured-merge-diff`, the
+  thousands of random `Deployment`s with the declarations of a real API server (the order of items only when nothing was
+  pushed), also against `structured-merge-diff`, the
   library behind server-side apply, where the rules are the same.
 - [`merge_edits_test.go`](../../internal/git/merge_edits_test.go) and
   [`merged_objects_test.go`](../../internal/git/merged_objects_test.go) run the branch worker with a Git server, one test

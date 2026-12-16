@@ -10,7 +10,8 @@ exception: the worker fetches that new base and replays the writes it has not ye
 
 **The short version.** In a folder that is only mirrored, a captured object, meaning the live resource as the
 watch saw it, is the complete desired content of the YAML document that holds it. In a folder that is
-applied back, an edit writes the fields it changed, and every other field keeps what Git says
+applied back, an edit writes the fields it changed, and every other field keeps what Git says. An encrypted object,
+and one whose version before the edit is not known, are still written whole
 ([how an edit merges](spec/merge-edits-by-field.md)). Where an API change and a Git change reach the same
 field, the API wins. There is no conflict state to clear, and a branch that someone else moved costs a
 replay within the three-attempt cycle.
