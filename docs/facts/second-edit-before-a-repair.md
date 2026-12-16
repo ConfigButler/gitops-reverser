@@ -7,7 +7,8 @@ runs, the applier writes its older value over the edit, and the object is edited
 the first edit back. Git and the cluster then agree, on the older value.
 
 **Audit does its job here: it names the right author for every write.** What gets lost is a value. The
-second edit is somebody's own edit, and the object it leaves behind contains the applier's older value. Audit says whose version it is. It does not say which fields that person meant to change.
+second edit is somebody's own edit, and the object it leaves behind contains the applier's older value. Audit
+says whose version it is. It does not say which fields that person meant to change.
 
 ## What happens, write by write
 
