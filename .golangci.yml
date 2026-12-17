@@ -165,9 +165,9 @@ linters:
           files:
             - "**/internal/folderapply/**"
             - "**/cmd/folder-apply/**"
-          # Of this module only its own packages, the renderer, the field merge and the kubeconfig check it
-          # shares, and the API types. Tests too: they move with the code. Lax: what neither list names is
-          # allowed, and allow wins over a shorter deny.
+          # Of this module only its own packages, the renderer, the field merge, the kubeconfig check and
+          # what Git holds of an object, which it shares, and the API types. Tests too: they move with the
+          # code. Lax: what neither list names is allowed, and allow wins over a shorter deny.
           list-mode: lax
           allow:
             - github.com/ConfigButler/gitops-reverser/api/v1alpha3
@@ -176,6 +176,7 @@ linters:
             - github.com/ConfigButler/gitops-reverser/internal/git/manifestedit$
             - github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer$
             - github.com/ConfigButler/gitops-reverser/internal/kubeconfig$
+            - github.com/ConfigButler/gitops-reverser/internal/sanitize$
           deny:
             - pkg: github.com/ConfigButler/gitops-reverser
               desc: folder-apply imports nothing of the operator's; it builds from the request's files

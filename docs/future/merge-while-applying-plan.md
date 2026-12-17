@@ -262,7 +262,8 @@ Alert on `edited` and `refused` deletions: somebody thinks that an object is gon
 | Somebody pushes a correction of an edit while an earlier push is still not applied | The API's value wins, also when the push is newer |
 | GitOps Reverser restarts with a push that is not applied | `known` is gone, and the cluster's version wins as a whole, as today |
 | The file and the watch use another `apiVersion` | No merge: Git's version is written, as today |
-| The folder did not build before the push | Nobody can tell what the push changed. Git's version is written, as today |
+| An encrypted custom resource gets a value for a field that had its default until now | The default wins: it looks like an edit, since the file did not hold it, and GitOps Reverser keeps no other version of an encrypted object. `kept` names the field |
+| The folder did not build before the push, or its files cannot be decrypted any more | Nobody can tell what the push changed. Git's version is written, as today |
 | GitOps Reverser does not follow a type that is in the folder | Git's version is written, as today: no edit of it would reach Git |
 | An object changes faster than folder-apply can write | The apply fails after three retries, and is asked again |
 | Two changes are accepted together and do not work together | Nothing notices, as today |

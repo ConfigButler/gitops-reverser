@@ -19,6 +19,7 @@ import (
 
 	"github.com/ConfigButler/gitops-reverser/internal/fieldmerge"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
+	"github.com/ConfigButler/gitops-reverser/internal/sanitize"
 )
 
 // A request that says what its push changed (protocol.Request.Before) has that change merged into the objects as they
@@ -54,6 +55,8 @@ type change struct {
 	before []byte
 	// base is the last version in the cluster that Git had too, as JSON. Nil for a removed object that is not followed.
 	base []byte
+	// fromFile says base is the file's, which does not hold what the API server filled in.
+	fromFile bool
 	// apiVersion is that of base, for an object that the push removed.
 	apiVersion string
 	// uid is the object's in the cluster, when it was there; empty when nobody saw it there.
@@ -96,7 +99,7 @@ type lastKnown struct {
 	encrypted func(client.Object) bool
 }
 
-// changeOf is the push's change of obj, which the folder had as was before. It is nil for an object that is not merged:
+// changeOf is the push's change of obj, which the folder had as was before, nil for an object it did not have. It is nil for an object that is not merged:
 // it is not followed, or the versions are of two apiVersions.
 func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change {
 	key := keyOf(obj)
@@ -105,10 +108,14 @@ func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change 
 		// kustomize puts spec.targetNamespace on a custom resource it does not know to be cluster-scoped.
 		k, followed = l.objects[objectKey{group: key.group, kind: key.kind, name: key.name}]
 	}
-	c := &change{before: was, uid: cmp.Or(k.uid, l.uids[key]), base: k.raw}
+	c := &change{before: was, uid: k.uid, base: k.raw}
+	if was != nil {
+		// The inventory can still list one that left the folder before, and it may be long gone.
+		c.uid = cmp.Or(c.uid, l.uids[key])
+	}
 	switch {
 	case l.encrypted(obj) && !k.whole:
-		if c.base = was; was == nil {
+		if c.base, c.fromFile = was, true; was == nil {
 			c.base = []byte("{}")
 		}
 	case !followed, k.apiVersion != obj.GetAPIVersion():
@@ -217,8 +224,8 @@ func (c *change) merge(after, live map[string]any, d *fieldmerge.Declaration) (m
 }
 
 // edited reports whether somebody changed an object that the push removed, since the version that Git had too. What
-// Git never holds is no edit: the status, the owner references, and what a controller notes in an annotation.
-func (c *change) edited(live *unstructured.Unstructured) (bool, error) {
+// Git never holds is no edit, such as the status, and what a controller notes in an annotation.
+func (p *push) edited(ctx context.Context, c *change, live *unstructured.Unstructured) (bool, error) {
 	if c.base == nil {
 		return false, nil
 	}
@@ -229,7 +236,16 @@ func (c *change) edited(live *unstructured.Unstructured) (bool, error) {
 	if v := base.GetResourceVersion(); v != "" && v == live.GetResourceVersion() {
 		return false, nil
 	}
-	return !apiequality.Semantic.DeepEqual(inGit(base.Object), inGit(live.Object)), nil
+	was, is := inGit(base), inGit(live)
+	if !c.fromFile || isSecret(live) {
+		return !apiequality.Semantic.DeepEqual(was, is), nil
+	}
+	// The file does not hold what the API server filled in, so only what it does hold can be compared.
+	d, err := p.declared(ctx, live)
+	if err != nil {
+		return false, err
+	}
+	return len(fieldmerge.Kept(was, is, d)) > 0, nil
 }
 
 // serverFields are the fields of an object's metadata that only the API server sets.
@@ -261,26 +277,13 @@ func contentOfJSON(raw []byte) (map[string]any, error) {
 	return contentOf(u.Object), nil
 }
 
-// inGit is the part of an object that its file can hold, to compare two versions by.
-func inGit(object map[string]any) map[string]any {
-	out := contentOf((&unstructured.Unstructured{Object: object}).DeepCopy().Object)
-	u := &unstructured.Unstructured{Object: out}
-	annotations := u.GetAnnotations()
-	for _, noted := range []string{protocol.OwnerAnnotation, "deployment.kubernetes.io/revision",
-		"control-plane.alpha.kubernetes.io/leader"} {
-		delete(annotations, noted)
+// inGit is what GitOps Reverser would write of an object to Git.
+func inGit(u *unstructured.Unstructured) map[string]any {
+	out := sanitize.Sanitize(u)
+	if isSecret(u) && out.Object["type"] == nil {
+		out.Object["type"] = "Opaque" // its file may leave it out
 	}
-	labels := u.GetLabels()
-	delete(out, "metadata")
-	for name, values := range map[string]map[string]string{"annotations": annotations, "labels": labels} {
-		if len(values) > 0 {
-			out[name+" of the metadata"] = values
-		}
-	}
-	if isSecret(u) && out["type"] == nil {
-		out["type"] = "Opaque" // its file may leave it out
-	}
-	return out
+	return out.Object
 }
 
 // applyChange sends the merge of c into u as it was last read, at that version, and answers nothing when that changes

@@ -346,6 +346,38 @@ func TestPush_ThatAddsAnObjectCreatesIt(t *testing.T) {
 	require.Equal(t, "test/web", live.GetAnnotations()[protocol.OwnerAnnotation])
 }
 
+// Somebody deleted the object through the API, and GitOps Reverser its file. The inventory still lists the object, and
+// that is no reason to leave it out when a push adds it again.
+func TestPush_ThatAddsAnObjectAgainAfterItWasDeletedCreatesIt(t *testing.T) {
+	for name, a := range map[string]string{"a ConfigMap": configMapOf("a", "a: '1'"), "a Secret": secret("a: b")} {
+		t.Run(name, func(t *testing.T) {
+			p := inSync(t, map[string]string{"a": a})
+			p.deletes(a)
+			p.git = p.folder(nil)
+			if p.known["a"] != nil {
+				p.known["a"] = p.object("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n")
+			}
+			run := p.push(map[string]string{"a": a})
+			p.succeeds(run)
+			require.Len(t, run.Written, 1)
+			require.NotNil(t, p.get(a))
+		})
+	}
+}
+
+// The inventory is stored in the FolderApplier's status, so what is gone may not stay in it.
+func TestPush_ForgetsAnObjectThatIsGoneFromGitAndTheCluster(t *testing.T) {
+	a, b := configMapOf("a", "a: '1'"), configMapOf("b", "b: '1'")
+	p := inSync(t, map[string]string{"a": a, "b": b})
+	p.deletes(a)
+	p.git = p.folder(map[string]string{"b": b})
+	p.succeeds(p.push(map[string]string{"b": configMapOf("b", "b: '9'")}))
+	st, err := p.store.Load(context.Background())
+	require.NoError(t, err)
+	require.Len(t, st.Inventory, 1)
+	require.Equal(t, "b", st.Inventory[0].Name)
+}
+
 // Somebody makes the same object through the API before the push is applied, or while it is.
 func TestPush_ThatAddsAnObjectSomebodyMadeAsWellKeepsBoth(t *testing.T) {
 	b := configMapOf("b", "a: '9', b: '9'")
@@ -720,10 +752,95 @@ func TestPush_ToAnEncryptedSecretKeepsAnEdit(t *testing.T) {
 	}
 }
 
-// A path can name an item of a list by its value, which is left out for an object that can hold a decrypted one.
+// Nothing in the request says which Secret it was: the inventory does.
+func TestPush_ToASecretThatWasDeletedOrMadeAgainLeavesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		again  bool
+		reason protocol.KeptReason
+	}{
+		"deleted": {reason: protocol.KeptDeleted}, "made again": {again: true, reason: protocol.KeptRecreated},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := inSync(t, map[string]string{"db": secret("a: b")})
+			p.deletes(secret(""))
+			if tc.again {
+				p.creates(secret("c: d"))
+			}
+			run := p.push(map[string]string{"db": secret("a: x")})
+			p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "Secret", Name: "db"},
+				Reason: tc.reason})
+			require.Empty(t, run.Written)
+		})
+	}
+}
+
+// What kubectl and kcp note on an object is never in its file, so it is no edit.
+func TestPush_ThatDeletesASecretWithAnnotationsThatGitNeverHolds(t *testing.T) {
+	p := inSync(t, map[string]string{"db": secret("a: b")})
+	for _, name := range []string{"kubectl.kubernetes.io/last-applied-configuration", "kcp.io/cluster"} {
+		p.edits(secret(""), "x", "metadata", "annotations", name)
+	}
+	run := p.push(nil)
+	p.succeeds(run)
+	require.Len(t, run.Deleted, 1)
+}
+
+// The file does not hold what the API server filled in, and there is no other version to compare with.
+func TestPush_ThatDeletesAnEncryptedCustomResource(t *testing.T) {
+	serveMenus(t)
+	pair := newKeyPair(t)
+	lunch := menu("", "{name: soup, price: 4}", "name: Jan")
+	for name, tc := range map[string]struct {
+		edit    func(p *pushed)
+		deleted int
+		kept    []protocol.Kept
+	}{
+		"that nobody edited": {edit: func(*pushed) {}, deleted: 1},
+		"that was edited": {
+			edit: func(p *pushed) { p.edits(lunch, "Piet", "spec", "supplier", "name") },
+			kept: []protocol.Kept{{Object: protocol.ObjectRef{
+				APIVersion: "test.configbutler.ai/v1", Kind: "Menu", Name: "lunch"}, Reason: protocol.KeptNotDeleted}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &pushed{fixture: newFixture(t, testNamespace, true), faults: &faults{}}
+			p.withFaults(p.faults)
+			p.decrypting(pair.private)
+			p.git = p.folder(map[string]string{"lunch": encryptFor(t, pair.public, lunch, formats.Yaml, "^spec$")})
+			require.Equal(t, protocol.PhaseSucceeded, p.run(p.git).Phase)
+			tc.edit(p)
+			run := p.push(nil)
+			p.succeeds(run, tc.kept...)
+			require.Len(t, run.Deleted, tc.deleted)
+		})
+	}
+}
+
+// A path names an item of a list by its value, which is left out for an object that can hold a decrypted one.
 func TestPush_NamesNoItemOfAnObjectThatWasDecrypted(t *testing.T) {
-	require.Equal(t, []string{"data.password", "spec.hosts"},
-		withoutItems([]string{"data.password", "spec.hosts[" + plaintext + "]", "spec.hosts[other]"}))
+	serveMenus(t)
+	pair := newKeyPair(t)
+	lunch := func(price int) string {
+		return menu(
+			"",
+			fmt.Sprintf("{name: %s, price: %d}, {name: pie, price: %d}", plaintext, price, price),
+			"name: Jan",
+		)
+	}
+	encrypted := func(price int) string {
+		return encryptFor(t, pair.public, lunch(price), formats.Yaml, "^spec$")
+	}
+	p := &pushed{fixture: newFixture(t, testNamespace, true), faults: &faults{}}
+	p.withFaults(p.faults)
+	p.decrypting(pair.private)
+	p.git = p.folder(map[string]string{"lunch": encrypted(4)})
+	require.Equal(t, protocol.PhaseSucceeded, p.run(p.git).Phase)
+
+	p.edits(lunch(0), []any{map[string]any{"name": plaintext, "price": int64(5)},
+		map[string]any{"name": "pie", "price": int64(5)}}, "spec", "dishes")
+	run := p.push(map[string]string{"lunch": encrypted(9)})
+	p.succeeds(run, keptFields("test.configbutler.ai/v1", "Menu", "lunch", "spec.dishes"))
+	require.NotContains(t, p.says(run), plaintext)
 }
 
 func menu(currency, dishes, supplier string) string {
@@ -738,14 +855,7 @@ func menu(currency, dishes, supplier string) string {
 
 // A custom resource merges as its CRD declares: the dishes by name, and the supplier as one value.
 func TestPush_ToACustomResourceMergesAsItsTypeDeclares(t *testing.T) {
-	crd := fromFile(t, "testdata/menu-crd.yaml")
-	require.NoError(t, shared.client.Create(context.Background(), crd))
-	t.Cleanup(func() { _ = shared.client.Delete(context.Background(), crd) })
-	require.Eventually(t, func() bool {
-		_, err := shared.client.RESTMapper().RESTMapping(schema.GroupKind{Group: "test.configbutler.ai", Kind: "Menu"})
-		return !meta.IsNoMatchError(err) && menusAreDeclared(t)
-	}, testWait, testPoll)
-
+	serveMenus(t)
 	lunch := menu("", "{name: soup, price: 4}, {name: pie, price: 6}", "name: Jan, city: Delft")
 	p := inSync(t, map[string]string{"lunch": lunch})
 	p.edits(lunch, []any{
@@ -778,6 +888,17 @@ func TestPush_ToAClusterScopedCustomResourceFindsItsKnownVersion(t *testing.T) {
 	c := lastKnown{objects: known, encrypted: isSecret}.changeOf(inFolder, nil)
 	require.NotNil(t, c)
 	require.Equal(t, "u1", c.uid)
+}
+
+// serveMenus has the API server serve the type of testdata/menu-crd.yaml, for the rest of the package's tests.
+func serveMenus(t *testing.T) {
+	t.Helper()
+	require.NoError(t, client.IgnoreAlreadyExists(
+		shared.client.Create(context.Background(), fromFile(t, "testdata/menu-crd.yaml"))))
+	require.Eventually(t, func() bool {
+		_, err := shared.client.RESTMapper().RESTMapping(schema.GroupKind{Group: "test.configbutler.ai", Kind: "Menu"})
+		return !meta.IsNoMatchError(err) && menusAreDeclared(t)
+	}, testWait, testPoll)
 }
 
 func menusAreDeclared(t *testing.T) bool {
