@@ -191,7 +191,7 @@ func TestProcess_RefusesARequestForAnotherFolderOrWithoutItsFiles(t *testing.T) 
 		return resp.StatusCode
 	}
 	for name, changes := range map[string]map[string]any{
-		"another protocol":   {"protocol": 2},
+		"another protocol":   {"protocol": protocol.Version - 1},
 		"another repository": {"repository": "https://git.example/other.git"},
 		"another branch":     {"branch": "other"},
 		"another folder":     {"path": "apps/other"},

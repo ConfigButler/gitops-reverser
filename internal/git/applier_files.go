@@ -36,10 +36,6 @@ type RequestFiles struct {
 	Err error
 }
 
-// maxRequestFileBytes bounds the files one request carries: base64 adds a third to them, and their paths and
-// the rest of the request take a little of protocol.MaxRequestBytes too.
-const maxRequestFileBytes = protocol.MaxRequestBytes / 4 * 3 / 10 * 9
-
 // errFolderNotPublished is a FolderApplyClaim whose reconciler has not read the folder its
 // FolderApplier applies yet, since this process started.
 var errFolderNotPublished = errors.New("the FolderApplyClaim has not read the folder its FolderApplier " +
@@ -151,7 +147,7 @@ func (w *BranchWorker) graphOf(commit string) (*depgraph.Graph, error) {
 }
 
 // commitFiles reads paths from commit. It fails when commit does not hold one of them, and once they hold more
-// than maxRequestFileBytes.
+// than protocol.MaxFileBytes.
 func (w *BranchWorker) commitFiles(commit string, paths []string) (map[string][]byte, error) {
 	repo, err := gogit.PlainOpen(w.repoPath())
 	if err != nil {
@@ -162,7 +158,7 @@ func (w *BranchWorker) commitFiles(commit string, paths []string) (map[string][]
 	if err != nil {
 		return nil, fmt.Errorf("read the tree of %s: %w", short(commit), err)
 	}
-	reader := &budgetedReader{limit: maxRequestFileBytes, out: map[string][]byte{}}
+	reader := &budgetedReader{limit: protocol.MaxFileBytes, out: map[string][]byte{}}
 	for _, p := range paths {
 		f, err := root.File(p)
 		if err != nil {

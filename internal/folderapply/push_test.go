@@ -1,0 +1,790 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package folderapply
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/getsops/sops/v3/cmd/sops/formats"
+	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
+)
+
+// A request that says what its push changed has that merged into the objects there are: an edit made through the
+// Kubernetes API is never written over.
+
+const testNamespace = "shop"
+
+// pushed is a folder of one kind of object before a push and after it, in a namespace of its own.
+type pushed struct {
+	*fixture
+
+	faults *faults
+	git    map[string]string
+	// known is what the operator would send: each object as it was when Git had the same.
+	known map[string]*unstructured.Unstructured
+}
+
+// inSync is a folder that was applied: the cluster has what Git has.
+func inSync(t *testing.T, files map[string]string) *pushed {
+	t.Helper()
+	p := &pushed{fixture: newFixture(t, testNamespace, true), faults: &faults{}}
+	p.git = p.folder(files)
+	p.withFaults(p.faults)
+	run := p.run(p.git)
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	p.known = map[string]*unstructured.Unstructured{}
+	for name, content := range files {
+		p.gitHasTheClusters(name, content)
+	}
+	return p
+}
+
+// folder is the fixture's folder with manifests in it, by object name.
+func (p *pushed) folder(manifests map[string]string) map[string]string {
+	names := slices.Sorted(maps.Keys(manifests))
+	files := map[string]string{}
+	for i, name := range names {
+		names[i] = name + ".yaml"
+		files["apps/web/"+names[i]] = manifests[name]
+	}
+	files["apps/web/kustomization.yaml"] = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n" +
+		"namespace: " + p.ns + "\nresources: [" + strings.Join(names, ", ") + "]\n"
+	return files
+}
+
+// gitHasTheClusters notes that Git has the named object as the cluster has it now. Content is any manifest of it.
+func (p *pushed) gitHasTheClusters(name, content string) {
+	p.t.Helper()
+	if strings.Contains(content, "kind: Secret") {
+		return // GitOps Reverser keeps none
+	}
+	p.known[name] = p.get(content)
+}
+
+// get reads the object a manifest describes; nil when it is not there.
+func (p *pushed) get(content string) *unstructured.Unstructured {
+	p.t.Helper()
+	u := p.object(content)
+	err := p.env.client.Get(context.Background(), client.ObjectKeyFromObject(u), u)
+	if client.IgnoreNotFound(err) != nil {
+		require.NoError(p.t, err)
+	}
+	if err != nil {
+		return nil
+	}
+	return u
+}
+
+func (p *pushed) object(content string) *unstructured.Unstructured {
+	p.t.Helper()
+	u := &unstructured.Unstructured{Object: fromYAML(p.t, content)}
+	u.SetNamespace(p.ns)
+	return u
+}
+
+// edits changes the object a manifest describes through the API, as kubectl does.
+func (p *pushed) edits(content string, value any, path ...string) {
+	p.t.Helper()
+	u := p.get(content)
+	require.NoError(p.t, unstructured.SetNestedField(u.Object, value, path...))
+	require.NoError(p.t, p.env.client.Update(context.Background(), u, client.FieldOwner("kubectl-edit")))
+}
+
+func (p *pushed) deletes(content string) {
+	p.t.Helper()
+	require.NoError(p.t, p.env.client.Delete(context.Background(), p.object(content)))
+}
+
+func (p *pushed) creates(content string) {
+	p.t.Helper()
+	require.NoError(p.t, p.env.client.Create(context.Background(), p.object(content), client.FieldOwner("kubectl")))
+}
+
+// push has the applier apply a commit that makes the folder hold manifests, with what it changed. Git has them then.
+func (p *pushed) push(manifests map[string]string) protocol.Run {
+	p.t.Helper()
+	after := p.folder(manifests)
+	run, err := p.applier.Run(context.Background(), p.pushRequest(after), nil)
+	require.NoError(p.t, err)
+	p.git = after
+	return run
+}
+
+func (p *pushed) pushRequest(after map[string]string) protocol.Request {
+	p.t.Helper()
+	req := p.request(after)
+	req.Before = map[string][]byte{}
+	for path, content := range p.git {
+		if now, held := after[path]; !held || now != content {
+			req.Before[path] = []byte(content)
+		}
+	}
+	for path := range after {
+		if _, had := p.git[path]; !had {
+			req.Before[path] = nil
+		}
+	}
+	for name, known := range p.known {
+		if known == nil {
+			continue
+		}
+		if _, touched := req.Before["apps/web/"+name+".yaml"]; !touched {
+			continue
+		}
+		sent := known.DeepCopy()
+		sent.SetManagedFields(nil)
+		unstructured.RemoveNestedField(sent.Object, "status")
+		raw, err := json.Marshal(sent.Object)
+		require.NoError(p.t, err)
+		req.Known = append(req.Known, raw)
+	}
+	// As over HTTP: null and an empty object are not the same.
+	raw, err := json.Marshal(req)
+	require.NoError(p.t, err)
+	var sent protocol.Request
+	require.NoError(p.t, json.Unmarshal(raw, &sent))
+	return sent
+}
+
+func (p *pushed) succeeds(run protocol.Run, kept ...protocol.Kept) {
+	p.t.Helper()
+	require.Equal(p.t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	for i := range kept {
+		kept[i].Object.Namespace = p.ns
+	}
+	require.Equal(p.t, kept, run.Kept)
+}
+
+// keptFields is an object where an edit won in those fields.
+func keptFields(apiVersion, kind, name string, fields ...string) protocol.Kept {
+	return protocol.Kept{Object: protocol.ObjectRef{APIVersion: apiVersion, Kind: kind, Name: name},
+		Reason: protocol.KeptFieldsEdited, Fields: fields}
+}
+
+func fromYAML(t *testing.T, content string) map[string]any {
+	t.Helper()
+	u := &unstructured.Unstructured{}
+	raw, err := yaml.YAMLToJSON([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, u.UnmarshalJSON(raw))
+	return u.Object
+}
+
+func configMapOf(name, data string) string {
+	return fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s}\ndata: {%s}\n", name, data)
+}
+
+func deployment(image, rest string) string {
+	return fmt.Sprintf(`apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  %s
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: web
+          image: %s
+          env: [{name: COLOR, value: blue}]
+`, rest, image)
+}
+
+func dataOf(u *unstructured.Unstructured) map[string]any {
+	data, _, _ := unstructured.NestedMap(u.Object, "data")
+	return data
+}
+
+// containerOf is the first container of a Deployment.
+func containerOf(u *unstructured.Unstructured) map[string]any {
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+	return containers[0].(map[string]any)
+}
+
+func TestPush_ToAnObjectThatNobodyEdited(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1', b: '1'")})
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '1', b: '9'")})
+	p.succeeds(run)
+	require.Len(t, run.Written, 1)
+	live := p.get(configMapOf("a", ""))
+	require.Equal(t, map[string]any{"a": "1", "b": "9"}, dataOf(live))
+	require.Equal(t, live.GetResourceVersion(), run.Written[0].Version)
+}
+
+func TestPush_ToOtherFieldsThanAnEditKeepsBoth(t *testing.T) {
+	p := inSync(t, map[string]string{"web": deployment("nginx:1", "")})
+	web := deployment("nginx:1", "")
+	p.edits(web, []any{map[string]any{"name": "web", "image": "nginx:1", "env": []any{
+		map[string]any{"name": "COLOR", "value": "red"}, map[string]any{"name": "SIZE", "value": "xl"},
+	}}}, "spec", "template", "spec", "containers")
+	p.succeeds(p.push(map[string]string{"web": deployment("nginx:2", "")}))
+	got := containerOf(p.get(web))
+	require.Equal(t, "nginx:2", got["image"])
+	require.Equal(
+		t,
+		[]any{map[string]any{"name": "COLOR", "value": "red"}, map[string]any{"name": "SIZE", "value": "xl"}},
+		got["env"],
+	)
+}
+
+func TestPush_ToTheFieldOfAnEditKeepsTheEditAndWritesTheRest(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1', b: '1'")})
+	p.edits(configMapOf("a", ""), "2", "data", "a")
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9', b: '9'")})
+	p.succeeds(run, keptFields("v1", "ConfigMap", "a", "data.a"))
+	require.Equal(t, map[string]any{"a": "2", "b": "9"}, dataOf(p.get(configMapOf("a", ""))))
+
+	raw, err := json.Marshal(run.Kept)
+	require.NoError(t, err)
+	require.JSONEq(t, fmt.Sprintf(`[{"object":{"apiVersion":"v1","kind":"ConfigMap","namespace":%q,"name":"a"},
+		"reason":"FieldsEdited","fields":["data.a"]}]`, p.ns), string(raw))
+}
+
+// Nothing of the push is left to write then.
+func TestPush_OfOneFieldThatWasEditedWritesNothing(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.edits(configMapOf("a", ""), "2", "data", "a")
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	p.succeeds(run, keptFields("v1", "ConfigMap", "a", "data.a"))
+	require.Empty(t, run.Written)
+}
+
+func TestPush_ToAnObjectThatWasDeletedLeavesItDeleted(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.deletes(configMapOf("a", ""))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "a"},
+		Reason: protocol.KeptDeleted})
+	require.Nil(t, p.get(configMapOf("a", "")))
+}
+
+// A finalizer holds it: it is being deleted, and a write would be lost with it.
+func TestPush_ToAnObjectThatIsBeingDeletedLeavesIt(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.edits(configMapOf("a", ""), []any{"example.com/hold"}, "metadata", "finalizers")
+	p.deletes(configMapOf("a", ""))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "a"},
+		Reason: protocol.KeptDeleted})
+	require.Equal(t, map[string]any{"a": "1"}, dataOf(p.get(configMapOf("a", ""))))
+	p.edits(configMapOf("a", ""), []any{}, "metadata", "finalizers")
+}
+
+func TestPush_ToAnObjectThatWasMadeAgainLeavesItAsItIs(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.deletes(configMapOf("a", ""))
+	p.creates(configMapOf("a", "c: '3'"))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "a"},
+		Reason: protocol.KeptRecreated})
+	require.Empty(t, run.Written)
+	require.Equal(t, map[string]any{"c": "3"}, dataOf(p.get(configMapOf("a", ""))))
+}
+
+// The file is gone from Git, and the object stays. It is still the applier's, so a second deletion takes it away.
+func TestPush_ThatDeletesAnEditedObjectKeepsIt(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.edits(a, "2", "data", "a")
+	run := p.push(nil)
+	p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "a"},
+		Reason: protocol.KeptNotDeleted})
+	require.Empty(t, run.Deleted)
+	require.Equal(t, map[string]any{"a": "2"}, dataOf(p.get(a)))
+
+	// GitOps Reverser puts the file back, with the edit in it, and somebody deletes it again.
+	p.git = p.folder(map[string]string{"a": configMapOf("a", "a: '2'")})
+	p.gitHasTheClusters("a", a)
+	run = p.push(nil)
+	p.succeeds(run)
+	require.Len(t, run.Deleted, 1)
+	require.Nil(t, p.get(a))
+}
+
+// A new status is no edit, and neither is what a controller notes in an annotation.
+func TestPush_ThatDeletesAnObjectNobodyEditedDeletesIt(t *testing.T) {
+	web := deployment("nginx:1", "")
+	p := inSync(t, map[string]string{"web": web, "a": configMapOf("a", "a: '1'")})
+	p.edits(web, "2", "metadata", "annotations", "deployment.kubernetes.io/revision")
+	u := p.get(web)
+	require.NoError(t, unstructured.SetNestedField(u.Object, int64(1), "status", "observedGeneration"))
+	require.NoError(t, p.env.client.Status().Update(context.Background(), u))
+
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.succeeds(run)
+	require.Equal(t, []string{string(u.GetUID())}, run.Deleted)
+	require.Nil(t, p.get(web))
+}
+
+func TestPush_ThatAddsAnObjectCreatesIt(t *testing.T) {
+	a, b := configMapOf("a", "a: '1'"), configMapOf("b", "b: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.known["b"] = p.object("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n") // it was not in the cluster
+	run := p.push(map[string]string{"a": a, "b": b})
+	p.succeeds(run)
+	require.Len(t, run.Written, 1)
+	live := p.get(b)
+	require.Equal(t, map[string]any{"b": "1"}, dataOf(live))
+	require.Equal(t, "test/web", live.GetAnnotations()[protocol.OwnerAnnotation])
+}
+
+// Somebody makes the same object through the API before the push is applied, or while it is.
+func TestPush_ThatAddsAnObjectSomebodyMadeAsWellKeepsBoth(t *testing.T) {
+	b := configMapOf("b", "a: '9', b: '9'")
+	for name, during := range map[string]bool{"before the apply": false, "during the apply": true} {
+		t.Run(name, func(t *testing.T) {
+			p := inSync(t, nil)
+			p.known["b"] = p.object("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: b}\n")
+			byHand := func() { p.creates(configMapOf("b", "a: '2', c: '2'")) }
+			if during {
+				p.faults.add("configmaps", "b", meanwhile(byHand))
+			} else {
+				byHand()
+			}
+			p.succeeds(p.push(map[string]string{"b": b}), keptFields("v1", "ConfigMap", "b", "data.a"))
+			require.Equal(t, map[string]any{"a": "2", "b": "9", "c": "2"}, dataOf(p.get(b)))
+		})
+	}
+}
+
+// The folder holds an edited object, a deleted one, and one that is as Git has it, and the push is to another.
+func TestPush_SendsNothingForTheObjectsItDidNotChange(t *testing.T) {
+	a, b, c := configMapOf("a", "a: '1'"), configMapOf("b", "b: '1'"), configMapOf("c", "c: '1'")
+	p := inSync(t, map[string]string{"a": a, "b": b, "c": c, "d": configMapOf("d", "d: '1'")})
+	p.edits(a, "2", "data", "a")
+	p.deletes(b)
+	requests := p.counted(p.faults)
+	run := p.push(map[string]string{"a": a, "b": b, "c": c, "d": configMapOf("d", "d: '9'")})
+	p.succeeds(run)
+	require.Equal(t, 1, requests.writes)
+	require.Equal(t, 1, requests.dryRuns)
+	require.Equal(t, map[string]any{"a": "2"}, dataOf(p.get(a)))
+	require.Nil(t, p.get(b))
+}
+
+// The metrics count an object the push did not touch as unchanged, and one that stays deleted not at all.
+func TestPush_CountsWhatWasDoneWithEachObject(t *testing.T) {
+	a, b, c := configMapOf("a", "a: '1'"), configMapOf("b", "b: '1'"), configMapOf("c", "c: '1'")
+	p := inSync(t, map[string]string{"a": a, "b": b, "c": c, "d": configMapOf("d", "d: '1'")})
+	p.deletes(b)
+	counts := p.counts()
+	p.push(map[string]string{"a": configMapOf("a", "a: '9'"), "b": configMapOf("b", "b: '9'"), "c": c})
+	objects, _ := counts.read()
+	require.Equal(t, map[string]float64{"updated": 1, "unchanged": 1, "deleted": 1}, objects)
+}
+
+// An edit that is made after the object was read: the write is refused, and made again from the push, with the edit.
+func TestPush_AnEditDuringTheApplyIsNeverWrittenOver(t *testing.T) {
+	a := configMapOf("a", "a: '1', b: '1', c: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	edits := []func(){
+		func() { p.edits(a, "2", "data", "a") },
+		func() { p.edits(a, "2", "data", "b") },
+		func() { p.edits(a, "new", "metadata", "labels", "team") },
+	}
+	for _, edit := range edits {
+		p.faults.add("configmaps", "a", meanwhile(edit))
+	}
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '1', b: '9', c: '9'")})
+	p.succeeds(run, keptFields("v1", "ConfigMap", "a", "data.b"))
+	require.Len(t, run.Written, 1)
+	live := p.get(a)
+	require.Equal(t, map[string]any{"a": "2", "b": "2", "c": "9"}, dataOf(live))
+	require.Equal(t, "new", live.GetLabels()["team"])
+}
+
+func TestPush_FailsForAnObjectThatKeepsChanging(t *testing.T) {
+	a := configMapOf("a", "a: '1', b: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	for i := range writeRetries + 1 {
+		p.faults.add("configmaps", "a", meanwhile(func() { p.edits(a, strconv.Itoa(i+2), "data", "a") }))
+	}
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '1', b: '9'")})
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause, run.Reason)
+	require.Equal(t, map[string]any{"a": strconv.Itoa(writeRetries + 2), "b": "1"}, dataOf(p.get(a)))
+}
+
+// Somebody deletes the object after it was read.
+func TestPush_AnObjectDeletedDuringTheApplyStaysDeleted(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.faults.add("configmaps", "a", meanwhile(func() { p.deletes(a) }))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "a"},
+		Reason: protocol.KeptDeleted})
+	require.Nil(t, p.get(a))
+}
+
+// An edit after the check of an object that the push deletes: the delete is refused, and the object checked again.
+func TestPush_AnEditDuringTheDeletionKeepsTheObject(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.faults.addDelete("a", meanwhile(func() { p.edits(a, "2", "data", "a") }))
+	run := p.push(nil)
+	p.succeeds(run, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "ConfigMap", Name: "a"},
+		Reason: protocol.KeptNotDeleted})
+	require.NotNil(t, p.get(a))
+}
+
+func autoscaler(lowest int) string {
+	return fmt.Sprintf(`apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: web}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}
+  minReplicas: %d
+  maxReplicas: 10
+`, lowest)
+}
+
+// Each is fine without the other. Nothing of the push is written, also not to another object.
+func TestPush_RefusedTogetherWithAnEditLeavesTheClusterAsItIs(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"web": autoscaler(1), "a": a})
+	p.edits(autoscaler(1), int64(3), "spec", "maxReplicas")
+	before := p.get(autoscaler(1)).GetResourceVersion()
+	run := p.push(map[string]string{"web": autoscaler(5), "a": configMapOf("a", "a: '9'")})
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause, run.Reason)
+	require.Contains(t, run.Reason, "HorizontalPodAutoscaler/"+p.ns+"/web dry run failed")
+	require.Contains(t, run.Reason, "maxReplicas")
+	require.Empty(t, run.Written)
+	require.Equal(t, before, p.get(autoscaler(1)).GetResourceVersion())
+	require.Equal(t, map[string]any{"a": "1"}, dataOf(p.get(a)))
+}
+
+// The API server filled in replicas: 1 and strategy, and nobody set them.
+func TestPush_OfAFieldThatHadItsDefaultIsWritten(t *testing.T) {
+	p := inSync(t, map[string]string{"web": deployment("nginx:1", "")})
+	p.succeeds(p.push(map[string]string{"web": deployment("nginx:1", "replicas: 3")}))
+	replicas, _, _ := unstructured.NestedInt64(p.get(deployment("", "")).Object, "spec", "replicas")
+	require.Equal(t, int64(3), replicas)
+}
+
+// An autoscaler scales a Deployment whose file says nothing of replicas. That is no conflict with a push of an image.
+func TestPush_LeavesAFieldThatTheFileDoesNotHold(t *testing.T) {
+	web := deployment("nginx:1", "")
+	p := inSync(t, map[string]string{"web": web})
+	p.edits(web, int64(5), "spec", "replicas")
+	p.succeeds(p.push(map[string]string{"web": deployment("nginx:2", "")}))
+	live := p.get(web)
+	replicas, _, _ := unstructured.NestedInt64(live.Object, "spec", "replicas")
+	require.Equal(t, int64(5), replicas)
+	require.Equal(t, "nginx:2", containerOf(live)["image"])
+}
+
+// Alice's edit is in Git already, and then somebody pushes another value of that field.
+func TestPush_AfterTheEditReachedGitWins(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.edits(configMapOf("a", ""), "2", "data", "a")
+	p.git = p.folder(map[string]string{"a": configMapOf("a", "a: '2'")})
+	p.gitHasTheClusters("a", configMapOf("a", ""))
+	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9'")}))
+	require.Equal(t, map[string]any{"a": "9"}, dataOf(p.get(configMapOf("a", ""))))
+}
+
+// kubectl made the field, so kubectl holds it. Nothing is taken over: the push says that it is gone.
+func TestPush_RemovesAFieldThatKubectlHolds(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.edits(configMapOf("a", ""), "2", "data", "b")
+	p.git = p.folder(map[string]string{"a": configMapOf("a", "a: '1', b: '2'")})
+	p.gitHasTheClusters("a", configMapOf("a", ""))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.succeeds(run)
+	require.Len(t, run.Written, 1)
+	require.Equal(t, map[string]any{"a": "1"}, dataOf(p.get(configMapOf("a", ""))))
+}
+
+// A request that does not say what its push changed comes after one that did. A field that left Git leaves the cluster
+// all the same, though the applier set it with a merge.
+func TestPush_AFieldSetByAMergeIsRemovedByAWholeApply(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '1', b: '9'")}))
+	run := p.run(p.folder(map[string]string{"a": configMapOf("a", "a: '1'")}))
+	p.succeeds(run)
+	require.Equal(t, map[string]any{"a": "1"}, dataOf(p.get(configMapOf("a", ""))))
+}
+
+// GitOps Reverser does not follow every type of a folder: no edit of such an object reaches Git, so Git's version is
+// written, and its file's deletion deletes it.
+func TestPush_ToAnObjectThatIsNotFollowedIsWrittenAsGitHasIt(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.known = nil
+	p.edits(a, "2", "data", "a")
+	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9'")}))
+	require.Equal(t, map[string]any{"a": "9"}, dataOf(p.get(a)))
+
+	p.edits(a, "2", "data", "a")
+	run := p.push(nil)
+	p.succeeds(run)
+	require.Len(t, run.Deleted, 1)
+}
+
+// An object that somebody made through the API and that is in Git since: an apply marks it as the FolderApplier's and
+// changes nothing else. It is deleted then when its file is.
+func TestPush_MarksAnObjectThatWasMadeThroughTheAPI(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, nil)
+	p.creates(a)
+	p.git = p.folder(map[string]string{"a": a})
+	p.edits(a, "2", "data", "a") // not in Git yet
+	run := p.push(map[string]string{"a": a})
+	p.succeeds(run)
+	require.Len(t, run.Written, 1)
+	live := p.get(a)
+	require.Equal(t, "test/web", live.GetAnnotations()[protocol.OwnerAnnotation])
+	require.Equal(t, map[string]any{"a": "2"}, dataOf(live))
+
+	p.git = p.folder(map[string]string{"a": configMapOf("a", "a: '2'")})
+	p.gitHasTheClusters("a", a)
+	run = p.push(nil)
+	p.succeeds(run)
+	require.Len(t, run.Deleted, 1)
+}
+
+// What another FolderApplier applies is no reason to fail when the push is to something else.
+func TestPush_ToAnotherObjectLeavesTheOneOfAnotherFolderApplier(t *testing.T) {
+	a, b := configMapOf("a", "a: '1'"), configMapOf("b", "b: '1'")
+	p := inSync(t, map[string]string{"a": a, "b": b})
+	p.edits(a, "test/other", "metadata", "annotations", protocol.OwnerAnnotation)
+	p.succeeds(p.push(map[string]string{"a": a, "b": configMapOf("b", "b: '9'")}))
+	p.gitHasTheClusters("a", a)
+	require.Equal(t, protocol.CauseOwnedByAnother,
+		p.push(map[string]string{"a": configMapOf("a", "a: '9'"), "b": configMapOf("b", "b: '9'")}).Cause)
+}
+
+// The first push is written to one object and refused for another. The second one holds the first, and is compared with
+// what the first one wrote, or the cluster would keep the first one's value as an edit.
+func TestPush_AfterOneThatFailedHalfway(t *testing.T) {
+	a, b := configMapOf("a", "a: '1', c: '1'"), configMapOf("b", "b: '1'")
+	p := inSync(t, map[string]string{"a": a, "b": b})
+	git := p.git
+	p.faults.add("configmaps", "b", forbidden)
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '8', c: '1'"), "b": configMapOf("b", "b: '8'")})
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause)
+	require.Len(t, run.Written, 1)
+
+	p.git = git                  // what the folder was before the first push
+	p.gitHasTheClusters("a", a)  // the first push is in Git and in the cluster
+	p.edits(a, "2", "data", "c") // and an edit that is not in Git
+	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9', c: '9'"), "b": configMapOf("b", "b: '9'")}),
+		keptFields("v1", "ConfigMap", "a", "data.c"))
+	require.Equal(t, map[string]any{"a": "9", "c": "2"}, dataOf(p.get(a)))
+	require.Equal(t, map[string]any{"b": "9"}, dataOf(p.get(b)))
+}
+
+// The folder did not build, and the push mends it. Nobody can tell what it changed, so it is written as Git has it.
+func TestPush_ToAFolderThatDidNotBuildIsWrittenAsGitHasIt(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.git["apps/web/a.yaml"] = "kind: ["
+	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9'")}))
+	require.Equal(t, map[string]any{"a": "9"}, dataOf(p.get(a)))
+}
+
+// The folder goes to another namespace, and the request says that the push changed nothing: what was applied stays. A
+// request that writes the folder as it is moves it.
+func TestPush_DeletesOnlyWhatThePushTookOut(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	elsewhere := p.env.namespace(t, "shop-elsewhere")
+	cfg, c, _ := p.applier.settings()
+	cfg.TargetNamespace = elsewhere
+	p.applier.Update(cfg, c, c.RESTMapper())
+	run := p.push(map[string]string{"a": a})
+	p.succeeds(run)
+	require.Empty(t, run.Deleted)
+	require.NotNil(t, p.get(a))
+
+	run = p.run(p.git)
+	p.succeeds(run)
+	require.Len(t, run.Deleted, 1)
+	require.Nil(t, p.get(a))
+	p.ns = elsewhere
+	require.NotNil(t, p.get(a))
+}
+
+func secret(data string) string {
+	return fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata: {name: db}\nstringData: {%s}\n", data)
+}
+
+func base64Of(value string) string { return base64.StdEncoding.EncodeToString([]byte(value)) }
+
+// GitOps Reverser cannot read an encrypted file, and folder-apply can: a push and an edit of one Secret are both kept.
+// No value is in what folder-apply says of it.
+func TestPush_ToAnEncryptedSecretKeepsAnEdit(t *testing.T) {
+	pair := newKeyPair(t)
+	encrypted := func(data string) string {
+		return encryptFor(t, pair.public, secret(data), formats.Yaml, secretDataRegex)
+	}
+	p := &pushed{fixture: newFixture(t, testNamespace, true), faults: &faults{}}
+	p.withFaults(p.faults)
+	p.decrypting(pair.private)
+	p.git = p.folder(map[string]string{"db": encrypted("user: alice, password: first, host: one")})
+	require.Equal(t, protocol.PhaseSucceeded, p.run(p.git).Phase)
+
+	p.edits(secret(""), base64Of(plaintext), "data", "password")
+	run := p.push(map[string]string{"db": encrypted("user: bob, password: hidden-value, host: one")})
+	p.succeeds(run, keptFields("v1", "Secret", "db", "data.password"))
+	require.Equal(t, map[string]any{"user": base64Of("bob"), "password": base64Of(plaintext), "host": base64Of("one")},
+		dataOf(p.get(secret(""))))
+
+	// It is encrypted again with nothing changed in it, which is no change.
+	p.edits(secret(""), base64Of("two"), "data", "host")
+	again := p.push(map[string]string{"db": encrypted("user: bob, password: hidden-value, host: one")})
+	p.succeeds(again)
+	require.Empty(t, again.Written)
+
+	// The deletion of its file.
+	kept := p.push(nil)
+	p.succeeds(kept, protocol.Kept{Object: protocol.ObjectRef{APIVersion: "v1", Kind: "Secret", Name: "db"},
+		Reason: protocol.KeptNotDeleted})
+	p.git = p.folder(map[string]string{"db": encrypted("user: bob, password: " + plaintext + ", host: two")})
+	deleted := p.push(nil)
+	p.succeeds(deleted)
+	require.Len(t, deleted.Deleted, 1)
+
+	said := p.says(run) + p.says(again) + p.says(kept) + p.says(deleted)
+	for _, value := range []string{plaintext, "hidden-value"} {
+		require.NotContains(t, said, value)
+		require.NotContains(t, said, base64Of(value))
+	}
+}
+
+// A path can name an item of a list by its value, which is left out for an object that can hold a decrypted one.
+func TestPush_NamesNoItemOfAnObjectThatWasDecrypted(t *testing.T) {
+	require.Equal(t, []string{"data.password", "spec.hosts"},
+		withoutItems([]string{"data.password", "spec.hosts[" + plaintext + "]", "spec.hosts[other]"}))
+}
+
+func menu(currency, dishes, supplier string) string {
+	return fmt.Sprintf(
+		"apiVersion: test.configbutler.ai/v1\nkind: Menu\nmetadata: {name: lunch}\nspec: {%s dishes: [%s], "+
+			"supplier: {%s}}\n",
+		currency,
+		dishes,
+		supplier,
+	)
+}
+
+// A custom resource merges as its CRD declares: the dishes by name, and the supplier as one value.
+func TestPush_ToACustomResourceMergesAsItsTypeDeclares(t *testing.T) {
+	crd := fromFile(t, "testdata/menu-crd.yaml")
+	require.NoError(t, shared.client.Create(context.Background(), crd))
+	t.Cleanup(func() { _ = shared.client.Delete(context.Background(), crd) })
+	require.Eventually(t, func() bool {
+		_, err := shared.client.RESTMapper().RESTMapping(schema.GroupKind{Group: "test.configbutler.ai", Kind: "Menu"})
+		return !meta.IsNoMatchError(err) && menusAreDeclared(t)
+	}, testWait, testPoll)
+
+	lunch := menu("", "{name: soup, price: 4}, {name: pie, price: 6}", "name: Jan, city: Delft")
+	p := inSync(t, map[string]string{"lunch": lunch})
+	p.edits(lunch, []any{
+		map[string]any{"name": "soup", "price": int64(5)}, map[string]any{"name": "pie", "price": int64(6)},
+		map[string]any{"name": "tea", "price": int64(2)},
+	}, "spec", "dishes")
+	p.edits(lunch, "Leiden", "spec", "supplier", "city")
+
+	run := p.push(map[string]string{"lunch": menu("currency: USD,",
+		"{name: soup, price: 4, note: hot}, {name: pie, price: 7}", "name: Piet, city: Delft")})
+	p.succeeds(run, keptFields("test.configbutler.ai/v1", "Menu", "lunch", "spec.supplier"))
+	require.Equal(t, map[string]any{
+		"currency": "USD",
+		"dishes": []any{
+			map[string]any{"name": "soup", "price": int64(5), "note": "hot"},
+			map[string]any{"name": "pie", "price": int64(7)}, map[string]any{"name": "tea", "price": int64(2)},
+		},
+		"supplier": map[string]any{"name": "Jan", "city": "Leiden"},
+	}, p.get(lunch).Object["spec"])
+}
+
+// kustomize puts the folder's namespace on a cluster-scoped custom resource it does not know, and the cluster's version
+// has none.
+func TestPush_ToAClusterScopedCustomResourceFindsItsKnownVersion(t *testing.T) {
+	inFolder := &unstructured.Unstructured{Object: fromYAML(t, ring("one"))}
+	inFolder.SetNamespace("shop")
+	known, err := readKnown([]json.RawMessage{[]byte(`{"apiVersion": "test.configbutler.ai/v1", "kind": "Ring",
+		"metadata": {"name": "one", "uid": "u1"}}`)})
+	require.NoError(t, err)
+	c := lastKnown{objects: known, encrypted: isSecret}.changeOf(inFolder, nil)
+	require.NotNil(t, c)
+	require.Equal(t, "u1", c.uid)
+}
+
+func menusAreDeclared(t *testing.T) bool {
+	t.Helper()
+	openAPI, err := openAPIOf(shared.config)
+	require.NoError(t, err)
+	menu := &unstructured.Unstructured{}
+	menu.SetGroupVersionKind(schema.GroupVersionKind{Group: "test.configbutler.ai", Version: "v1", Kind: "Menu"})
+	d, err := (&declarations{openAPI: openAPI}).of(context.Background(), menu)
+	return err == nil && d != nil
+}
+
+// The schema is not read: nothing is written, since a push to one item would lose to an edit of another. The operator
+// asks again.
+func TestPush_WithoutAnAnswerAboutTheSchemaWritesNothing(t *testing.T) {
+	web := deployment("nginx:1", "")
+	p := inSync(t, map[string]string{"web": web})
+	fails := func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(req.URL.Path, "/openapi/v3") {
+				return refusal(req, http.StatusServiceUnavailable, "ServiceUnavailable"), nil
+			}
+			return rt.RoundTrip(req)
+		})
+	}
+	p.config.WrapTransport = fails
+	p.restart(true)
+	run := p.push(map[string]string{"web": deployment("nginx:2", "")})
+	require.Equal(t, protocol.CauseNoAnswer, run.Cause, run.Reason)
+	require.Empty(t, run.Written)
+}
+
+// The request says more than the folder: what the operator sends is checked.
+func TestPush_WithAKnownObjectThatIsNone(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	req := p.pushRequest(maps.Clone(p.git))
+	req.Known = []json.RawMessage{[]byte(`{"apiVersion": "v1"}`)}
+	run, err := p.applier.Run(context.Background(), req, nil)
+	require.NoError(t, err)
+	require.Equal(t, protocol.CauseBuildFailed, run.Cause)
+	require.Contains(t, run.Reason, "known")
+}
+
+// The run's record has what an edit kept, for an operator whose connection broke off.
+func TestPush_TheRecordOfTheRunHasWhatWasKept(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.edits(configMapOf("a", ""), "2", "data", "a")
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	record, found, err := p.applier.Record(context.Background(), run.ID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Len(t, run.Kept, 1)
+	require.Equal(t, run.Kept, record.Kept)
+}
+
+func fromFile(t *testing.T, name string) *unstructured.Unstructured {
+	t.Helper()
+	content, err := os.ReadFile(name)
+	require.NoError(t, err)
+	return &unstructured.Unstructured{Object: fromYAML(t, string(content))}
+}

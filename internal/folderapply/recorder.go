@@ -42,6 +42,10 @@ type recorder struct {
 	// write and loses its answer, as a process dying at that moment does.
 	afterAnswer func() error
 
+	// push is what the request's push changed; nil when the request does not say, and every object is written as the
+	// folder has it.
+	push *push
+
 	// manifests is what is sent of each object of the folder, as JSON (pack).
 	manifests map[*unstructured.Unstructured][]byte
 
@@ -119,9 +123,11 @@ func reconcileDisabled(obj client.Object) bool {
 	return obj.GetAnnotations()[ReconcileAnnotation] == "disabled"
 }
 
-// leavesAlone reports an object no write is sent for.
+// leavesAlone reports an object no write is sent for: somebody said so, or it is not there any more as the push knew it.
 func (r *recorder) leavesAlone(u *unstructured.Unstructured) bool {
-	return reconcileDisabled(u) || r.state(keyOf(u)).disabled
+	s := r.state(keyOf(u))
+	left, _ := r.push.changeTo(keyOf(u)).leaves(s, r.owner)
+	return left || reconcileDisabled(u) || s.disabled
 }
 
 // writeRetries bounds how often one write is sent again.
@@ -134,22 +140,21 @@ func newRecorder(c client.Client, manager string, wrote func(protocol.Write)) *r
 	}
 }
 
-// pack keeps what is sent of each object as JSON, and leaves the object its apiVersion, kind and metadata: all a run
-// looks at until it sends it. Decoded, the objects of a large folder take ten times the memory, and a run holds them to
-// its end.
-func (r *recorder) pack(objects []*unstructured.Unstructured) error {
-	r.manifests = make(map[*unstructured.Unstructured][]byte, len(objects))
+// pack returns each object as JSON, and leaves the object its apiVersion, kind and metadata: all a run looks at until
+// it sends it. Decoded, the objects of a large folder take ten times the memory, and a run holds them to its end.
+func pack(objects []*unstructured.Unstructured) (map[*unstructured.Unstructured][]byte, error) {
+	manifests := make(map[*unstructured.Unstructured][]byte, len(objects))
 	for _, obj := range objects {
 		manifest, err := obj.MarshalJSON()
 		if err != nil {
-			return fmt.Errorf("%s: %w", refOf(obj), err)
+			return nil, fmt.Errorf("%s: %w", refOf(obj), err)
 		}
-		r.manifests[obj] = manifest
+		manifests[obj] = manifest
 		obj.Object = map[string]any{
 			"apiVersion": obj.GetAPIVersion(), "kind": obj.GetKind(), "metadata": obj.Object["metadata"],
 		}
 	}
-	return nil
+	return manifests, nil
 }
 
 // state is what is known of an object.
@@ -185,14 +190,16 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured) (bo
 	changes := false
 	err := r.send(ctx, u, nil, func(at string) (client.Object, error) {
 		answer, err := r.apply(ctx, u, at, client.DryRunAll)
-		if err == nil {
-			changes = drifted(r.state(keyOf(u)).live, answer)
+		if made, ok := answer.(*unstructured.Unstructured); ok && err == nil {
+			changes = drifted(r.state(keyOf(u)).live, made)
 		}
 		return nil, err
 	})
-	s := r.state(keyOf(u))
-	s.live = nil
-	r.see(keyOf(u), s)
+	if r.push.changeTo(keyOf(u)) == nil { // a merge is made again for the write
+		s := r.state(keyOf(u))
+		s.live = nil
+		r.see(keyOf(u), s)
+	}
 	return changes, err
 }
 
@@ -207,9 +214,13 @@ func (r *recorder) keep(u *unstructured.Unstructured) {
 	r.see(keyOf(u), s)
 }
 
-// apply sends u as a server-side apply at the version at, "" for an object that does not exist.
+// apply sends u at the version at, "" for an object that does not exist: what the push changed of it, or the whole of
+// it as a server-side apply. It answers nothing when there is nothing to send.
 func (r *recorder) apply(ctx context.Context, u *unstructured.Unstructured, at string,
-	opts ...client.PatchOption) (*unstructured.Unstructured, error) {
+	opts ...client.PatchOption) (client.Object, error) {
+	if c := r.push.changeTo(keyOf(u)); c != nil && at != "" {
+		return r.applyChange(ctx, u, c, at, opts...)
+	}
 	answer := &unstructured.Unstructured{}
 	if err := answer.UnmarshalJSON(r.manifests[u]); err != nil {
 		return nil, err
@@ -248,6 +259,10 @@ func (r *recorder) send(ctx context.Context, u *unstructured.Unstructured, moved
 		answer, err := do(at)
 		if err == nil {
 			return r.answered(u, answer, at)
+		}
+		var final *failure
+		if errors.As(err, &final) { // it says itself why the run ends: nothing was sent
+			return err
 		}
 		if r.confidential(u) {
 			err = withhold(err)

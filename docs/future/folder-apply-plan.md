@@ -207,8 +207,8 @@ it again: that is downtime for a `Deployment`, and can lose the data of a `Persi
 ### Limits
 
 - 4 runs at once, with 4 writes each, as in Flux. A fifth run is answered `429`, and asked again.
-- A request may be 8 MiB, and the inventory 1.25 MiB, which is about 7,000 objects.
-- 4 runs of the largest requests fit the chart's 512 MiB, with the objects they read. A run keeps its objects as
+- The files of a request may hold 5.4 MiB, the whole request 32 MiB, and the inventory 1.25 MiB, which is about 7,000 objects.
+- 4 runs of the largest requests fit the chart's 768 MiB, with the objects they read. A run keeps its objects as
   JSON until it sends them, since decoded they take ten times the memory.
 - One replica serves every `FolderApplier`.
 

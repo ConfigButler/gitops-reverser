@@ -6,20 +6,26 @@
 package protocol
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
 )
 
 // Version is the protocol version a request and a describe answer carry. A rollout can run an old
-// operator beside a new applier, so each side refuses a version it does not speak.
-const Version = 1
+// operator beside a new applier, so each side refuses a version it does not speak. Since version 2 the applier
+// merges a push into the objects when a request says what it changed (Request.Before): one that does not know of
+// that would write over edits, and the operator would not know.
+const Version = 2
 
-// MaxRequestBytes is the longest apply request the applier reads. The content of the files it carries is
-// base64, so they hold three quarters of it at most. Building a folder of many small values takes about
-// fifty times its size in memory, and the applier builds for several requests in the memory its chart
-// gives it (TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit).
-const MaxRequestBytes = 8 << 20
+// MaxFileBytes is how much the files of one request hold at most, and MaxRequestBytes the longest request the applier
+// reads: with the same files as they were before the push, both in base64, and what is known of the objects. Building a
+// folder of many small values takes about fifty times its size in memory, and the applier builds for several requests
+// in the memory its chart gives it (TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit).
+const (
+	MaxFileBytes    = 5662305 // 7.2 MiB in base64
+	MaxRequestBytes = 32 << 20
+)
 
 // PathPrefix is where the applier process serves each FolderApplier's calls:
 // {PathPrefix}{namespace}/{name}.
@@ -52,6 +58,17 @@ type Request struct {
 	// applier builds what it is sent, and deletes what that no longer holds. An empty object is a folder that
 	// holds nothing to build; a request without it, or with null, is refused.
 	Files map[string][]byte `json:"files"`
+	// Before are the files the push changed, as the build read them before it, by path like Files: null for one
+	// it did not read. With Files it says what the push changed, and the applier puts only that in the objects
+	// there are: an edit made through the Kubernetes API stays. An empty object is a push that changed nothing.
+	// Null, or left out, has Files written as they are, over any edit.
+	Before map[string][]byte `json:"before"`
+	// Known is, of each object the push changed, added or deleted and GitOps Reverser follows, the last version in
+	// the cluster that Git had too, whole, as the API server answered it. What the cluster has otherwise is an edit.
+	// Its status and managedFields may be left out. An object that Git did not have, and one whose content GitOps
+	// Reverser does not keep, such as a Secret, is there with its apiVersion, kind, namespace and name, and its uid
+	// when it was in the cluster. One that is missing here is not followed, and is written as Files has it.
+	Known []json.RawMessage `json:"known,omitempty"`
 }
 
 // OwnedObject is an object a run refused, since another FolderApplier applies it.
@@ -134,6 +151,29 @@ type Write struct {
 	Version string `json:"version"`
 }
 
+// KeptReason is why an object, or fields of it, are not as the push has them.
+type KeptReason string
+
+const (
+	// KeptFieldsEdited says the push and an edit changed the same fields, and the edit stayed in those.
+	KeptFieldsEdited KeptReason = "FieldsEdited"
+	// KeptDeleted says the push changed an object that was deleted in the cluster, and it stays deleted.
+	KeptDeleted KeptReason = "Deleted"
+	// KeptRecreated says the push changed an object that was deleted in the cluster and made again under its name.
+	KeptRecreated KeptReason = "Recreated"
+	// KeptNotDeleted says the push deleted an object that was edited, and it is still there.
+	KeptNotDeleted KeptReason = "NotDeleted"
+)
+
+// Kept is an object where an edit in the cluster won from the push.
+type Kept struct {
+	Object ObjectRef  `json:"object"`
+	Reason KeptReason `json:"reason"`
+	// Fields are those of a KeptFieldsEdited, by path, such as spec.template.spec.containers[web].image. No value
+	// is named, and neither is an item of a list in an object that can hold a decrypted value.
+	Fields []string `json:"fields,omitempty"`
+}
+
 // Run is the answer to POST {url}/apply, once the run has ended, and to GET {url}/runs/{id}, also before that.
 type Run struct {
 	Operation
@@ -143,6 +183,9 @@ type Run struct {
 	// Deleted are the uids of the objects it deleted: every later version of one, until a finalizer lets it
 	// go, is the applier's too.
 	Deleted []string `json:"deleted,omitempty"`
+	// Kept are the objects where an edit won from the push. Only a run that was told what the push changed
+	// (Request.Before) has any. Each run of one push names them again.
+	Kept []Kept `json:"kept,omitempty"`
 }
 
 // Describe is the answer to GET {url}: what the applier applies and where it stands.

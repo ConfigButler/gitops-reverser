@@ -146,6 +146,17 @@ func TestServer_ReadsARequestOnlyForACallerThatMayAsk(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, long.Code)
 	require.Contains(t, long.Body.String(), strconv.Itoa(protocol.MaxRequestBytes))
 	require.Equal(t, http.StatusBadRequest, post(bytes.NewReader([]byte("no json"))).Code)
+
+	// The files have a limit of their own, which is what a build may take.
+	for _, field := range []string{"files", "before"} {
+		large, err := json.Marshal(
+			map[string]any{field: map[string][]byte{"a.yaml": make([]byte, protocol.MaxFileBytes+1)}},
+		)
+		require.NoError(t, err)
+		answer := post(bytes.NewReader(large))
+		require.Equal(t, http.StatusBadRequest, answer.Code, field)
+		require.Contains(t, answer.Body.String(), strconv.Itoa(protocol.MaxFileBytes))
+	}
 }
 
 // stalledCaller is a caller that reads the status and no more: while its answer is written, it looks whether the
@@ -309,6 +320,13 @@ const memoryChildEnv = "FOLDERAPPLY_MEMORY_CHILD"
 // applied at once in the memory the chart gives the process, over objects that are all in the cluster already. It is
 // measured in a process of its own, whose resident memory is the one the kubelet counts.
 func TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit(t *testing.T) {
+	for _, of := range []string{"folder", "push"} {
+		t.Run(of, func(t *testing.T) { fitsTheChartsLimit(t, of) })
+	}
+}
+
+func fitsTheChartsLimit(t *testing.T, of string) {
+	t.Helper()
 	raw, err := os.ReadFile("../../charts/gitops-reverser/values.yaml")
 	require.NoError(t, err)
 	var values struct {
@@ -325,7 +343,7 @@ func TestMemory_AsManyOfTheLargestRequestsAsThereArePlacesFitTheChartsLimit(t *t
 
 	child := exec.Command(os.Args[0])
 	// What limitMemory of cmd/folder-apply sets.
-	child.Env = append(os.Environ(), memoryChildEnv+"=1", fmt.Sprintf("GOMEMLIMIT=%d", memory.Value()/5*4))
+	child.Env = append(os.Environ(), memoryChildEnv+"="+of, fmt.Sprintf("GOMEMLIMIT=%d", memory.Value()/5*4))
 	out, err := child.CombinedOutput()
 	require.NoError(t, err, string(out))
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")

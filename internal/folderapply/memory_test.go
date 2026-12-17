@@ -19,6 +19,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/openapi/openapitest"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -28,17 +29,9 @@ import (
 
 // measureMemory applies as many of the largest requests as there are places, over objects that are in the cluster
 // already, and prints the peak of this process's resident memory in bytes. Every run holds what it built and what it
-// read while the others do.
-func measureMemory() error {
-	files, size := map[string][]byte{}, 0
-	for i := 0; size < protocol.MaxRequestBytes/4*3/10*9; i++ {
-		doc := denseDeployment(i)
-		files[fmt.Sprintf("apps/deployment-%05d.yaml", i)] = doc
-		size += len(doc)
-	}
-	want := len(files)
-	body, err := json.Marshal(protocol.Request{Protocol: protocol.Version, ID: "run-1", Commit: "c1",
-		Repository: testRepo, Branch: testBranch, Path: "apps", Files: files})
+// read while the others do. With of "push" each request says what its push changed, which is every object.
+func measureMemory(of string) error {
+	body, want, err := denseRequest(of)
 	if err != nil {
 		return err
 	}
@@ -61,6 +54,36 @@ func measureMemory() error {
 	return err
 }
 
+// denseRequest is the largest request, and how many objects it has.
+func denseRequest(of string) ([]byte, int, error) {
+	req := protocol.Request{Protocol: protocol.Version, ID: "run-1", Commit: "c1", Repository: testRepo,
+		Branch: testBranch, Path: "apps", Files: map[string][]byte{}}
+	if of == "push" {
+		req.Before = map[string][]byte{}
+	}
+	for i, size := 0, 0; ; i++ {
+		doc, name := denseDeployment(i), fmt.Sprintf("apps/deployment-%05d.yaml", i)
+		if size += len(doc); size > protocol.MaxFileBytes {
+			break
+		}
+		req.Files[name] = doc
+		if of == "push" {
+			req.Before[name] = doc
+			req.Files[name] = bytes.ReplaceAll(doc, []byte("image: nginx"), []byte("image: httpd"))
+			var known bytes.Buffer
+			if err := writeDenseLive(&known, i); err != nil {
+				return nil, 0, err
+			}
+			req.Known = append(req.Known, known.Bytes())
+		}
+	}
+	body, err := json.Marshal(req)
+	if err == nil && len(body) > protocol.MaxRequestBytes {
+		err = fmt.Errorf("a request of %d bytes, and it may be %d", len(body), protocol.MaxRequestBytes)
+	}
+	return body, len(req.Files), err
+}
+
 // applyDense applies the request body, of want Deployments that are all in the cluster as they are in the folder. It
 // waits with its first dry run until every other run has read its objects too.
 func applyDense(body []byte, want int, read *sync.WaitGroup) error {
@@ -77,8 +100,8 @@ func applyDense(body []byte, want int, read *sync.WaitGroup) error {
 	if err != nil {
 		return err
 	}
-	a := New(Config{Owner: denseOwner, Repository: testRepo, Branch: testBranch, Path: "apps"}, c, mapper,
-		&MemoryStore{})
+	a := New(Config{Owner: denseOwner, Repository: testRepo, Branch: testBranch, Path: "apps",
+		OpenAPI: openapitest.NewEmbeddedFileClient()}, c, mapper, &MemoryStore{})
 	run, err := a.Run(context.Background(), req, nil)
 	switch {
 	case err != nil:

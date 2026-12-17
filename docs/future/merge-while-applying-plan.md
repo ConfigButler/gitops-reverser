@@ -1,7 +1,7 @@
 # Plan: folder-apply merges a push into the live object
 
-> **Status: decided on 2026-12-17, not built.** It replaces how folder-apply writes an object that exists. What happens
-> today is in [an edit writes the fields it changed](../spec/merge-edits-by-field.md).
+> **Status: step 1 of [three](#steps) is built:** folder-apply can merge, and GitOps Reverser does not ask for it yet.
+> What happens today is in [an edit writes the fields it changed](../spec/merge-edits-by-field.md).
 
 **The Kubernetes API is the source of truth, so an apply must never take an edit away.** Today it does: folder-apply
 writes Git's version over the edit, and a `Repair` brings the edit back later. And when a push and an edit meet, Git
@@ -49,7 +49,8 @@ It writes only objects that the push changed:
 | Deleted it | Was edited | Keeps it ([why, and how you see it](#a-push-deletes-an-object-that-somebody-edited)) |
 | Deleted it | Was not edited | Deletes it |
 | Added it | Does not exist | Creates it |
-| Did not touch it | Anything | Writes nothing |
+| Added it | Was made by somebody too, and is not in Git | Writes the push's fields that the object does not have |
+| Did not touch it | Anything | Writes nothing, or only [its mark](#what-building-step-1-showed) |
 
 **"Edited" means: in a way that is not in Git yet.** An edit that was committed before the push is part of what the push
 started from, so the push may change or delete it. A status update is no edit.
@@ -104,6 +105,8 @@ edit waiting, stays in Git as today: whoever pushed it has to correct it.
 | `known` in the request | For each object that the push changed, the last version in the cluster that Git had too |
 | `kept` in the answer | The objects and fields where the edit won, for the log, the commit and a metric |
 
+[The protocol](folder-apply-protocol.md#what-the-push-changed) has them in full.
+
 `before` and `known` are set when the worker finds a push, and kept until an apply of it succeeds. So a second push, or
 a restart of folder-apply, does not lose them.
 
@@ -126,8 +129,8 @@ For a folder that folder-apply applies:
 - **Less to write.** An object that the push did not touch needs no dry run and no write.
 
 **The merge itself exists.** It is [`fieldmerge`](../../internal/fieldmerge/change.go), used twice: put the push's change
-on `known`, and then put the API's change on that. Its rules for lists and maps stay the same. What it does not say yet
-is [which fields were in conflict](../facts/krm-stream-and-fieldmerge.md#what-gitops-reverser-can-take-from-krm-stream).
+on `known`, and then put the API's change on that. Its rules for lists and maps stay the same. It also says
+[which fields were in conflict](../facts/krm-stream-and-fieldmerge.md#what-gitops-reverser-can-take-from-krm-stream).
 
 What stays: the list of what an apply wrote. Without it, a late event of that write could undo a newer push.
 
@@ -259,6 +262,8 @@ Alert on `edited` and `refused` deletions: somebody thinks that an object is gon
 | Somebody pushes a correction of an edit while an earlier push is still not applied | The API's value wins, also when the push is newer |
 | GitOps Reverser restarts with a push that is not applied | `known` is gone, and the cluster's version wins as a whole, as today |
 | The file and the watch use another `apiVersion` | No merge: Git's version is written, as today |
+| The folder did not build before the push | Nobody can tell what the push changed. Git's version is written, as today |
+| GitOps Reverser does not follow a type that is in the folder | Git's version is written, as today: no edit of it would reach Git |
 | An object changes faster than folder-apply can write | The apply fails after three retries, and is asked again |
 | Two changes are accepted together and do not work together | Nothing notices, as today |
 
@@ -277,15 +282,42 @@ A throwaway test ran the merge with `fieldmerge` against a real API server:
 - A push added `replicas: 3`. With the file as base it was lost, and with `known` it was written.
 - A push removed a key that `kubectl` had created: it was removed.
 
-Not tried: a `Secret`, a custom resource, a deletion on either side, and how large a request gets when a push changes
-thousands of objects. A request may be 8 MiB.
+## What building step 1 showed
+
+The tests run against a real API server, also for a `Secret`, a custom resource, and a deletion on either side
+([`push_test.go`](../../internal/folderapply/push_test.go)). Four things were missing from this plan, and step 2 needs
+them:
+
+- **`known` has to move on after a run that failed halfway.** The run wrote a first push to one object, and then
+  somebody pushes a newer value. Compared with the old `known`, the first push's value looks like an edit, and it wins
+  from the newer push. But the version that was written is not the right one either when it holds an edit that Git does
+  not have: that edit would then be written over. So `known` becomes the version that was written, with the fields of
+  the edits that still wait set back to what they were.
+- **`known` has to be the whole object.** The worker keeps a cleaned one today. A field that is missing there, such as
+  `reclaimPolicy` of a `StorageClass`, looks like an edit, and a push to it loses.
+- **An object made through the API needs a mark.** folder-apply deletes only objects that name their `FolderApplier`. An
+  object that the push did not change gets no write, so it would never get that name, and deleting its file would leave
+  it running. It now gets the annotation and nothing else.
+- **A new `targetNamespace` needs a request without `before`.** The push changed nothing then, so nothing would move.
+
+**How large a request gets** when a push changes every object:
+
+| Each object | Its file | Its `known` | Its part of the request | That part today |
+|---|---|---|---|---|
+| A `ConfigMap` with two keys | 74 bytes | 218 bytes | 0.5 KB | 0.1 KB |
+| A small `Deployment` | 270 bytes | 849 bytes | 1.7 KB | 0.4 KB |
+| A `Deployment` with 8 containers | 4.6 KB | 4.2 KB | 16.5 KB | 6.2 KB |
+
+So such a request is 3 to 4 times as large, and a folder near the old limit of 8 MiB would no longer fit. A request may
+therefore be 32 MiB, and its files still 5.4 MiB. Four of the largest at once take 670 MiB in folder-apply, where
+the same without `before` take 600, so the chart gives it 768 MiB instead of 512.
 
 ## Steps
 
 Three pull requests, each merged before the next one starts:
 
-1. **folder-apply merges.** One function in `fieldmerge` that takes the three versions, and returns the merged object and
-   the conflicts. `before`, `known` and `kept` in [the protocol](folder-apply-protocol.md). The table of
+1. **folder-apply merges: built.** One function in `fieldmerge` that takes the three versions, and returns the merged
+   object and the conflicts. `before`, `known` and `kept` in [the protocol](folder-apply-protocol.md). The table of
    [what folder-apply does](#what-folder-apply-does-with-an-object) as tests against a real API server. A request without
    `before` works as today, so nothing changes yet.
 2. **GitOps Reverser uses it.** Apply first, then push, for a folder that folder-apply applies, with the commits, the log

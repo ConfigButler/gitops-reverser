@@ -12,8 +12,8 @@ does not merge. So there is no code to share, but the rules are the same, and ea
 | | krm-stream | `fieldmerge` |
 |---|---|---|
 | Language | TypeScript, no dependencies | Go |
-| Takes | Base, draft and server version, in one call | The change between two versions, and then the object to put it on |
-| Returns | The merged object and the conflicts | The merged object |
+| Takes | Base, draft and server version, in one call | The same (`Merge`), or the change between two versions and then the object to put it on |
+| Returns | The merged object and the conflicts | The same from `Merge`, and otherwise the merged object |
 | Both sides changed one field | The draft stays, and a person decides | The API wins |
 | How lists merge | By the schema that the application passes | By the schema that the cluster serves |
 
@@ -30,6 +30,8 @@ wins.
 | Both sides added an item with the same name: krm-stream takes one of them, and `fieldmerge` merges the two | 1 |
 
 ## What GitOps Reverser can take from krm-stream
+
+folder-apply now does all four, for [a request that says what the push changed](../future/folder-apply-protocol.md#what-the-push-changed):
 
 - **The merge says where the conflicts are.** Beside the merged object it returns each field that both sides changed to
   another value, with the value that lost. `fieldmerge.Kept` answers another question: which other values Git holds.

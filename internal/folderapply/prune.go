@@ -40,10 +40,15 @@ func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 		if inBuild(e) {
 			continue
 		}
+		c, removed := rec.push.removes(e)
+		if !removed {
+			kept = append(kept, e)
+			continue
+		}
 		if err := r.stage("pruning"); err != nil {
 			return kept, err
 		}
-		retry, err := r.pruneOne(ctx, e)
+		retry, err := r.pruneOne(ctx, rec, e, c)
 		if err != nil {
 			// This one and every candidate not tried yet stay, for the next apply. An entry the build
 			// holds is in the inventory already.
@@ -80,13 +85,17 @@ func builtBy(rec *recorder, objects []*unstructured.Unstructured) func(Inventory
 }
 
 // pruneOne deletes one candidate if every check holds, and reports whether to keep it in the
-// inventory for another try.
-func (r *run) pruneOne(ctx context.Context, e InventoryEntry) (bool, error) {
+// inventory for another try. c is what is known of an object that the request's push removed: one that was edited
+// since is kept.
+func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry, c *change) (bool, error) {
 	if reason := neverPruned(e); reason != "" {
 		r.skipPrune(e, reason)
 		return false, nil
 	}
 	gv, _ := schema.ParseGroupVersion(e.APIVersion)
+	if c != nil {
+		gv, _ = schema.ParseGroupVersion(c.apiVersion)
+	}
 	for range pruneAttempts {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(gv.WithKind(e.Kind))
@@ -100,6 +109,16 @@ func (r *run) pruneOne(ctx context.Context, e InventoryEntry) (bool, error) {
 		if reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
 			r.skipPrune(e, reason)
 			return false, nil
+		}
+		if c != nil {
+			switch edited, err := c.edited(live); {
+			case err != nil:
+				return true, fmt.Errorf("%s: compare before prune: %w", e.ref(), err)
+			case edited:
+				r.skipPrune(e, "edited since the version that Git had: not deleted")
+				rec.push.kept = append(rec.push.kept, protocol.Kept{Object: *e.ref(), Reason: protocol.KeptNotDeleted})
+				return true, nil
+			}
 		}
 		done, err := r.deleteAt(ctx, e, live)
 		if done || err != nil {

@@ -1,0 +1,38 @@
+# A type whose schema declares how its lists and maps merge, for push_test.go.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: menus.test.configbutler.ai
+spec:
+  group: test.configbutler.ai
+  names: {kind: Menu, listKind: MenuList, plural: menus, singular: menu}
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                currency: {type: string, default: EUR}
+                dishes:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name]
+                    properties:
+                      name: {type: string}
+                      price: {type: integer}
+                      note: {type: string}
+                supplier:
+                  type: object
+                  x-kubernetes-map-type: atomic
+                  properties:
+                    name: {type: string}
+                    city: {type: string}
