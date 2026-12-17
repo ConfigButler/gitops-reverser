@@ -7,10 +7,8 @@ over the edit, and the object is edited again before a `Repair` put the first ed
 the applier's older value. Written to Git as a whole object, it takes the first edit away, and Git and the cluster
 agree on the older value.
 
-**For most objects that does not happen:** GitOps Reverser compares the second edit with the version before it, and
-writes [only the fields it changed](../spec/merge-edits-by-field.md). It still happens for an object that is
-[written whole](../spec/merge-edits-by-field.md#when-the-whole-object-is-still-written), such as an encrypted
-`Secret`. This page is about that case, and about why audit alone is not enough.
+**This happens with Flux and Argo CD.** folder-apply [writes over no edit](../spec/merge-edits-by-field.md), so there
+is no `Repair` to be too late for. This page is about the other two, and about why audit alone is not enough.
 
 **Audit does its job here: it names the right author for every write.** What gets lost is a value. The
 second edit is somebody's own edit, and the object it leaves behind contains the applier's older value. Audit
@@ -151,18 +149,18 @@ With a custom commit template that leaves out `{{.Trailers}}`, the audit IDs are
 | Idea | Verdict |
 |---|---|
 | Hold the second edit until the `Repair` wrote the object, then mirror what is there | **Moves the loss.** The `Repair` carries `b1`, so it writes over Bob's `b2`. Only a field that Git does not hold survives. |
-| Write only the fields an edit changed | **Built.** It prevents it for every applier: Bob's edit changed `b`, so `a2` stays in Git. An encrypted `Secret` is left out ([how it works](../spec/merge-edits-by-field.md)). |
-| folder-apply leaves an object alone that changed since the apply was asked for | Prevents it for folder-apply alone, for encrypted objects too. Possible later. |
+| Merge the push into the cluster, and not in Git | **Built, in folder-apply.** Alice's edit is never written over, so there is nothing to lose ([how it works](../spec/merge-edits-by-field.md)). |
+| Write only the fields an edit changed, with Flux and Argo CD too | **Built once, and taken out before a release.** It keeps `a2`. It took about 1,000 lines, for appliers that still write over the edit first, and left out encrypted objects. |
 | Refuse the applier's write in step 2, at the API server | Prevents it for Flux and Argo CD too, with more to set up. It is open, as #62 in [TODO.md](../TODO.md). |
 | Make it rarer | Faster applies shorten the time. folder-apply, like Flux, also [skips the write](../../cmd/folder-apply/README.md) of an object that would not change. Neither makes it impossible. |
 
-Two people who edit one `Secret` while a push is being applied should look at the result.
+Two people who edit one object while Flux or Argo CD applies a push should look at the result.
 
 ## Where this is tested
 
-- [`second_edit_test.go`](../../internal/git/second_edit_test.go) runs the first table for an encrypted object, and for
-  a deletion. [`merge_edits_test.go`](../../internal/git/merge_edits_test.go) runs it for an object that is written by
-  field, with a real Git repository: for two people, for one, and for folder-apply. Nothing is lost there.
+- [`second_edit_test.go`](../../internal/git/second_edit_test.go) runs the first table, also for
+  a deletion. [`applier_push_test.go`](../../internal/git/applier_push_test.go) has the same people with folder-apply,
+  where nothing is lost.
 - [`apiserver_facts_test.go`](../../internal/folderapply/apiserver_facts_test.go) shows on a real API server that
   Bob's version holds the applier's value, also when a 409 made him read again, and that a `Repair` writes over
   his edit if he is made to wait.

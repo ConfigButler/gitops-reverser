@@ -81,10 +81,9 @@ Two habits caused more of these than any single gap in knowledge. They are liste
   removal after the apply wrote the object, until #554 stopped reading `managedFields`: the audit fact
   of each write names its author.
 - **With audit deciding who wrote, no edit can be lost any more.** Audit names the author of a version,
-  not the fields they changed. Those come from comparing two versions of the watch
-  ([how an edit merges](spec/merge-edits-by-field.md)). Where that cannot be done, as for an encrypted object, an
-  edit the applier wrote over is lost when the object is edited again before the `Repair`
-  ([facts](facts/second-edit-before-a-repair.md)). It is logged and counted, not prevented.
+  not the fields they changed. With Flux and Argo CD, an edit the applier wrote over is lost when the object is
+  edited again before the `Repair` ([facts](facts/second-edit-before-a-repair.md)). It is logged and counted, not
+  prevented. folder-apply [writes over no edit](spec/merge-edits-by-field.md).
 - **An applier write in the same second as a recorded edit is ambiguous, so mirror it.** Events
   arrive in `resourceVersion` order, so it is the apply over the edit. Mirroring it reverted the edit
   (caught by e2e E6, #425).

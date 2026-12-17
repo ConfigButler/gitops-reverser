@@ -8,14 +8,12 @@ captures selected live objects, writes their desired state into Git, and publish
 grouping bursts into useful commits. Another writer moving the remote branch is an expected
 exception: the worker fetches that new base and replays the writes it has not yet published.
 
-**The short version.** In a folder that is only mirrored, a captured object, meaning the live resource as the
-watch saw it, is the complete desired content of the YAML document that holds it. In a folder that is
-applied back, an edit writes the fields it changed, and every other field keeps what Git says. An encrypted object,
-and one whose version before the edit is not known, are still written whole
-([how an edit merges](spec/merge-edits-by-field.md)). Where an API change and a Git change reach the same
-field, the API wins. There is no conflict state to clear, and a branch that someone else moved costs a
-replay within the three-attempt cycle.
-[Story 2](#story-2-another-writer-moves-the-remote-branch) walks that case.
+**The short version.** A captured object, meaning the live resource as the watch saw it, is the complete desired
+content of the YAML document that holds it. When an API change and a Git change reach the same object, publication
+writes the API object over it. In a folder that folder-apply applies, an edit writes only the fields it changed, and
+every other field keeps what Git says ([how an edit merges](spec/merge-edits-by-field.md)). There is no conflict state
+to clear, and a branch that someone else moved costs a replay within the three-attempt cycle. [Story
+2](#story-2-another-writer-moves-the-remote-branch) walks that case.
 
 **How the rest is arranged.** [The structures](#the-structures-and-their-responsibilities) name the
 moving parts once. Four stories then follow a single change each: a normal publication, a branch
@@ -230,9 +228,8 @@ captured author, target, and resolved write configuration; prune permissions can
 replay.
 
 For example, Alice changes `replicas` through the API while Bob changes `image` in Git on the
-same object. In a folder that is applied back, replaying her write sets `replicas` and leaves Bob's `image`.
-In a folder that is only mirrored, nothing would bring Bob's `image` to the cluster, so Git keeps
-matching the cluster: her captured object is written whole, with the `image` she was looking at, and
+same object. In a folder that folder-apply applies, replaying her write sets `replicas` and leaves Bob's
+`image`. In any other folder her captured object is written whole, with the `image` she was looking at, and
 Bob's change remains in history alone. Unrelated files are preserved within the supported layout
 rules. See [shared-path behavior](bi-directional.md#what-a-write-does-to-the-file).
 

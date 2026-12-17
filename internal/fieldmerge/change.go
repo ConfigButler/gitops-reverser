@@ -10,9 +10,6 @@ import (
 
 // Change is which fields an edit changed: their places, not their values. The values are in the object after the
 // edit, which Apply takes beside it. Nil is an edit that changed nothing.
-//
-// It names places rather than comparing two versions again later, so an edit that sets a value back to what it was
-// is still an edit of that field (Compose).
 type Change struct {
 	// whole is a value the edit replaced, or removed, as one: a scalar, an atomic list or map, or one that is gone.
 	whole bool
@@ -143,40 +140,6 @@ func commonKeys(items []listItem, in map[string]any) []string {
 		if _, ok := in[item.key]; ok {
 			out = append(out, item.key)
 		}
-	}
-	return out
-}
-
-// Compose is the two edits first and then second as one, for two edits with no other write between them: applied
-// with the object after second, it does what applying one after the other does. A field that second set back to
-// what it was before first is in it, since first changed it.
-func Compose(first, second *Change) *Change {
-	switch {
-	case first == nil:
-		return second
-	case second == nil:
-		return first
-	case first.whole || second.whole || (first.list == nil) != (second.list == nil):
-		return &Change{whole: true}
-	}
-	return &Change{
-		list:   second.list,
-		order:  first.order || second.order,
-		fields: composeAll(first.fields, second.fields),
-		items:  composeAll(first.items, second.items),
-	}
-}
-
-func composeAll(first, second map[string]*Change) map[string]*Change {
-	if len(first) == 0 {
-		return second
-	}
-	out := make(map[string]*Change, len(first)+len(second))
-	for name, c := range first {
-		out[name] = c
-	}
-	for name, c := range second {
-		out[name] = Compose(out[name], c)
 	}
 	return out
 }

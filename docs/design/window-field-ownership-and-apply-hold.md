@@ -1,9 +1,9 @@
 # Design: field-owned windows, and holding an apply for an incoming commit
 
-Status: **proposal, not built.** [An edit writes the fields it changed](../spec/merge-edits-by-field.md)
-is built, and does most of what part 1 is about. [concurrent-author-windows.md](concurrent-author-windows.md) lets
-two authors' windows stay open side by side when they write different files. This page sets out two
-follow-ups that would reduce conflicts further, in this order:
+Status: **proposal, not built.** [An edit writes the fields it changed](../spec/merge-edits-by-field.md) is built for
+folder-apply, and does most of what part 1 is about. [concurrent-author-windows.md](concurrent-author-windows.md) lets
+two authors' windows stay open side by side when they write different files. This page sets out two follow-ups that
+would reduce conflicts further, in this order:
 
 1. **Part 2, the apply hold, is the next candidate**, if the base change's measurements show forced
    splits by incoming commits are common enough to pay for the latency it adds. It needs only that

@@ -225,11 +225,11 @@ sequenceDiagram
 
 | | folder-apply | Flux and Argo CD |
 | --- | --- | --- |
-| Somebody pushes while an edit waits for its commit | The push is applied first, merged with the edit in the cluster. Then the edit goes to Git | The edit goes to Git first, merged with the push there. Then the commit is applied |
-| An edit is made during an apply | It stays, also for a moment | The apply can write the older value over it, until the `Repair` |
-| The API server refuses a push and an edit together | Git never holds the two together: the push to that object is taken back, and the edit follows | Git holds the two together until the apply fails, and then the object goes back to the version in the cluster |
+| Somebody pushes while an edit waits for its commit | The push is applied first, merged with the edit in the cluster. Then the edit goes to Git | The edit goes to Git first, as the whole object. It undoes the push to that object |
+| An edit is made during an apply | It stays, also for a moment | The apply can write the older value over it, until the `Repair`. Another edit of the object before that loses the first |
+| The API server refuses a push and an edit together | Git never holds the two together: the push to that object is taken back, and the edit follows | Does not happen: Git never holds the two together |
 | A push deletes an object with an edit that is not in Git | The object stays and its file comes back ([why](future/merge-while-applying-plan.md#a-push-deletes-an-object-that-somebody-edited)) | The object is deleted |
-| A `Secret` | The same as any other object | Written whole, so an edit or a push can be lost |
+| A `Secret` | The same as any other object | The same as any other object |
 
 The exceptions for folder-apply are [in the spec](spec/merge-edits-by-field.md#what-folder-apply-can-still-write-over).
 
@@ -425,24 +425,15 @@ push, so a snapshot would publish them over the incoming change.
 
 ## When both sides edit the same object
 
-**Both changes stay, and where both sides changed one field, the API side wins.** In a folder that is applied back,
-a write carries the fields its author changed: the difference between the object before and after the edit, as the
-watch delivered both. Every other field stays as Git has it.
+**The API side wins.** With folder-apply it wins only in the fields that both sides changed, and every other change
+stays, on both sides ([how an edit merges](spec/merge-edits-by-field.md)).
+
+**With Flux and Argo CD it wins for the whole object.** A write carries the object as the watch captured it, so it
+undoes a push to another field of that object that was not applied yet. Whoever pushed has to push again. The commit
+that was undone is in the history.
 
 When a push is rejected because somebody else pushed first, the branch worker fetches the new tip, puts every pending
-write onto it again, and pushes. An edit that changed nothing writes nothing.
-
-When the API server refuses the two changes together, such as a pushed `minReplicas: 5` and an edit to
-`maxReplicas: 3`, the object goes back to the version in the cluster, in a commit that names the fields it dropped.
-`apply_merged_objects_total` counts that. It needs an applier that names the object it could not write, and a
-`GitTarget` that may be written: while one is suspended, Git keeps the refused object, and its applies fail until
-somebody corrects it or the `GitTarget` is resumed
-([every case](spec/merge-edits-by-field.md#when-the-api-server-refuses-the-two-together)).
-
-The whole object is still written, and wins over a push that was not applied yet, when GitOps Reverser does not know
-the version before the edit (after a start, or for a new object), for an encrypted object, and in a folder that is only
-mirrored. [How an edit merges](spec/merge-edits-by-field.md) has the rules for lists and maps, and the full list of
-exceptions.
+write onto it again, and pushes. An edit that changed nothing writes nothing, so it never overwrites the push.
 
 ### What a write does to the file
 
@@ -523,14 +514,10 @@ Nothing of this section holds for folder-apply, which has [its own list](spec/me
 - **An edit made after the flush, while a requested apply runs,** is reverted on the cluster until
   the `Repair`. It keeps its value in Git. It can happen only during an apply GitOps Reverser asked
   for: after a foreign push, a refusal with `Reapply`, a `Repair`, or a `CatchUp`.
-- **A `Secret` edited again before that `Repair`** loses the first edit, in Git and on the cluster, and so does any
-  other object that is [written whole](spec/merge-edits-by-field.md#when-the-whole-object-is-still-written). GitOps
-  Reverser logs and counts it, and does not prevent it
+- **An object edited again before that `Repair`** loses the first edit, in Git and on the cluster. GitOps Reverser logs
+  and counts it, and does not prevent it
   ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
-- **A push that does not fit an edit** is dropped for that object when the API server refuses the two together. The
-  object goes back to the version in the cluster, and `apply_merged_objects_total{outcome="fell_back"}` counts it.
-  When the applier does not name the object, or the `GitTarget` is suspended, the refused object stays in Git and the
-  applies of the folder keep failing: the applier's own status says why.
+- **A push to an object that somebody edits before it is applied** is undone for that object. Nothing counts this.
 - **Pushes wait for the apply.** A save made during an apply is committed and reported `Committed`
   only after the apply ends and its commit is pushed.
 - **A write whose audit fact is late or missing is mirrored.** If it was the applier's, Git gets a

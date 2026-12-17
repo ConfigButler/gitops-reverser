@@ -15,12 +15,10 @@ import (
 
 	gogit "github.com/go-git/go-git/v6"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/depgraph"
-	"github.com/ConfigButler/gitops-reverser/internal/fieldmerge"
 	"github.com/ConfigButler/gitops-reverser/internal/git/manifestedit"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestreport"
@@ -68,23 +66,23 @@ func (w *BranchWorker) planEventsToWorktree(
 	policy *manifestanalyzer.PlacementPolicy,
 	namespaces namespacePolicy,
 	pruneMode v1alpha3.PruneMode,
-) (bool, []bool, map[string][]string, error) {
+) (bool, []bool, error) {
 	root := worktree.Filesystem().Root()
 	view, err := w.worktreeView(worktree)
 	if err != nil {
-		return false, nil, nil, err
+		return false, nil, err
 	}
 	planned, err := w.planBatch(ctx, view, base, events, policy, namespaces, pruneMode,
 		func(batch *writeBatch) { w.scanLayout(ctx, batch, worktree) })
 	if err != nil {
-		return false, nil, nil, err
+		return false, nil, err
 	}
 	// The flush is anchored at renderBase — spec.path, or the common ancestor of spec.path
 	// and every base it reads. The write jail (writeSubdir) is enforced inside the batch, so
 	// a planned write outside spec.path is refused even though the scan reached past it.
 	changed, err := planned.batch.flush(ctx, worktree, root, planned.scope.renderBase)
 	w.takeCommittedView(planned.batch, err)
-	return changed, planned.changedBy, planned.batch.keptFromGit, err
+	return changed, planned.changedBy, err
 }
 
 // ignoredFilesOf is the spec.ignoredFiles of the GitTarget a base's events write, which every one of
@@ -127,15 +125,9 @@ func (w *BranchWorker) planBatch(
 	// Every event in a base shares one GitTarget (events are grouped by base), so they share
 	// one source cluster; resolve this subtree's GVK->GVR against that cluster's registry.
 	mapper := w.mapperForCluster(clusterIDForEvents(events))
-	cluster := clusterIDForEvents(events)
 	batch := w.targetWriteBatch(ctx, mapper, scoped, batchTarget{
 		placement: placementTargetForEvents(events), policy: policy, namespaces: namespaces, pruneMode: pruneMode,
 	})
-	if w.mergeDeclarations != nil {
-		batch.declarations = func(kind schema.GroupVersionKind) *fieldmerge.Declaration {
-			return w.mergeDeclarations(cluster, kind)
-		}
-	}
 	if err := batch.refusal(); err != nil {
 		return plannedBatch{}, err
 	}
@@ -300,11 +292,6 @@ type writeBatch struct {
 	// creates are the objects this batch placed a new document for, each with its path, for
 	// secondCopyPrecondition.
 	creates []plannedCreate
-	// keptFromGit names, by objectKey, the fields of each object an edit was put on in which Git holds another value
-	// than the cluster. See mergeOnto.
-	keptFromGit map[string][]string
-	// declarations is how the lists of a kind merge in the GitTarget's cluster, nil when nothing says.
-	declarations func(schema.GroupVersionKind) *fieldmerge.Declaration
 }
 
 // recordCreate keeps an object the batch placed a new document for, at path, for
@@ -713,7 +700,6 @@ func intendsObject(intents []manifestanalyzer.WriteIntent, obj *unstructured.Uns
 func (wb *writeBatch) upsert(ctx context.Context, event Event) (upsertOutcome, error) {
 	id, ok := manifestIdentity(event.Object)
 	if !ok {
-		event.Object = event.onto(nil)
 		return wb.createNew(ctx, event)
 	}
 	dm := wb.store.ByManifestIdentity[id]
@@ -722,11 +708,10 @@ func (wb *writeBatch) upsert(ctx context.Context, event Event) (upsertOutcome, e
 		// in the generator's inputs, and a new document beside it would collide in the build.
 		if generated := wb.store.GeneratedObjectsFor(event.Object); len(generated) > 0 {
 			if len(generated) == 1 && !wb.writer.isSensitiveIdentifier(event.Identifier) {
-				wb.mergeOnto(&event, generated[0].Rendered.Object)
+				mergeOnto(&event, generated[0].Rendered.Object)
 			}
 			return wb.writeGenerated(ctx, event, generated)
 		}
-		event.Object = event.onto(nil)
 		return wb.createNew(ctx, event)
 	}
 	filePath := wb.docLoc[dm].FilePath
@@ -1108,7 +1093,7 @@ func (wb *writeBatch) patchExisting(
 		return upsertNoChange, nil
 	}
 	gitDoc, _ := manifestedit.NewDocumentAt(filePath, buf.current, idx)
-	merged := wb.mergeOnto(&event, heldObject(buf.current, idx, dm))
+	merged := mergeOnto(&event, heldObject(buf.current, idx, dm))
 	desired := event.Object
 	if wb.namespaces.omitNamespace(dm.NamespaceAbsentFromFile()) && desired != nil {
 		desired = desired.DeepCopy()
@@ -1579,23 +1564,15 @@ func projectDesired(desired *unstructured.Unstructured, merged bool) *unstructur
 	return manifestreport.Project(desired)
 }
 
-// mergeOnto makes the event's object the one Git is to hold, its edits put on held, the object as Git holds it. It
-// reports whether it did: an event without edits, or a document of another apiVersion, is written whole.
-func (wb *writeBatch) mergeOnto(event *Event, held map[string]interface{}) bool {
+// mergeOnto makes the event's object the one Git is to hold, its edit put on held, the object as Git holds it. It
+// reports whether it did: an event without an edit, or a document of another apiVersion, is written whole.
+func mergeOnto(event *Event, held map[string]interface{}) bool {
 	live := event.Object
-	if len(event.edits) == 0 || live == nil || held["apiVersion"] != live.GetAPIVersion() {
+	if event.edit == nil || live == nil || held["apiVersion"] != live.GetAPIVersion() {
 		return false
 	}
 	event.Object = event.onto(held)
 	event.Object.SetNamespace(live.GetNamespace())
-	if wb.keptFromGit == nil {
-		wb.keptFromGit = map[string][]string{}
-	}
-	var declared *fieldmerge.Declaration
-	if wb.declarations != nil {
-		declared = wb.declarations(live.GroupVersionKind())
-	}
-	wb.keptFromGit[objectKey(event.Identifier)] = fieldmerge.Kept(event.Object.Object, live.Object, declared)
 	return true
 }
 

@@ -127,7 +127,7 @@ The files are as Git holds them: an encrypted file is sent encrypted, and the ap
 
 Two more fields say what the push changed. folder-apply then puts only that in the objects as they are in the
 cluster, so an edit made through the Kubernetes API is never written over
-([how the operator makes them](../spec/merge-edits-by-field.md#in-a-folder-that-folder-apply-applies)). A request without
+([how the operator makes them](../spec/merge-edits-by-field.md#how-a-push-and-an-edit-meet)). A request without
 `before` writes every object as `files` has it.
 
 ```json
