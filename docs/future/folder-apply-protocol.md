@@ -153,6 +153,7 @@ cluster, so an edit made through the Kubernetes API is never written over. **The
 | GitOps Reverser follows it, and Git had it | The whole version | Merges the push into the object |
 | GitOps Reverser follows it, and Git did not have it | `apiVersion`, `kind`, namespace and name | Creates it, or merges it into one that somebody made meanwhile |
 | It is encrypted in Git, or a `Secret` | The same, with the `uid`. It may also be left out | Merges, with the decrypted file from `before` as the last version. An entry with the whole version goes before that |
+| Its file has another `apiVersion` than the watch | The whole version, which is not used | Writes it as `files` has it: the two versions cannot be compared |
 | GitOps Reverser does not follow it | None | Writes it as `files` has it: no edit of it would reach Git |
 
 **An object that the push did not change is not written,** whatever the cluster holds. The one exception is an object

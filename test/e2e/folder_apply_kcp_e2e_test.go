@@ -201,6 +201,39 @@ spec:
 		Expect(field("{.data.value}/{.data.by}")).To(Equal("2/a person"))
 	})
 
+	It("finds in kcp what a merge relies on: a patch lands only in the content it tests", func() {
+		const name = "content"
+		_, err := kcp.wsKubectl(hash, "-n", factsNamespace, "create", "configmap", name,
+			"--from-literal=value=<1>")
+		Expect(err).NotTo(HaveOccurred())
+		patch := func(data, labels string) (string, error) {
+			return kcp.wsKubectl(
+				hash,
+				"-n",
+				factsNamespace,
+				"patch",
+				"configmap",
+				name,
+				"--type=json",
+				"-p",
+				fmt.Sprintf(
+					`[{"op":"test","path":"/data","value":%s},{"op":"test","path":"/metadata/labels","value":%s},`+
+						`{"op":"replace","path":"/data/value","value":"2"}]`,
+					data,
+					labels,
+				),
+			)
+		}
+		_, err = patch(`{"value":"<0>"}`, "null")
+		Expect(err).To(HaveOccurred(), "the data is another one")
+		_, err = kcp.wsKubectl(hash, "-n", factsNamespace, "label", "configmap", name, "team=api")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = patch(`{"value":"<1>"}`, "null")
+		Expect(err).To(HaveOccurred(), "somebody added the first label")
+		_, err = patch(`{"value":"<1>"}`, `{"team":"api"}`)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("applies the repository into the workspace, in its target namespace and without what it ignores", func() {
 		applied(pushed)
 		Expect(live(Default, "web", `{.data.color}|{.metadata.annotations.configbutler\.ai/folder-applier}`)).

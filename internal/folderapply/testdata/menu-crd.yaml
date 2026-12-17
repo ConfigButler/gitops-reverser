@@ -11,6 +11,7 @@ spec:
     - name: v1
       served: true
       storage: true
+      subresources: {status: {}}
       schema:
         openAPIV3Schema:
           type: object
@@ -19,6 +20,7 @@ spec:
               type: object
               properties:
                 currency: {type: string, default: EUR}
+                closes: {type: string, nullable: true}
                 dishes:
                   type: array
                   x-kubernetes-list-type: map
@@ -36,3 +38,7 @@ spec:
                   properties:
                     name: {type: string}
                     city: {type: string}
+            status:
+              type: object
+              properties:
+                served: {type: integer}

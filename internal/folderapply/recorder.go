@@ -219,7 +219,7 @@ func (r *recorder) keep(u *unstructured.Unstructured) {
 func (r *recorder) apply(ctx context.Context, u *unstructured.Unstructured, at string,
 	opts ...client.PatchOption) (client.Object, error) {
 	if c := r.push.changeTo(keyOf(u)); c != nil && at != "" {
-		return r.applyChange(ctx, u, c, at, opts...)
+		return r.applyChange(ctx, u, c, opts...)
 	}
 	answer := &unstructured.Unstructured{}
 	if err := answer.UnmarshalJSON(r.manifests[u]); err != nil {

@@ -28,8 +28,8 @@ After a `409` it reads again, merges again and sends again.
 | Base | The last object from the server | The last version of the object in the cluster that Git had too |
 | Draft | What the person typed | That version, with what the push changed |
 | Incoming | The object as it is now | The object as it is now |
-| Save | Only at the version that was merged | The same |
-| `409` | Read, merge, send again, three attempts | Read, merge, send again, three retries |
+| Save | Only at the version that was merged | Only in the content that was merged: a status update does not matter |
+| It changed meanwhile | Read, merge, send again, three attempts | Read, merge, send again, three retries |
 | Both changed one field | Ask the person | **The API wins** |
 
 The last row is the only difference that matters. Nobody sits in front of an apply, so one fixed rule decides. It is
@@ -265,7 +265,8 @@ Alert on `edited` and `refused` deletions: somebody thinks that an object is gon
 | An encrypted custom resource gets a value for a field that had its default until now | The default wins: it looks like an edit, since the file did not hold it, and GitOps Reverser keeps no other version of an encrypted object. `kept` names the field |
 | The folder did not build before the push, or its files cannot be decrypted any more | Nobody can tell what the push changed. Git's version is written, as today |
 | GitOps Reverser does not follow a type that is in the folder | Git's version is written, as today: no edit of it would reach Git |
-| An object changes faster than folder-apply can write | The apply fails after three retries, and is asked again |
+| Somebody edits an object faster than folder-apply can write | The apply fails after three retries, and is asked again. A status update does not count: [the write tests the content](idea-content-version.md#what-we-do-the-write-says-what-it-depends-on), and not the version |
+| An object that the push deletes changes faster than folder-apply can delete, also only in its status | The same. A deletion can only test the version |
 | Two changes are accepted together and do not work together | Nothing notices, as today |
 
 **The price is a short wait.** An edit that is made while a push waits reaches Git after the apply instead of before it.

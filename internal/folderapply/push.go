@@ -7,14 +7,19 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/internal/fieldmerge"
@@ -25,8 +30,8 @@ import (
 // A request that says what its push changed (protocol.Request.Before) has that change merged into the objects as they
 // are in the cluster, so an edit made through the Kubernetes API is never written over. It works as Save does in a form:
 // the push is a draft, made on the last version that Git and the cluster both had, and it is put in the object there is
-// now. Each write is sent at the version that was merged, and after a conflict the object is read and merged again, from
-// the push.
+// now. Each write lands only in the content that was merged, and after an edit the object is read and merged again, from
+// the push. A status update is no edit.
 //
 // An object that GitOps Reverser does not follow is not merged: no edit of it would ever reach Git, so it is written as
 // the folder has it. docs/future/merge-while-applying-plan.md has the reasons.
@@ -66,7 +71,7 @@ type change struct {
 // knownObject is an entry of protocol.Request.Known.
 type knownObject struct {
 	apiVersion, uid string
-	// whole says the entry has more than the object's name.
+	// whole says the entry has more than what names the object.
 	whole bool
 	raw   []byte
 }
@@ -80,11 +85,18 @@ func readKnown(raw []json.RawMessage) (map[objectKey]knownObject, error) {
 			meta.APIVersion == "" || meta.Kind == "" || meta.Name == "" {
 			return nil, fmt.Errorf("entry %d of the request's known is no object", i)
 		}
+		var metadata map[string]json.RawMessage
+		if err := json.Unmarshal(fields["metadata"], &metadata); err != nil {
+			return nil, fmt.Errorf("entry %d of the request's known is no object: %w", i, err)
+		}
 		for _, name := range []string{"apiVersion", "kind", "metadata"} {
 			delete(fields, name)
 		}
+		for _, name := range []string{"namespace", "name", "uid"} {
+			delete(metadata, name)
+		}
 		out[keyOf(&meta)] = knownObject{
-			apiVersion: meta.APIVersion, uid: string(meta.UID), whole: len(fields) > 0, raw: entry,
+			apiVersion: meta.APIVersion, uid: string(meta.UID), whole: len(fields)+len(metadata) > 0, raw: entry,
 		}
 	}
 	return out, nil
@@ -286,21 +298,22 @@ func inGit(u *unstructured.Unstructured) map[string]any {
 	return out.Object
 }
 
-// applyChange sends the merge of c into u as it was last read, at that version, and answers nothing when that changes
-// nothing. An object that names no FolderApplier gets this one's name, also when the push did not change it: one that
-// somebody made through the Kubernetes API would not be pruned otherwise.
-func (r *recorder) applyChange(ctx context.Context, u *unstructured.Unstructured, c *change, at string,
+// applyChange sends the merge of c into u as it was last read, and answers nothing when that changes nothing. The API
+// server takes it only while the object's content is what was read (contentPatch), so an edit is merged again and a
+// status update changes nothing. An object that names no FolderApplier gets this one's name, also when the push did not
+// change it: one that somebody made through the Kubernetes API would not be pruned otherwise.
+func (r *recorder) applyChange(ctx context.Context, u *unstructured.Unstructured, c *change,
 	opts ...client.PatchOption) (client.Object, error) {
 	key := keyOf(u)
 	s := r.state(key)
 	if c.unchanged && s.owner == r.owner {
 		return nil, nil //nolint:nilnil // as below
 	}
-	var live unstructured.Unstructured
-	if err := live.UnmarshalJSON(s.live); err != nil {
+	content, err := contentOfJSON(s.live)
+	if err != nil {
 		return nil, err
 	}
-	contentOf(live.Object)
+	live := &unstructured.Unstructured{Object: content}
 	merged := live.DeepCopy()
 	if !c.unchanged {
 		after, err := contentOfJSON(r.manifests[u])
@@ -321,11 +334,108 @@ func (r *recorder) applyChange(ctx context.Context, u *unstructured.Unstructured
 	if apiequality.Semantic.DeepEqual(live.Object, merged.Object) {
 		return nil, nil //nolint:nilnil // no answer is a write that was not needed (recorder.send)
 	}
-	live.SetResourceVersion(at)
-	merged.SetResourceVersion(at)
-	patch := client.MergeFromWithOptions(&live, client.MergeFromWithOptimisticLock{})
+	patch, err := json.Marshal(contentPatch(s.uid, live.Object, merged.Object))
+	if err != nil {
+		return nil, err
+	}
 	opts = append(opts, client.FieldOwner(r.manager))
-	return merged, r.client.Patch(ctx, merged, patch, opts...)
+	if err = r.client.Patch(
+		ctx,
+		merged,
+		client.RawPatch(types.JSONPatchType, patch),
+		opts...); apierrors.IsInvalid(
+		err,
+	) {
+		return nil, r.invalid(ctx, u, s, err)
+	}
+	return merged, err
+}
+
+// invalid tells an object that is not valid from one whose content changed since it was read as merged: the API server
+// answers both alike. The second is a conflict, so the push is merged again (send).
+func (r *recorder) invalid(ctx context.Context, u *unstructured.Unstructured, merged objectState, err error) error {
+	if end := r.readAgain(ctx, u, "", err, nil); end != nil {
+		return end
+	}
+	if sameContent(merged, r.state(keyOf(u))) {
+		return err
+	}
+	return apierrors.NewConflict(schema.GroupResource{Group: u.GroupVersionKind().Group, Resource: u.GetKind()},
+		u.GetName(), errContentChanged)
+}
+
+// errContentChanged says why a merge was not written. The operator reads in it that the API server refused nothing.
+var errContentChanged = errors.New("the object has been modified since the push was merged into it")
+
+// patchOp is one operation of a JSON patch.
+type patchOp struct {
+	Op    string `json:"op"`
+	Path  string `json:"path"`
+	Value any    `json:"value"`
+}
+
+// contentPatch makes merged of live, the content of the object uid as it was read. It tests all of it, which a status
+// update does not change: the API server refuses the whole patch once the object has anything else there. A field that
+// live does not hold and merged does is tested for null, which holds while it is missing.
+func contentPatch(uid string, live, merged map[string]any) []patchOp {
+	ops := []patchOp{{Op: "test", Path: "/metadata/uid", Value: uid}}
+	tests := func(path string, live, merged map[string]any) {
+		for _, name := range fieldsOf(live, merged) {
+			if path != "" || name != "metadata" { // the metadata as a whole holds the resourceVersion
+				ops = append(ops, patchOp{Op: "test", Path: pointer(path, name), Value: live[name]})
+			}
+		}
+	}
+	tests("", live, merged)
+	was, _ := live["metadata"].(map[string]any)
+	is, _ := merged["metadata"].(map[string]any)
+	tests("/metadata", was, is)
+	return append(ops, changeOps("", live, merged)...)
+}
+
+// changeOps makes is of was, the map at path. A list is replaced as a whole.
+func changeOps(path string, was, is map[string]any) []patchOp {
+	var ops []patchOp
+	for _, name := range fieldsOf(was, is) {
+		old, had := was[name]
+		value, has := is[name]
+		oldMap, wasMap := old.(map[string]any)
+		newMap, isMap := value.(map[string]any)
+		at := pointer(path, name)
+		switch {
+		case !has:
+			ops = append(ops, patchOp{Op: "remove", Path: at})
+		case !had:
+			ops = append(ops, patchOp{Op: "add", Path: at, Value: value})
+		case wasMap && isMap:
+			ops = append(ops, changeOps(at, oldMap, newMap)...)
+		case !apiequality.Semantic.DeepEqual(old, value):
+			ops = append(ops, patchOp{Op: "replace", Path: at, Value: value})
+		}
+	}
+	return ops
+}
+
+// fieldsOf are the names of the fields that either map holds, sorted.
+func fieldsOf(a, b map[string]any) []string {
+	names := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// pointer is the JSON pointer of a field of the map at path.
+func pointer(path, name string) string {
+	return path + "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(name)
+}
+
+// sameContent reports whether an object is, in all that a push is merged into, what it was when it was read before.
+func sameContent(before, now objectState) bool {
+	was, err := contentOfJSON(before.live)
+	if err != nil || before.uid != now.uid {
+		return false
+	}
+	is, err := contentOfJSON(now.live)
+	return err == nil && apiequality.Semantic.DeepEqual(was, is)
 }
 
 // own names the FolderApplier owner on obj.
