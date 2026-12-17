@@ -93,7 +93,7 @@ func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry, c *
 		return false, nil
 	}
 	gv, _ := schema.ParseGroupVersion(e.APIVersion)
-	if c != nil {
+	if c != nil && c.base != nil {
 		gv, _ = schema.ParseGroupVersion(c.apiVersion)
 	}
 	for range pruneAttempts {

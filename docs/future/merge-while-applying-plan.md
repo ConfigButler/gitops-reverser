@@ -103,7 +103,7 @@ edit waiting, stays in Git as today: whoever pushed it has to correct it.
 |---|---|
 | `before` in the request | The files that the push changed, as they were before it. With `files`, this shows what the push changed |
 | `known` in the request | For each object that the push changed, the last version in the cluster that Git had too |
-| `kept` in the answer | The objects and fields where the edit won, for the log, the commit and a metric |
+| `kept` in the answer | The objects and fields where the edit won, without values, for the log, the commit and a metric |
 
 [The protocol](folder-apply-protocol.md#what-the-push-changed) has them in full.
 
@@ -140,7 +140,7 @@ krm-stream protects an edit **until** somebody saves it, and this plan **after**
 is no code to share. It gives the same content as `fieldmerge` in 4,989 of 5,000 random cases, and
 [both sides can learn something](../facts/krm-stream-and-fieldmerge.md). This plan takes two things from it:
 
-- The merge returns the conflicts, with the value that lost. `kept` needs exactly that.
+- The merge returns the conflicts, with the value that lost. `kept` names the fields, and leaves the values out.
 - After a `409`, compare the `uid` first, and merge again from the push.
 
 ## Flux and Argo CD

@@ -203,8 +203,8 @@ func (r *recorder) dryRun(ctx context.Context, u *unstructured.Unstructured) (bo
 	return changes, err
 }
 
-// keep records that u needs no write. It is this FolderApplier's all the same, so its uid is kept: without it, it
-// would not be pruned once it leaves the folder.
+// keep records that u needs no write any more. It is this FolderApplier's, also when none was sent, so its uid is kept:
+// without it, it would not be pruned once it leaves the folder.
 func (r *recorder) keep(u *unstructured.Unstructured) {
 	s := r.state(keyOf(u))
 	s.live, s.managed = nil, nil

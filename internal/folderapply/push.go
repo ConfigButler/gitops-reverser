@@ -54,7 +54,7 @@ type change struct {
 	before []byte
 	// base is the last version in the cluster that Git had too, as JSON. Nil for a removed object that is not followed.
 	base []byte
-	// apiVersion is that of before and base, for an object that the push removed.
+	// apiVersion is that of base, for an object that the push removed.
 	apiVersion string
 	// uid is the object's in the cluster, when it was there; empty when nobody saw it there.
 	uid string
@@ -63,17 +63,26 @@ type change struct {
 // knownObject is an entry of protocol.Request.Known.
 type knownObject struct {
 	apiVersion, uid string
-	raw             []byte
+	// whole says the entry has more than the object's name.
+	whole bool
+	raw   []byte
 }
 
 func readKnown(raw []json.RawMessage) (map[objectKey]knownObject, error) {
 	out := make(map[objectKey]knownObject, len(raw))
 	for i, entry := range raw {
 		var meta metav1.PartialObjectMetadata
-		if json.Unmarshal(entry, &meta) != nil || meta.Kind == "" || meta.Name == "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(entry, &meta) != nil || json.Unmarshal(entry, &fields) != nil ||
+			meta.APIVersion == "" || meta.Kind == "" || meta.Name == "" {
 			return nil, fmt.Errorf("entry %d of the request's known is no object", i)
 		}
-		out[keyOf(&meta)] = knownObject{apiVersion: meta.APIVersion, uid: string(meta.UID), raw: entry}
+		for _, name := range []string{"apiVersion", "kind", "metadata"} {
+			delete(fields, name)
+		}
+		out[keyOf(&meta)] = knownObject{
+			apiVersion: meta.APIVersion, uid: string(meta.UID), whole: len(fields) > 0, raw: entry,
+		}
 	}
 	return out, nil
 }
@@ -82,8 +91,8 @@ func readKnown(raw []json.RawMessage) (map[objectKey]knownObject, error) {
 type lastKnown struct {
 	objects map[objectKey]knownObject
 	uids    map[objectKey]string
-	// encrypted reports an object that GitOps Reverser knows no content of: what the folder had before the push is
-	// taken for it.
+	// encrypted reports an object that GitOps Reverser normally knows no content of: what the folder had before the
+	// push is then taken for it.
 	encrypted func(client.Object) bool
 }
 
@@ -98,7 +107,7 @@ func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change 
 	}
 	c := &change{before: was, uid: cmp.Or(k.uid, l.uids[key]), base: k.raw}
 	switch {
-	case l.encrypted(obj):
+	case l.encrypted(obj) && !k.whole:
 		if c.base = was; was == nil {
 			c.base = []byte("{}")
 		}
@@ -140,7 +149,9 @@ func newPush(before, after []*unstructured.Unstructured, manifests map[*unstruct
 		if c == nil {
 			c = &change{}
 		}
-		c.apiVersion = obj.GetAPIVersion()
+		if c.base != nil {
+			c.apiVersion = obj.GetAPIVersion()
+		}
 		p.removed[key] = c
 	}
 	return p, nil

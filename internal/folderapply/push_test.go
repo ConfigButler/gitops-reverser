@@ -422,6 +422,57 @@ func TestPush_FailsForAnObjectThatKeepsChanging(t *testing.T) {
 	require.Equal(t, map[string]any{"a": strconv.Itoa(writeRetries + 2), "b": "1"}, dataOf(p.get(a)))
 }
 
+// An edit that comes after the dry run sets the only field of the push, so nothing is left to write. The object is still
+// the applier's: it is deleted once its file is.
+func TestPush_AnEditThatLeavesNothingToWriteKeepsTheObjectInTheInventory(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.faults.add("configmaps", "a", meanwhile(func() { p.edits(a, "2", "data", "a") }))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9'")})
+	p.succeeds(run, keptFields("v1", "ConfigMap", "a", "data.a"))
+	require.Empty(t, run.Written)
+
+	p.git = p.folder(map[string]string{"a": configMapOf("a", "a: '2'")})
+	p.gitHasTheClusters("a", a)
+	deleted := p.push(nil)
+	p.succeeds(deleted)
+	require.Len(t, deleted.Deleted, 1)
+}
+
+func TestPush_OfAFinalizerAloneIsWritten(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.succeeds(
+		p.push(map[string]string{"a": strings.Replace(a, "{name: a}", "{name: a, finalizers: [example.com/hold]}", 1)}),
+	)
+	require.Equal(t, []string{"example.com/hold"}, p.get(a).GetFinalizers())
+	p.edits(a, []any{}, "metadata", "finalizers")
+}
+
+// The push encrypts a file that was plain, so there is a whole known version of the object, and that is used. Compared
+// with the file, the default of replicas would look like an edit.
+func TestPush_ThatEncryptsAPlainFileIsComparedWithTheKnownVersion(t *testing.T) {
+	pair := newKeyPair(t)
+	p := inSync(t, map[string]string{"web": deployment("nginx:1", "")})
+	p.decrypting(pair.private)
+	after := deployment("nginx:1", "replicas: 3")
+	p.succeeds(p.push(map[string]string{"web": encryptFor(t, pair.public, after, formats.Yaml, "^env$")}))
+	replicas, _, _ := unstructured.NestedInt64(p.get(after).Object, "spec", "replicas")
+	require.Equal(t, int64(3), replicas)
+}
+
+// An object that is not followed is read at the version the inventory has, and not at that of its last file, which the
+// cluster may no longer serve.
+func TestPush_ThatDeletesAnObjectThatIsNotFollowedReadsItAsTheInventoryHasIt(t *testing.T) {
+	gone := &unstructured.Unstructured{Object: fromYAML(t,
+		"apiVersion: test.configbutler.ai/v1beta1\nkind: Menu\nmetadata: {name: lunch}\n")}
+	push, err := newPush([]*unstructured.Unstructured{gone}, nil, nil, lastKnown{encrypted: isSecret})
+	require.NoError(t, err)
+	c, removed := push.removes(InventoryEntry{APIVersion: "test.configbutler.ai/v1", Kind: "Menu", Name: "lunch"})
+	require.True(t, removed)
+	require.Empty(t, c.apiVersion)
+}
+
 // Somebody deletes the object after it was read.
 func TestPush_AnObjectDeletedDuringTheApplyStaysDeleted(t *testing.T) {
 	a := configMapOf("a", "a: '1'")
@@ -762,12 +813,14 @@ func TestPush_WithoutAnAnswerAboutTheSchemaWritesNothing(t *testing.T) {
 // The request says more than the folder: what the operator sends is checked.
 func TestPush_WithAKnownObjectThatIsNone(t *testing.T) {
 	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
-	req := p.pushRequest(maps.Clone(p.git))
-	req.Known = []json.RawMessage{[]byte(`{"apiVersion": "v1"}`)}
-	run, err := p.applier.Run(context.Background(), req, nil)
-	require.NoError(t, err)
-	require.Equal(t, protocol.CauseBuildFailed, run.Cause)
-	require.Contains(t, run.Reason, "known")
+	for _, known := range []string{`{"apiVersion": "v1"}`, `{"kind": "ConfigMap", "metadata": {"name": "a"}}`, `[]`} {
+		req := p.pushRequest(maps.Clone(p.git))
+		req.Known = []json.RawMessage{[]byte(known)}
+		run, err := p.applier.Run(context.Background(), req, nil)
+		require.NoError(t, err)
+		require.Equal(t, protocol.CauseBuildFailed, run.Cause, known)
+		require.Contains(t, run.Reason, "known")
+	}
 }
 
 // The run's record has what an edit kept, for an operator whose connection broke off.

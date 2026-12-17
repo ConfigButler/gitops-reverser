@@ -40,7 +40,7 @@ func openAPIOf(cfg *rest.Config) (openapi.Client, error) {
 
 // of is how an object merges. It is nil, so that every list is one value, for a type the cluster declares nothing of. A
 // cluster that gives no answer is an error: merged without its schema, a push to a list would lose to any edit of it.
-func (d *declarations) of(_ context.Context, obj *unstructured.Unstructured) (*fieldmerge.Declaration, error) {
+func (d *declarations) of(ctx context.Context, obj *unstructured.Unstructured) (*fieldmerge.Declaration, error) {
 	gvk := obj.GroupVersionKind()
 	gv := gvk.GroupVersion()
 	d.mu.Lock()
@@ -48,7 +48,7 @@ func (d *declarations) of(_ context.Context, obj *unstructured.Unstructured) (*f
 	if kinds, read := d.kinds[gv]; read {
 		return kinds[gvk], nil
 	}
-	kinds, err := d.read(gv)
+	kinds, err := d.read(ctx, gv)
 	switch {
 	case apierrors.IsNotFound(err), apierrors.IsForbidden(err):
 		ctrl.Log.WithName("folder-apply").Info("the cluster does not say how the lists of a group and version merge: "+
@@ -63,12 +63,13 @@ func (d *declarations) of(_ context.Context, obj *unstructured.Unstructured) (*f
 	return kinds[gvk], nil
 }
 
-func (d *declarations) read(gv schema.GroupVersion) (map[schema.GroupVersionKind]*fieldmerge.Declaration, error) {
+func (d *declarations) read(ctx context.Context, gv schema.GroupVersion) (
+	map[schema.GroupVersionKind]*fieldmerge.Declaration, error) {
 	notServed := apierrors.NewNotFound(schema.GroupResource{Resource: "openapi"}, gv.String())
 	if d.openAPI == nil {
 		return nil, notServed
 	}
-	paths, err := d.openAPI.Paths()
+	paths, err := openapi.ToClientWithContext(d.openAPI).PathsWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +81,7 @@ func (d *declarations) read(gv schema.GroupVersion) (map[schema.GroupVersionKind
 	if !served {
 		return nil, notServed
 	}
-	document, err := path.Schema("application/json")
+	document, err := path.SchemaWithContext(ctx, "application/json")
 	if err != nil {
 		return nil, err
 	}

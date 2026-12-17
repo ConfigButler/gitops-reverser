@@ -132,8 +132,11 @@ func (r *recorder) applyPending(ctx context.Context, p *pending, managers []ssa.
 		}
 	}
 	if took || p.changes {
-		return r.write(ctx, p.obj)
+		if err := r.write(ctx, p.obj); err != nil {
+			return err
+		}
 	}
+	// Also after a write: an edit since the dry run can have left nothing to write.
 	r.keep(p.obj)
 	return nil
 }
