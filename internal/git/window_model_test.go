@@ -93,6 +93,7 @@ import (
 //
 // WINDOW_MODEL_SEEDS and WINDOW_MODEL_STEPS raise the search; a failure names its seed, and
 // WINDOW_MODEL_SEED replays one. WINDOW_MODEL_LOGS prints the worker's log with a failure.
+// `task test-model-search` runs many seeds in parallel, and `task test-model-replay` prints one (CONTRIBUTING.md).
 
 const (
 	// modelIdle and modelMax are the commit window the GitTarget declares none of, so the loop's default.
@@ -3780,6 +3781,9 @@ func (m *folderApplyModel) push() {
 
 // written checks a write of the applier's: what it changes of an object is no edit that Git never had.
 func (m *folderApplyModel) written(name string, before, after *fakeObject) {
+	if after == nil && m.waiting[[2]string{name, ""}] == "made" {
+		delete(m.waiting, [2]string{name, ""}) // somebody pushed a file of it meanwhile, and then took that away
+	}
 	if before == nil {
 		_, waits := m.waiting[[2]string{name, ""}]
 		require.False(m.t, waits, "%s was deleted, and the applier made it again before Git knew", name)
@@ -3862,7 +3866,7 @@ func (m *folderApplyModel) answerOne(calm bool) bool {
 		m.reach["an edit waited while a push was applied"]++
 	}
 	m.forbidden = map[string]bool{}
-	if !calm && m.rnd.Intn(5) == 0 {
+	if !calm && m.rnd.Intn(3) == 0 {
 		m.forbidden[m.pick(m.names)] = true
 	}
 	if !calm && m.rnd.Intn(2) == 0 {
@@ -3917,7 +3921,12 @@ func (m *folderApplyModel) answerOne(calm bool) bool {
 
 func (m *folderApplyModel) step() {
 	m.t.Helper()
-	switch n := m.rnd.Intn(20); {
+	switch n := m.rnd.Intn(21); {
+	case n == 20:
+		if !m.snapshotHides() {
+			m.t.Log("the watch starts again, with a snapshot")
+			m.snapshot()
+		}
 	case n < 7:
 		m.edit()
 	case n < 10:
@@ -3936,6 +3945,20 @@ func (m *folderApplyModel) step() {
 		m.loop.endWake(0)
 	}
 	m.follow()
+}
+
+// snapshotHides reports whether a snapshot taken now would not tell of something that happened, which the docs list: with
+// PruneOnEvent, a deletion leaves the file in Git, and an edit that the applier wrote on looks like a part of that write.
+func (m *folderApplyModel) snapshotHides() bool {
+	edited := map[string]bool{}
+	for _, event := range m.undelivered {
+		name := event.Identifier.Name
+		if event.Object == nil || event.UserInfo.Username == applierUser && edited[name] {
+			return true
+		}
+		edited[name] = event.UserInfo.Username != applierUser
+	}
+	return false
 }
 
 // correct has somebody push a value that fits, to each object whose file holds a pair the API server refuses. An apply

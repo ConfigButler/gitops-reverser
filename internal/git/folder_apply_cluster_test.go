@@ -533,6 +533,16 @@ func (c *fakeCluster) settled() {
 		require.True(c.t, held, name)
 		require.Equal(c.t, o.data, data, name)
 	}
+	for name := range c.seen {
+		_, held := c.inGit(name)
+		require.Equal(
+			c.t,
+			c.objects[name] != nil,
+			held,
+			"%s is in Git and not in the cluster, or the other way around",
+			name,
+		)
+	}
 	for key, o := range c.loop.followed {
 		require.False(c.t, o.waits, "%s still waits for Git", key.object.object)
 	}

@@ -197,21 +197,26 @@ data:
 `, pushedName, testNs), "e2e: another writer adds a ConfigMap to the folder")
 		applyConfigMap(testNs, "folder-apply-second-edit")
 
+		// The push is applied first, then the edit goes to Git, and a second run adopts the object that the edit made. The
+		// first run is over in a second, so the claim shows the second one.
 		var applied claimOperation
 		Eventually(func(g Gomega) {
 			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
-			g.Expect(op.Reason).To(Equal("ForeignCommit"))
+			g.Expect(op.Reason).To(Equal("CatchUp"))
 			g.Expect(op.Phase).To(Equal("Succeeded"))
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue(),
 				"the request names a commit that holds the push")
+			files, err := gitRun(repo.CheckoutDir, "grep", "-l", "folder-apply-second-edit", op.Commit)
+			g.Expect(err).NotTo(HaveOccurred(), files)
+			g.Expect(files).NotTo(BeEmpty(), "and the object that the edit made")
 			color, err := kubectlRunInNamespace(testNs, "get", "configmap", pushedName, "-o", "jsonpath={.data.color}")
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(strings.TrimSpace(color)).To(Equal("green"))
 			applied = op
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
 
-		By("the ConfigMap the FolderApplier created is its own write: no apply to adopt it follows")
+		By("the ConfigMap the FolderApplier created is its own write: no other apply to adopt it follows")
 		Consistently(func(g Gomega) {
 			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
 			g.Expect(op.Token).To(Equal(applied.Token), "an object taken for an API create asks for a CatchUp")

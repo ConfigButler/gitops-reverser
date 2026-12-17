@@ -41,9 +41,9 @@ type reportedWrites struct {
 	deleted map[string]bool
 	// applied is the commit the cluster was made of last, nil when no apply succeeded (applier_push.go).
 	applied *appliedTree
-	// followed are the uids of those of written and deleted that GitOps Reverser follows, whose events will come, and
-	// awaitUntil is how long the next apply waits for them.
-	followed   map[string]bool
+	// followed are the objects the last apply wrote or deleted that GitOps Reverser follows, by uid, with the version it
+	// wrote last: their events will come, and awaitUntil is how long the next apply waits for them.
+	followed   map[string]string
 	awaitUntil time.Time
 }
 
@@ -57,8 +57,8 @@ func (r *reportedWrites) awaits(now time.Time) bool {
 	if r == nil || !now.Before(r.awaitUntil) {
 		return false
 	}
-	for uid := range r.followed {
-		if r.deleted[uid] || len(r.written[uid]) > 0 {
+	for uid, version := range r.followed {
+		if r.deleted[uid] || r.written[uid][version] {
 			return true
 		}
 	}

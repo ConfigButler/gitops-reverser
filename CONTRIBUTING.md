@@ -92,6 +92,35 @@ If fuzzing finds a crash, Go writes the reproducer under
 regression case, replayed by `task test` thereafter. See
 [`docs/finished/dynamic-analysis-fuzzing-plan.md`](docs/finished/dynamic-analysis-fuzzing-plan.md).
 
+## Random models of the branch worker
+
+Edits, pushes and applies can come in any order, and most orders are ones nobody thinks of. So
+[`internal/git/window_model_test.go`](internal/git/window_model_test.go) plays random sequences of them against the branch
+worker, and checks every step against a model that shares no code with it: no edit is written over, no push is lost, and
+in the end Git and the cluster hold the same. One random sequence is a *seed*.
+
+`task test` runs a few seeds of each model. After a change of how the worker commits, pushes or asks for an apply, run
+more:
+
+```bash
+task test-model-search                        # 400 seeds of the folder-apply model, about 2 minutes
+task test-model-search FIRST=401 LAST=3000    # others, about 10 minutes
+task test-model-search MODEL=KeyedChanges     # another model
+task test-model-replay SEED=184               # what happens in one seed, up to the failure
+task test-model-replay SEED=184 WORKER_LOG=1  # the same, with the log of the worker
+```
+
+A seed that fails is a bug in the worker or in the model. Find out which, and write it down as a test of its own, with a
+name that says what happens (`TestFolderApply_...` in
+[`internal/git/applier_push_test.go`](internal/git/applier_push_test.go) has examples). Do not refer to the seed number:
+it stands for another sequence as soon as the model changes.
+
+To see whether the tests notice a mistake, make one on purpose. This does not change your checkout:
+
+```bash
+hack/test-mutant.sh <file> '<old text>' '<new text>' <package> [test regexp]
+```
+
 ## E2E tests
 
 ```bash

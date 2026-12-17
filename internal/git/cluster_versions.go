@@ -244,7 +244,7 @@ func (l *branchWorkerEventLoop) setGit(key versionKey, v *clusterVersion) {
 func (l *branchWorkerEventLoop) applied(event Event) {
 	key := versionKeyOf(event)
 	if event.Operation == string(itypes.OperationDelete) || event.Object == nil {
-		delete(l.followed, key)
+		l.appliedDeletion(key, event)
 		return
 	}
 	o := l.followed[key]
@@ -278,6 +278,37 @@ func (l *branchWorkerEventLoop) applied(event Event) {
 	l.setGit(key, &clusterVersion{uid: event.UID, object: git})
 	if o := l.followed[key]; waiting != nil && !o.waits {
 		l.sayWrittenOver(key, event)
+	}
+}
+
+// appliedDeletion records that the applier deleted an object. Writes of it that are not in Git write nothing any more: they
+// would bring back the file that somebody pushed away. folder-apply keeps an object with an edit that Git does not have,
+// so these cancel each other out, but for the few cases the spec lists.
+func (l *branchWorkerEventLoop) appliedDeletion(key versionKey, event Event) {
+	if o := l.followed[key]; o != nil && o.waits && o.live != nil {
+		l.sayWrittenOver(key, event)
+	}
+	delete(l.followed, key)
+	for _, window := range l.windows.all() {
+		for path, held := range window.pathToEvent {
+			if versionKeyOf(held) == key {
+				held.overtaken = true
+				window.pathToEvent[path] = held
+			}
+		}
+	}
+	again := false
+	for i := range l.pendingWrites {
+		write := &l.pendingWrites[i]
+		for j := range write.Events {
+			if versionKeyOf(write.Events[j]) == key {
+				write.Events[j].overtaken, again = true, true
+			}
+		}
+		write.settles = slices.DeleteFunc(write.settles, func(e settledEdit) bool { return e.key == key })
+	}
+	if again {
+		l.commitAgain()
 	}
 }
 
@@ -453,9 +484,9 @@ func (e settledEdit) on(object map[string]any) map[string]any {
 	case e.whole:
 		return e.after
 	case object == nil:
-		// Somebody pushed a file of it after another push had taken it away: Git has what the write changes, and nobody
-		// knows of more.
-		object = namedAs(e.after)
+		// It was to change a file that a push had taken away and that was to come back. Somebody pushed a new one first,
+		// and nobody knows what that has of the object in the cluster.
+		return namedAs(e.after)
 	}
 	return e.change.Apply(e.after, object)
 }
@@ -491,7 +522,7 @@ func (l *branchWorkerEventLoop) settledBy(write *PendingWrite) []settledEdit {
 	}
 	var out []settledEdit
 	for _, event := range write.Events {
-		if !l.follows(event) {
+		if !l.follows(event) || event.overtaken {
 			continue
 		}
 		e := settledEdit{key: versionKeyOf(event), uid: event.UID}
@@ -514,8 +545,9 @@ func (l *branchWorkerEventLoop) settledBy(write *PendingWrite) []settledEdit {
 }
 
 // askWhenStranded asks for a fresh snapshot of an object's GitTarget when the cluster differs from Git and no edit is on
-// its way to say so. Such a difference is nobody's: a push that an edit won from, after that edit was taken back, or one
-// to an object that a push before it had deleted. done is a write that is in Git, nil for none.
+// its way to say so. Such a difference is nobody's: a push that an edit won from, after that edit was taken back, one to
+// an object that a push before it had deleted, or the rest of an object whose file was to come back, when somebody pushed
+// a new file of it first. done is a write that is in Git, nil for none.
 func (l *branchWorkerEventLoop) askWhenStranded(key versionKey, done *PendingWrite) {
 	if o := l.followed[key]; o != nil && o.waits && !l.onItsWay(key, done) {
 		l.rerequestSnapshot(key.target)
@@ -533,7 +565,7 @@ func (l *branchWorkerEventLoop) onItsWay(key versionKey, done *PendingWrite) boo
 	}
 	for _, window := range l.windows.all() {
 		for _, event := range window.pathToEvent {
-			if versionKeyOf(event) == key {
+			if versionKeyOf(event) == key && !event.overtaken {
 				return true
 			}
 		}
@@ -559,6 +591,20 @@ func (l *branchWorkerEventLoop) settledBySnapshot(req *ResyncRequest, write *Pen
 		out = append(out, e)
 	}
 	return out
+}
+
+// changedNothing takes the write at i out of the pending writes: the tree holds all of it. Git does too, but for the
+// objects that a write before it has an edit of: that one is not published yet, and says so once it is.
+func (l *branchWorkerEventLoop) changedNothing(i int) {
+	before := map[versionKey]bool{}
+	for j := range l.pendingWrites[:i] {
+		for _, e := range l.pendingWrites[j].settles {
+			before[e.key] = true
+		}
+	}
+	write := l.removeAt(i)
+	write.settles = slices.DeleteFunc(write.settles, func(e settledEdit) bool { return before[e.key] })
+	l.reachedGit(&write)
 }
 
 // reachedGit records that a write is in Git, or that Git held all of it already. An object that somebody made through the
@@ -619,6 +665,8 @@ func (l *branchWorkerEventLoop) noteFollowed(req *ResyncRequest) {
 
 // noteListed records an object as a snapshot lists it.
 func (l *branchWorkerEventLoop) noteListed(state *applierState, event Event) {
+	// Whatever its version, the events before it are not coming any more.
+	delete(state.reports.followed, event.UID)
 	if state.reports.lists(event) {
 		l.applied(event)
 		return

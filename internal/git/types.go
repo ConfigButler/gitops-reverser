@@ -649,6 +649,10 @@ type ResyncRequest struct {
 	// the worker never blocks delivering it.
 	Result chan ResyncResult
 
+	// replaceable says that folder-apply applies the GitTarget and that the snapshot is no baseline: when somebody
+	// pushes before it is published, a fresh one replaces it (dropOvertaken).
+	replaceable bool
+
 	// payloadBytes is the snapshot's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64
 	sized        bool
@@ -866,6 +870,9 @@ type Event struct {
 	// edits are what the event's edits changed, for an object that is written by field; empty for one that is
 	// written whole. Object is the last version either way. Stamped by the branch worker (object_edit.go).
 	edits []objectEdit
+	// overtaken says that folder-apply deleted the object since, for a push that took its file away: there is nothing
+	// left to write. Stamped by the branch worker (cluster_versions.go).
+	overtaken bool
 
 	// payloadBytes is the object's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64

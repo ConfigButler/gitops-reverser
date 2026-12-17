@@ -257,17 +257,18 @@ func (l *branchWorkerEventLoop) keyOfRef(state *applierState, ref protocol.Objec
 	return versionKey{}, false
 }
 
-// followedOf are the uids of what an apply wrote and deleted of the objects that GitOps Reverser follows.
-func (l *branchWorkerEventLoop) followedOf(state *applierState, wrote AppliedWrites) map[string]bool {
-	followed := map[string]bool{}
+// followedOf are the objects that GitOps Reverser follows of what an apply wrote and deleted, by uid, with the version it
+// wrote last.
+func (l *branchWorkerEventLoop) followedOf(state *applierState, wrote AppliedWrites) map[string]string {
+	followed := map[string]string{}
 	for _, w := range wrote.Written {
 		if _, ok := l.keyOfRef(state, w.Object); ok {
-			followed[w.UID] = true
+			followed[w.UID] = w.Version
 		}
 	}
 	for _, o := range l.followed {
 		if o.live != nil && slices.Contains(wrote.Deleted, o.live.uid) {
-			followed[o.live.uid] = true
+			followed[o.live.uid] = ""
 		}
 	}
 	return followed
@@ -302,7 +303,7 @@ func (l *branchWorkerEventLoop) waitingEvents() []Event {
 	for _, window := range l.windows.all() {
 		events = append(events, window.orderedEvents()...)
 	}
-	return events
+	return slices.DeleteFunc(events, func(event Event) bool { return event.overtaken })
 }
 
 // ownPushApplied moves the commit that was applied last along with a push of this worker's own: the cluster has what it
@@ -604,15 +605,21 @@ func (l *branchWorkerEventLoop) commitAgain() {
 	l.w.invalidateBase("the pending writes are committed again")
 }
 
-// dropPutBacks drops the writes that were to put objects back and are not published. Somebody pushed again, or the push
-// is asked for again: the answer to that says anew what has to be put back.
-func (l *branchWorkerEventLoop) dropPutBacks() {
+// dropOvertaken drops the writes that are not published and that an apply of what somebody pushed makes out of date.
+// The answer to it says anew which objects have to be put back, and a snapshot holds the versions before the push, so a
+// fresh one is asked for.
+func (l *branchWorkerEventLoop) dropOvertaken() {
 	dropped := false
 	for i := len(l.pendingWrites) - 1; i >= 0; i-- {
-		if l.pendingWrites[i].putsBack {
+		switch write := &l.pendingWrites[i]; {
+		case write.putsBack:
 			l.removeAt(i)
-			dropped = true
+		case write.origin.replaceable():
+			l.discardDecided(i)
+		default:
+			continue
 		}
+		dropped = true
 	}
 	if dropped {
 		l.commitAgain()

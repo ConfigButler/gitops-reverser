@@ -102,6 +102,8 @@ func (l *branchWorkerEventLoop) handleResyncRequest(req *ResyncRequest) {
 		l.discardSnapshot(req, reason)
 		return
 	}
+	state := l.applierOf(req.GitTargetName, req.GitTargetNamespace)
+	req.replaceable = state != nil && state.reports != nil && !l.gitAhead() && l.snapshotsWait(req)
 	l.applyResync(req)
 }
 
@@ -228,7 +230,8 @@ func (l *branchWorkerEventLoop) rerequestSnapshots() {
 
 // initialSnapshotsPublished reports whether a GitTarget's initial snapshots are published: every
 // collection it watches has a settled snapshot, applied, refused or failed (the watch side says so,
-// initialSnapshots), and the worker holds no resync of it, queued or decided and not yet published.
+// initialSnapshots), and the worker holds no resync of it, queued or decided and not yet published. One that is
+// replaceable does not count: an apply of what somebody pushed does not wait for it.
 func (l *branchWorkerEventLoop) initialSnapshotsPublished(ref itypes.ResourceReference) bool {
 	if l.w.initialSnapshots != nil && !l.w.initialSnapshots(ref) {
 		return false
@@ -239,6 +242,7 @@ func (l *branchWorkerEventLoop) initialSnapshotsPublished(ref itypes.ResourceRef
 	}
 	for i := range l.pendingWrites {
 		if write := &l.pendingWrites[i]; write.Kind == PendingWriteResync && !write.putsBack &&
+			!write.origin.replaceable() &&
 			write.GitTargetNamespace+"/"+write.GitTargetName == key {
 			return false
 		}

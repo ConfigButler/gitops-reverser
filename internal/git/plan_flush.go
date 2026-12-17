@@ -584,6 +584,9 @@ const (
 // writer does not need the upsert outcome (it flushes by byte state), so it is
 // discarded here; the resync planner consumes it for stats.
 func (wb *writeBatch) applyEvent(ctx context.Context, event Event) error {
+	if event.overtaken {
+		return nil
+	}
 	if event.Operation == "DELETE" {
 		return wb.applyDelete(ctx, event)
 	}

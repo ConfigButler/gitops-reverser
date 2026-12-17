@@ -3,6 +3,7 @@
 package git
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -329,6 +330,93 @@ func TestFolderApply_ASecondPushKeepsAFirstOneThatWasNotApplied(t *testing.T) {
 	c.settled()
 }
 
+// Two people set a field and take it back, and somebody pushes the object away. There is no edit left to keep, so it goes,
+// and the commits of the two must not bring its file back.
+func TestFolderApply_AFileThatAPushTookAwayStaysAwayWhenTheEditsCancelOut(t *testing.T) {
+	edits := func(c *fakeCluster) {
+		c.edits(alice, "one", values{"b": "b2"})
+		c.edits(alice, "two", values{"b": "b2"})
+		c.deliver()
+		c.edits(bob, "one", values{"b": ""})
+		c.deliver()
+	}
+	docs := map[string]values{"one": {"a": "a1"}, "two": {"a": "a1"}}
+	for name, closes := range map[string]bool{"in open commit windows": false, "in commits that are not pushed": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeCluster(t, fmt.Sprintf("cancel-out-%v", closes), docs)
+			holdPushes(c.loop)
+			edits(c)
+			if closes {
+				c.loop.finalizeOpenWindow()
+				c.loop.endWake(0)
+				require.NotEmpty(t, c.loop.pendingWrites)
+			}
+			c.pushes(map[string]values{"one": nil})
+			c.look()
+			c.answersAll()
+			require.NotContains(t, c.objects, "one")
+			c.settled()
+			_, held := c.inGit("one")
+			assert.False(t, held)
+			assert.Equal(
+				t,
+				values{"a": "a1", "b": "b2"},
+				c.objects["two"].data,
+				"the other edit of the same commit stays",
+			)
+		})
+	}
+}
+
+// Somebody pushes, and before the worker finds that, a snapshot arrives while an edit waits. Written to Git, the snapshot
+// would put the cluster's older value over the push.
+func TestFolderApply_ASnapshotIsNotWrittenOverAPushNobodyHasSeen(t *testing.T) {
+	t.Run("found by the commit of an edit before it", func(t *testing.T) {
+		c := newFakeCluster(t, "snapshot-after-push", map[string]values{"one": {"a": "a1"}, "two": {"a": "a1"}})
+		c.edits(alice, "one", values{"a": "a2"})
+		c.deliver()
+		c.pushes(map[string]values{"two": {"a": "a9"}})
+		c.worker.invalidateBase("the commit of the edit fetches")
+		c.snapshot()
+		c.answersAll()
+		assert.Equal(t, values{"a": "a9"}, c.objects["two"].data)
+		c.settled()
+	})
+	t.Run("found by the push of the snapshot", func(t *testing.T) {
+		c := newFakeCluster(t, "push-after-snapshot", map[string]values{"one": {"a": "a1"}, "two": {"a": "a1"}})
+		holdPushes(c.loop)
+		c.edits(alice, "two", values{"b": "b2"})
+		c.undelivered = nil // the snapshot is the first to tell of it
+		c.snapshot()
+		require.NotEmpty(t, c.loop.pendingWrites)
+		c.pushes(map[string]values{"two": {"a": "a9"}})
+		c.publishAny()
+		c.loop.endWake(0)
+		c.answersAll()
+		assert.Equal(t, values{"a": "a9", "b": "b2"}, c.objects["two"].data)
+		require.True(t, c.snapshotAsked, "a fresh one takes the edit to Git")
+		c.snapshot()
+		c.settled()
+	})
+}
+
+// A commit waits for its push, and a snapshot finds nothing to add to it. That does not make the edit one that Git has.
+func TestFolderApply_ASnapshotWithNothingNewLeavesAnUnpushedEditWaiting(t *testing.T) {
+	c := newFakeCluster(t, "snapshot-no-news", map[string]values{"web": {"a": "a1"}})
+	holdPushes(c.loop)
+	c.edits(alice, "web", values{"a": "a2"})
+	c.deliver()
+	c.loop.finalizeOpenWindow()
+	c.loop.endWake(0)
+	c.snapshot()
+	require.Len(t, c.loop.pendingWrites, 1, "the snapshot changes nothing")
+	c.pushes(map[string]values{"web": {"a": "a9"}})
+	c.look()
+	c.answersAll()
+	assert.Equal(t, values{"a": "a2"}, c.objects["web"].data)
+	c.settled()
+}
+
 // The answer is there before the watch has delivered what the apply wrote, and somebody has pushed again. Asked at once,
 // the first push's value would look like an edit and win.
 func TestFolderApply_TheNextApplyWaitsForTheEventsOfTheLastOne(t *testing.T) {
@@ -351,7 +439,10 @@ func TestFolderApply_TheNextApplyWaitsForTheEventsOfTheLastOne(t *testing.T) {
 // An event that never comes does not hold the next apply for ever.
 func TestReportedWrites_AwaitsAnEventForALimitedTime(t *testing.T) {
 	now := time.Now()
-	r := &reportedWrites{awaitUntil: now.Add(time.Second), followed: map[string]bool{"u1": true}}
+	r := &reportedWrites{awaitUntil: now.Add(time.Second), followed: map[string]string{"u1": "7"}}
+	r.add(
+		AppliedWrites{Written: []protocol.Write{{UID: "u1", Version: "6"}}},
+	) // of an apply before, lost with its watch
 	r.add(AppliedWrites{Written: []protocol.Write{{UID: "u1", Version: "7"}, {UID: "not-followed", Version: "8"}}})
 	assert.True(t, r.awaits(now))
 	assert.False(t, r.awaits(now.Add(time.Second)))

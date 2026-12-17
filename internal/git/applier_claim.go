@@ -629,7 +629,7 @@ func (l *branchWorkerEventLoop) sendRound(due []*applierState, onlyPush bool, no
 			continue
 		}
 		if onlyPush {
-			l.dropPutBacks()
+			l.dropOvertaken()
 			l.sendAttempt(state, tip, nil, true)
 		} else {
 			l.sendAttempt(state, tip, l.unsentRefusalsFor(state), false)
