@@ -168,6 +168,8 @@ func main() {
 	// remote — never a union of all clusters.
 	workerManager.SetMapper(watchMgr.TypeRegistry())
 	workerManager.SetClusterMapper(watchMgr.ClusterTypeLookup)
+	// How the lists of a type merge is declared in the schema of the cluster that holds the object.
+	workerManager.SetMergeDeclarations(watchMgr.MergeDeclarations)
 
 	// Give the workers a way to surface a refused live write plan. Live events are committed
 	// off a timer with no result channel, so without this a refusal (acceptance gate or a

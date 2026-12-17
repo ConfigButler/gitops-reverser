@@ -26,6 +26,8 @@ import (
 //   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
 //   - a commit the API server refuses fails the apply and says why, writes nothing of it, and the next good commit is
 //     applied;
+//   - a push and an edit of one container, made at the same time, are both kept;
+//   - a push and an edit that the API server refuses together leave the edit, and the push is dropped, logged and counted;
 //   - an object whose file leaves Git leaves the cluster;
 //   - a folder somebody removes from Git is made again from what the cluster runs, and nothing is deleted; one whose
 //     objects leave Git has them deleted, and only its README.md stays;
@@ -322,6 +324,183 @@ data:
 			g.Expect(written(g)).NotTo(BeEmpty())
 		}, 5*time.Minute, 2*time.Second).Should(Succeed())
 		show()
+	})
+
+	// No push notice reaches GitOps Reverser in this suite, so it finds a push when its own is rejected: the edit is made,
+	// and committed, before anybody knows of the push.
+	liveField := func(g Gomega, resource, name, jsonPath string) string {
+		out, err := kubectlRunInNamespace(
+			testNs,
+			"get",
+			resource,
+			name,
+			"--ignore-not-found",
+			"-o",
+			"jsonpath="+jsonPath,
+		)
+		g.Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(out)
+	}
+	// appliedAll waits until the cluster runs the tip of the branch.
+	appliedAll := func() {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(op.Commit).To(Equal(remoteHead(g, repo.CheckoutDir)))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+	}
+	mergedObjects := func(outcome string) float64 {
+		GinkgoHelper()
+		value, err := queryPrometheus(fmt.Sprintf(
+			`sum(gitopsreverser_apply_merged_objects_total{gitbranch_namespace=%q,outcome=%q})`, testNs, outcome))
+		Expect(err).NotTo(HaveOccurred())
+		return value
+	}
+
+	It("keeps a push and an edit of one container", func() {
+		const name, file = "merged", gitPath + "/merged.yaml"
+		ensurePrometheusClient()
+		deployment := func(image, level string) string {
+			return fmt.Sprintf(`apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  # Nothing has to run for this.
+  replicas: 0
+  selector:
+    matchLabels:
+      app: merged
+  template:
+    metadata:
+      labels:
+        app: merged
+    spec:
+      containers:
+        - name: app
+          image: %s
+          ports:
+            - containerPort: 80
+            - containerPort: 80
+              protocol: UDP
+          env:
+            - name: LEVEL
+              value: %s
+`, name, testNs, image, level)
+		}
+		By("mirroring Deployments and HorizontalPodAutoscalers too")
+		_, err := kubectlRunInNamespace(testNs, "patch", "watchrule", ruleName, "--type=json", "-p",
+			`[{"op":"add","path":"/spec/rules/-","value":{"apiGroups":["apps"],"resources":["deployments"]}},`+
+				`{"op":"add","path":"/spec/rules/-","value":{"apiGroups":["autoscaling"],"resources":["horizontalpodautoscalers"]}}]`)
+		Expect(err).NotTo(HaveOccurred())
+		waitForStreamsRunning(destName, testNs)
+
+		By("pushing a Deployment, which is applied")
+		pushFileFromOutside(repo, file, deployment("merged:1", "info"), "e2e: another writer adds a Deployment")
+		applyConfigMap(testNs, "folder-apply-before-merge")
+		Eventually(func(g Gomega) {
+			g.Expect(liveField(g, "deployment", name, "{.spec.template.spec.containers[0].image}")).
+				To(Equal("merged:1"))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+		appliedAll()
+		written := mergedObjects("written")
+
+		By("pushing another image, and then changing an environment variable of the container through the API")
+		pushFileFromOutside(repo, file, deployment("merged:2", "info"), "e2e: another writer sets the image")
+		alice.kubectl(testNs, "", "patch", "deployment", name, "--type=strategic", "-p",
+			`{"spec":{"template":{"spec":{"containers":[{"name":"app","env":[{"name":"LEVEL","value":"debug"}]}]}}}}`)
+
+		By("Git holds both, with nothing else changed, and alice's commit is of her change alone")
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, file)).To(Equal(deployment("merged:2", "debug")))
+		}, 2*time.Minute, time.Second).Should(Succeed())
+		Expect(lastAuthor(Default, file)).To(Equal(alice.user))
+		diff, err := gitRun(
+			repo.CheckoutDir,
+			"log",
+			"-1",
+			"--format=",
+			"--patch",
+			"--unified=0",
+			"origin/main",
+			"--",
+			file,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(diff).To(ContainSubstring("+              value: debug"))
+		Expect(diff).NotTo(ContainSubstring("image:"))
+
+		By("the apply brings the image to the cluster, and keeps the variable")
+		appliedAll()
+		Expect(liveField(Default, "deployment", name, "{.spec.template.spec.containers[0].image}|"+
+			"{.spec.template.spec.containers[0].env[0].value}")).To(Equal("merged:2|debug"))
+		Expect(inGit(Default, file)).To(Equal(deployment("merged:2", "debug")))
+		waitForMetric(fmt.Sprintf(
+			`sum(gitopsreverser_apply_merged_objects_total{gitbranch_namespace=%q,outcome="written"})`, testNs),
+			func(v float64) bool { return v > written }, "the merged object is counted")
+	})
+
+	It("goes back to the cluster's version when the API server refuses a push and an edit together", func() {
+		const name, file = "unfit", gitPath + "/unfit.yaml"
+		scaler := func(lowest, highest int) string {
+			return fmt.Sprintf(`apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: %s
+  namespace: %s
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: merged
+  minReplicas: %d
+  maxReplicas: %d
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 80
+`, name, testNs, lowest, highest)
+		}
+		limits := func(g Gomega) string {
+			return liveField(g, "horizontalpodautoscaler", name, "{.spec.minReplicas}/{.spec.maxReplicas}")
+		}
+		ensurePrometheusClient()
+		pushFileFromOutside(repo, file, scaler(1, 10), "e2e: another writer adds an autoscaler")
+		applyConfigMap(testNs, "folder-apply-before-unfit")
+		Eventually(limits, 3*time.Minute, time.Second).Should(Equal("1/10"))
+		appliedAll()
+		fellBack := mergedObjects("fell_back")
+
+		By("pushing a minimum of 5, and then setting a maximum of 3 through the API")
+		pushFileFromOutside(repo, file, scaler(5, 10), "e2e: another writer sets the minimum")
+		alice.kubectl(testNs, "", "patch", "horizontalpodautoscaler", name, "--type=merge", "-p",
+			`{"spec":{"maxReplicas":3}}`)
+
+		By("the API server refuses 5 and 3 together, so Git gets what the cluster runs: alice's edit, without the push")
+		Eventually(func(g Gomega) {
+			content := inGit(g, file)
+			g.Expect(content).To(ContainSubstring("minReplicas: 1"))
+			g.Expect(content).To(ContainSubstring("maxReplicas: 3"))
+			message, err := gitRun(repo.CheckoutDir, "log", "-1", "--format=%B", "origin/main", "--", file)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(message).To(ContainSubstring("to the version in the cluster"))
+			g.Expect(message).To(ContainSubstring("spec.minReplicas"))
+		}, 3*time.Minute, time.Second).Should(Succeed())
+		before, err := gitRun(repo.CheckoutDir, "log", "-1", "--skip=1", "--format=%an", "origin/main", "--", file)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(before)).To(Equal(alice.user), "her commit is in the history")
+
+		By("the folder applies again, with nobody doing anything")
+		appliedAll()
+		Expect(limits(Default)).To(Equal("1/3"))
+		waitForMetric(fmt.Sprintf(
+			`sum(gitopsreverser_apply_merged_objects_total{gitbranch_namespace=%q,outcome="fell_back"})`, testNs),
+			func(v float64) bool { return v > fellBack }, "the fallback is counted")
 	})
 
 	It("deletes an object whose file leaves Git", func() {
@@ -832,6 +1011,12 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps, serviceaccounts, secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
     verbs: [get, list, watch, create, update, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

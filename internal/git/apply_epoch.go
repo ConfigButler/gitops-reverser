@@ -96,6 +96,7 @@ func (l *branchWorkerEventLoop) publishApplyState() {
 // handleResyncRequest decides one revision-pinned resync in order on the worker goroutine, unless its
 // snapshot is stale (snapshotStale), in which case it is discarded and asked for again.
 func (l *branchWorkerEventLoop) handleResyncRequest(req *ResyncRequest) {
+	l.noteSnapshot(req)
 	if reason := l.snapshotStale(req); reason != "" {
 		l.discardSnapshot(req, reason)
 		return

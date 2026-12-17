@@ -113,7 +113,7 @@ func eventsWith(window *openWindow, event Event, writer eventContentWriter) []Ev
 	replaced := false
 	for _, k := range window.pathOrder {
 		if k == key {
-			events = append(events, event)
+			events = append(events, foldEdits(window.pathToEvent[k], event))
 			replaced = true
 			continue
 		}

@@ -451,6 +451,17 @@ type PendingWrite struct {
 	// event it left unchanged are not retained in that commit's message (unchangedNotRetained). Nil
 	// when every event changed it, or before the first execution. Loop-goroutine only.
 	changedBy []bool
+	// keptFromGit names, by objectKey, the fields in which Git held another value than the cluster when the latest
+	// execution put an edit on the object (merged_objects.go). Loop-goroutine only.
+	keptFromGit map[string][]string
+	// fallBack says which objects the write puts back to the cluster's version, because an applier could not apply
+	// what Git held of them (merged_objects.go). Empty for every other write.
+	fallBack []mergedObject
+	// replacedByFallBack is what Git held of those objects when the write was first planned, by objectKey. A replay onto
+	// a tree that holds something else writes none of them.
+	replacedByFallBack map[string]string
+	// unwrittenSeq is the loop's unwrittenSeq when a snapshot was decided (snapshotWritten).
+	unwrittenSeq uint64
 	// resyncActions is what a resync decided on its tree: the upserts that changed it and the
 	// documents its sweep removed. Nil until decided. See actionsDecided.
 	resyncActions *resyncActions
@@ -840,6 +851,10 @@ type Event struct {
 	// non-stream producer (reconcile, bootstrap, the admission path). Nothing filters the queue on
 	// it; a refused write reports the refusal for it (PathRefusalReporter). See source_collection.go.
 	SourceCollection types.CollectionKey
+
+	// edits are what the event's edits changed, for an object that is written by field; empty for one that is
+	// written whole. Object is the last version either way. Stamped by the branch worker (object_edit.go).
+	edits []objectEdit
 
 	// payloadBytes is the object's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64

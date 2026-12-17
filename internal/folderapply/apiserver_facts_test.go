@@ -93,3 +93,67 @@ func TestServerSideApply_UnchangedApplyMakesNoVersion(t *testing.T) {
 	require.Equal(t, watch.Added, ev.Type)
 	require.Equal(t, "marker", ev.Object.(*unstructured.Unstructured).GetName())
 }
+
+// Alice sets a to a2, the applier writes a1 over it, and Bob patches b. Bob's request names b alone, and the version it
+// makes is the whole object, with the applier's a1: nothing in it tells that Bob did not choose a1. A Repair of the
+// commit that holds Alice's edit and not Bob's then writes over b, and keeps only what the commit does not name. So
+// waiting for the Repair before Bob's edit is read loses his edit of b instead of hers of a
+// (docs/facts/second-edit-before-a-repair.md).
+func TestSecondEdit_TheVersionHoldsTheApplierValueAndARepairWritesOverIt(t *testing.T) {
+	env := startAPIServer(t)
+	ns := env.namespace(t, "second-edit")
+	patch := func(body string) *unstructured.Unstructured {
+		t.Helper()
+		made, err := env.dynamic.Resource(configMapsGVR).Namespace(ns).Patch(context.Background(), "web",
+			types.MergePatchType, []byte(body), metav1.PatchOptions{FieldManager: "kubectl-edit"})
+		require.NoError(t, err)
+		return made
+	}
+	data := func(obj *unstructured.Unstructured) map[string]string {
+		t.Helper()
+		values, _, err := unstructured.NestedStringMap(obj.Object, "data")
+		require.NoError(t, err)
+		return values
+	}
+	applied := configMap(ns, "web", map[string]any{"a": "a1", "b": "b1"})
+	_, err := env.apply(t, applied)
+	require.NoError(t, err)
+
+	require.Equal(t, map[string]string{"a": "a2", "b": "b1"}, data(patch(`{"data":{"a":"a2"}}`)))
+	_, err = env.apply(t, applied)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"a": "a1", "b": "b2", "c": "new"},
+		data(patch(`{"data":{"b":"b2","c":"new"}}`)), "Bob's version holds the applier's a1")
+
+	repaired, err := env.apply(t, configMap(ns, "web", map[string]any{"a": "a2", "b": "b1"}))
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"a": "a2", "b": "b1", "c": "new"}, data(repaired),
+		"the Repair puts a back, writes over b, and keeps the field the commit does not name")
+}
+
+// A 409 does not bring the overwritten value back. Bob read the object before the applier wrote over Alice's a2, so his
+// update is refused. The version he has to read again is the applier's, and his next update succeeds with a1 in it.
+func TestSecondEdit_AConflictMakesTheSecondWriterReadTheApplierValue(t *testing.T) {
+	env := startAPIServer(t)
+	ctx := context.Background()
+	ns := env.namespace(t, "second-edit-conflict")
+	key := types.NamespacedName{Namespace: ns, Name: "web"}
+	applied := configMap(ns, "web", map[string]any{"a": "a1", "b": "b1"})
+	_, err := env.apply(t, applied)
+	require.NoError(t, err)
+
+	object := &corev1.ConfigMap{}
+	require.NoError(t, env.client.Get(ctx, key, object))
+	object.Data["a"] = "a2"
+	require.NoError(t, env.client.Update(ctx, object), "Alice's save succeeds")
+	bobs := object.DeepCopy()
+	_, err = env.apply(t, applied)
+	require.NoError(t, err, "the applier names no version, so nothing refuses it")
+
+	bobs.Data["b"] = "b2"
+	require.True(t, apierrors.IsConflict(env.client.Update(ctx, bobs)), "Bob's version is older than the applier's")
+	require.NoError(t, env.client.Get(ctx, key, bobs))
+	bobs.Data["b"] = "b2"
+	require.NoError(t, env.client.Update(ctx, bobs))
+	require.Equal(t, map[string]string{"a": "a1", "b": "b2"}, bobs.Data)
+}

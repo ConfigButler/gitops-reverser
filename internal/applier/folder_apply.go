@@ -494,10 +494,20 @@ func runProgress(run protocol.Run) Progress {
 		if msg == "" {
 			msg = "the FolderApplier reports the apply " + strings.ToLower(string(run.Phase))
 		}
-		return Progress{Outcome: git.ApplyFailed, Message: msg, Cause: string(run.Cause), Wrote: wroteOf(run)}
+		return Progress{Outcome: git.ApplyFailed, Message: msg, Cause: string(run.Cause), Wrote: wroteOf(run),
+			Refused: refusedByRun(run)}
 	case protocol.PhaseRunning:
 	}
 	return Progress{Outcome: git.ApplyRunning}
+}
+
+// refusedByRun is the objects a run could not write. Only a run the API server refused a write of says any: one it gave
+// no answer to may succeed as it is.
+func refusedByRun(run protocol.Run) []git.RefusedObject {
+	if run.Cause != protocol.CauseWriteRefused {
+		return nil
+	}
+	return refusedByFolderApply(run.Reason)
 }
 
 func wroteOf(run protocol.Run) git.AppliedWrites {

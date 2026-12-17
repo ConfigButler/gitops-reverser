@@ -117,9 +117,10 @@ The picture shows the [commit-window example](docs/demo/commit-window.md) runnin
 
 GitOps Reverser writes commits; Flux or Argo CD deploys them. Others can push to the same branch:
 the operator replays its writes on top of their commits, so history stays linear with no merge
-commits. If both touch the same resource, the API wins
-([API-first publication](docs/api-first-publication.md)). Applying a folder back needs the source
-cluster's [audit events](docs/attribution-setup-guide.md): they say which writes are the applier's.
+commits. In a folder that is applied back, an edit changes only the fields it changed in the cluster, and the API
+wins where both sides changed one field. Some writes still carry the whole object, such as those of a `Secret`
+([how edits merge](docs/spec/merge-edits-by-field.md)). Applying a folder
+back needs the source cluster's [audit events](docs/attribution-setup-guide.md): they say which writes are the applier's.
 
 - [Bi-directional GitOps with Flux](docs/bi-directional-flux.md)
 - [Bi-directional GitOps with Argo CD](docs/bi-directional-argocd.md)

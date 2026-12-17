@@ -101,6 +101,8 @@ type clusterContext struct {
 	// served only locally never resolves for a remote target.
 	catalog  *APIResourceCatalog
 	registry *typeset.Registry
+	// declarations is how the lists and maps of this cluster's types merge (merge_declarations.go).
+	declarations mergeDeclarations
 
 	// clientsMu guards the client/config fields below. It is PER CLUSTER: resolving a
 	// remote cluster's kubeconfig reads a Secret from the config plane, and a slow apiserver

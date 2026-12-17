@@ -548,7 +548,7 @@ func TestFluxRequest_TakesSuspendBackFromAnUpdate(t *testing.T) {
 // retry.
 func TestFluxProgress_AFailedApplyIsSuspendedAgain(t *testing.T) {
 	sim := simCluster(t, "main@sha1:"+olderCommit, true)
-	sim.FailApplies("ConfigMap/apps/x dry-run failed")
+	sim.FailApplies("ConfigMap/apps/x dry-run failed (Invalid): too long")
 	flux := simFlux(sim)
 	started, err := flux.Request(context.Background(), checkoutKey, ask(v1alpha3.ApplyReasonForeignCommit))
 	require.NoError(t, err)
@@ -557,6 +557,7 @@ func TestFluxProgress_AFailedApplyIsSuspendedAgain(t *testing.T) {
 	done := steps[len(steps)-1]
 	assert.Equal(t, git.ApplyFailed, done.Outcome)
 	assert.Contains(t, done.Message, "ConfigMap/apps/x dry-run failed")
+	assert.Equal(t, []string{"ConfigMap/apps/x"}, refusedNames(done.Refused))
 	assert.True(t, suspended(sim.Kustomization(checkoutKey)))
 
 	sim.FailApplies("")
@@ -717,6 +718,33 @@ func TestFluxProgress_AnApplyOfAnOlderArtifactIsAskedAgain(t *testing.T) {
 	steps = follow(t, flux, &started)
 	assert.Equal(t, git.ApplySucceeded, steps[len(steps)-1].Outcome)
 	assert.Equal(t, "main@sha1:"+testCommit, steps[len(steps)-1].AppliedRevision)
+}
+
+// A refusal is of the revision Flux tried. One of an older artifact says nothing about the commit, in which a later edit
+// can have made the object fit, so it must not put that object back.
+func TestFluxProgress_ARefusalOfAnOlderArtifactNamesNoObject(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lag  string
+		want []string
+	}{
+		"the commit":        {want: []string{"HorizontalPodAutoscaler/shop/web"}},
+		"an older artifact": {lag: "main@sha1:" + olderCommit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sim := simCluster(t, "main@sha1:"+olderCommit, true)
+			sim.LagSourceCache(platformKey, tc.lag)
+			sim.FailApplies(`HorizontalPodAutoscaler/shop/web dry-run failed (Invalid): ` +
+				`HorizontalPodAutoscaler.autoscaling "web" is invalid: spec.maxReplicas: must be at least minReplicas`)
+			flux := simFlux(sim)
+
+			started, err := flux.Request(context.Background(), checkoutKey, ask(v1alpha3.ApplyReasonForeignCommit))
+			require.NoError(t, err)
+			steps := follow(t, flux, &started)
+			done := steps[len(steps)-1]
+			assert.Equal(t, git.ApplyFailed, done.Outcome, "either way it is asked again")
+			assert.Equal(t, tc.want, refusedNames(done.Refused))
+		})
+	}
 }
 
 // TestFluxProgress_AnApplyOfANewerArtifactSucceeds is the residual race the design accepts: the

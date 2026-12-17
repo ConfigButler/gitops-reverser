@@ -34,6 +34,8 @@ docs/components.md
 docs/quickstart.md
 docs/demo/commit-window.md
 docs/facts/kubernetes-watch-options.md
+docs/facts/second-edit-before-a-repair.md
+docs/spec/merge-edits-by-field.md
 docs/spec/watch-event-ordering-and-attribution-grace.md
 docs/bi-directional.md
 docs/README.md

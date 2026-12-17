@@ -341,10 +341,14 @@ nothing else.
   and a `Repair` applies the tip that holds it, once the hold ends. An edit stays open until an
   apply of a commit that holds it has ended, so a write by the applier that the watch delivers late
   still asks for a `Repair`: it costs one apply too many at most, never an edit.
-- **A second edit to the same object before the `Repair` loses the first.** Somebody edits field
-  `a` during an apply, the applier reverts it, and somebody edits field `b` of the same object before
-  the `Repair`. That write carries the old `a`, and it is mirrored as it came: Git and the cluster
-  end with the old `a`. It needs two edits of one object inside one apply.
+- **A second edit to the same object before the `Repair` keeps the first.** Somebody edits field
+  `a` while an apply runs, the applier writes the old `a` back, and somebody edits field `b` before
+  the `Repair` has written the object. That event carries the old `a`, and only `b` changed in it, so Git
+  gets `b` beside the new `a`, and the `Repair` applies both. Two edits of one field are another matter: the
+  second wins, and a list that does not merge by item, such as `args`, is one field. An object that is
+  written whole, such as an encrypted `Secret`, loses the first edit: the log line `An edit may be lost`
+  names the object and both authors, and `apply_edits_possibly_lost_total` counts it
+  ([why audit cannot save it](facts/second-edit-before-a-repair.md)).
 - **A failed operation is decided again from scratch**, after that applier's own backoff (2 seconds
   doubling to 5 minutes), after a flush, at the tip as it is then.
 - **An operation still in flight after 5 minutes is `Unresolved`.** It is still followed, nothing
@@ -404,14 +408,24 @@ push, so a snapshot would publish them over the incoming change.
 
 ## When both sides edit the same object
 
-The API side wins. When a push is rejected because somebody else pushed first, the branch worker
-fetches the new tip, applies every pending write onto it again, and pushes. A pending write carries
-the objects whose plan changed the tree when it was decided, each whole as the watch captured it, so
-writing one onto the new tree either changes nothing (the other writer made the same change) or
-writes the API side's value over the other writer's. An object that changed nothing was dropped when
-the write was decided, so it never overwrites the push. There is no merge: a watch event has no
-baseline that says which fields changed on each side.
-[API-first publication](api-first-publication.md) has the replay in detail.
+**Both changes stay, and where both sides changed one field, the API side wins.** In a folder that is applied back,
+a write carries the fields its author changed: the difference between the object before and after the edit, as the
+watch delivered both. Every other field stays as Git has it.
+
+When a push is rejected because somebody else pushed first, the branch worker fetches the new tip, puts every pending
+write onto it again, and pushes. An edit that changed nothing writes nothing.
+
+When the API server refuses the two changes together, such as a pushed `minReplicas: 5` and an edit to
+`maxReplicas: 3`, the object goes back to the version in the cluster, in a commit that names the fields it dropped.
+`apply_merged_objects_total` counts that. It needs an applier that names the object it could not write, and a
+`GitTarget` that may be written: while one is suspended, Git keeps the refused object, and its applies fail until
+somebody corrects it or the `GitTarget` is resumed
+([every case](spec/merge-edits-by-field.md#when-the-api-server-refuses-the-two-together)).
+
+The whole object is still written, and wins over a push that was not applied yet, when GitOps Reverser does not know
+the version before the edit (after a start, or for a new object), for an encrypted object, and in a folder that is only
+mirrored. [How an edit merges](spec/merge-edits-by-field.md) has the rules for lists and maps, and the full list of
+exceptions.
 
 ### What a write does to the file
 
@@ -420,19 +434,17 @@ change rather than which files:
 
 | In the file | What a write does to it |
 | --- | --- |
-| A field the live object also carries | Set to the live value |
-| A field in Git that the live object does not have | **Removed** |
+| A field the edit changed or added | Set to the live value |
+| A field the edit removed | Removed, with everything in it |
+| Any other field | Left as Git has it. Where the whole object is written: set to the live value, or removed when the live object does not have it |
 | Comments, key order, other documents in the file | Preserved |
 | An edit that cannot be placed safely | Refused, and the file is left untouched |
 
 In a kustomize layout, the edit is projected back through the build first, and only the fields that
 document is responsible for are touched. An edit the projection cannot place is refused.
 
-**The consequence to plan around.** If Alice changes `replicas` through the API while Bob changes
-`image` in Git on the same object, Alice's captured object carries her `replicas` and the `image` she
-was looking at. Bob's change to that object does not survive, and a field Bob added that the cluster
-never had is removed. Separate objects are independent of each other; separate fields of one object
-are not.
+**An example.** Alice changes `replicas` through the API while Bob changes `image` in Git on the same object. Git gets
+Alice's `replicas` beside Bob's `image`, and the apply of that commit brings both to the cluster.
 
 ### The split-ownership alternative
 
@@ -492,6 +504,14 @@ returns to `Ready=True` only after a resync covering the refused scope. The elig
 - **An edit made after the flush, while a requested apply runs,** is reverted on the cluster until
   the `Repair`. It keeps its value in Git. It can happen only during an apply GitOps Reverser asked
   for: after a foreign push, a refusal with `Reapply`, a `Repair`, or a `CatchUp`.
+- **A `Secret` edited again before that `Repair`** loses the first edit, in Git and on the cluster, and so does any
+  other object that is [written whole](spec/merge-edits-by-field.md#when-the-whole-object-is-still-written). GitOps
+  Reverser logs and counts it, and does not prevent it
+  ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
+- **A push that does not fit an edit** is dropped for that object when the API server refuses the two together. The
+  object goes back to the version in the cluster, and `apply_merged_objects_total{outcome="fell_back"}` counts it.
+  When the applier does not name the object, or the `GitTarget` is suspended, the refused object stays in Git and the
+  applies of the folder keep failing: the applier's own status says why.
 - **Pushes wait for the apply.** A save made during an apply is committed and reported `Committed`
   only after the apply ends and its commit is pushed.
 - **A write whose audit fact is late or missing is mirrored.** If it was the applier's, Git gets a
@@ -524,5 +544,5 @@ deployed Flux and Argo CD, each configured as those guides say; `task test-e2e-b
 it, and the [corner specification](spec/e2e-bi-directional-corner.md) describes the setup.
 
 **No spec tests simultaneous writes to one field from both sides**, because the outcome depends on
-an arrival order the corner does not control. The replay is covered; a conflict policy is not,
-because there is not one.
+an arrival order the corner does not control. The replay is covered, and so is the fixed rule that the API
+wins; there is [no other policy to choose](what-we-do-not-do.md#choose-who-wins-when-git-and-the-cluster-change-one-field-together).

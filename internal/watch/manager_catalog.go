@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
+	"k8s.io/client-go/openapi"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -135,6 +136,8 @@ func (m *Manager) refreshClusterCatalog(ctx context.Context, cc *clusterContext)
 	// Re-derive the followability records from the fresh scan before logging, so the ready
 	// line can report how many served types are followable.
 	m.refreshClusterTypeRegistry(cc)
+	cc.declarations.refresh(m.Log.WithName("merge-declarations").WithValues("clusterID", describeCluster(cc.id)),
+		func() (openapi.Client, error) { return openAPIOf(disco) })
 	stats := cc.catalog.Stats()
 	recordCatalogStats(ctx, cc.id, stats)
 	m.logCatalogTransitions(cc, stats)

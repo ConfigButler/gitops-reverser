@@ -27,7 +27,7 @@ func (w *BranchWorker) flushEventsToWorktree(
 	if err := worktree.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
 		return false, err
 	}
-	changed, _, err := w.planEventsToWorktree(ctx, worktree, base, events, policy, namespaces, pruneMode)
+	changed, _, _, err := w.planEventsToWorktree(ctx, worktree, base, events, policy, namespaces, pruneMode)
 	return changed, err
 }
 
@@ -42,7 +42,7 @@ func (w *BranchWorker) applyPendingWriteEvents(
 	if err := worktree.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
 		return false, err
 	}
-	changed, _, err := w.planPendingWriteEvents(ctx, repo, worktree, events, targets)
+	changed, _, _, err := w.planPendingWriteEvents(ctx, repo, worktree, events, targets)
 	return changed, err
 }
 
