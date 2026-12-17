@@ -82,6 +82,8 @@ removed by `kubectl apply`, which makes refusing one an upgrade nobody can compl
 [`spec/merge-edits-by-field.md`](spec/merge-edits-by-field.md) says what an edit writes in a folder that is applied
 back, and where the whole object is still written. [`facts/second-edit-before-a-repair.md`](facts/second-edit-before-a-repair.md)
 covers the case that loses an edit then, why audit does not save it, and how it is logged and counted.
+[`facts/krm-stream-and-fieldmerge.md`](facts/krm-stream-and-fieldmerge.md) compares our merge with the one in krm-stream,
+which runs in the browser: the same results, and what each can take from the other.
 
 **Before you write a CRD description:**
 [`facts/crd-descriptions-in-kubectl-explain.md`](facts/crd-descriptions-in-kubectl-explain.md)
@@ -265,7 +267,8 @@ settles, and records why a partial merge would be worse than the rule we have.
 Nine more ideas sit beside them:
 [folder-apply, an applier of our own](future/folder-apply-plan.md) (with [how it talks to the operator](future/folder-apply-protocol.md),
 [how to use it](bi-directional-folder-apply.md), [its README](../cmd/folder-apply/README.md),
-and [why it has that name](future/decision-applier-name.md)),
+[why it has that name](future/decision-applier-name.md), and the decided next step:
+[it merges a push into the live object](future/merge-while-applying-plan.md)),
 [applier claim ownership](future/idea-applier-claim-ownership.md),
 [claiming an `ApplicationSet`](future/idea-argocd-applicationset-claim.md),
 [Argo CD UI user attribution](future/idea-argocd-ui-user-attribution.md),
