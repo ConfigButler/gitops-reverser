@@ -69,9 +69,22 @@ type Request struct {
 	// Reverser does not keep, such as a Secret, is there with its apiVersion, kind, namespace and name, and its uid
 	// when it was in the cluster. One that is missing here is not followed, and is written as Files has it.
 	Known []json.RawMessage `json:"known,omitempty"`
+	// Unfinished are the objects where Known is not the version that went with Before: the last run failed after it wrote
+	// them, or an edit of them reached Git beside a push that is not applied.
+	Unfinished []Unfinished `json:"unfinished,omitempty"`
 	// Reapply are objects to write as Files has them, over any edit and also when the push did not change them: edits
 	// that GitOps Reverser refused, in a GitTarget that asks for that (spec.onRefusal: Reapply). Only with Before.
 	Reapply []ObjectRef `json:"reapply,omitempty"`
+}
+
+// Unfinished is an object that has a part of a push whose run failed. What Files wants of it is what the push changed
+// since Before, put in the version that went with that. So reverting the push takes out what the failed run wrote.
+type Unfinished struct {
+	// Known is the version that went with Before, as Request.Known has them. One that Git did not have is there with its
+	// name alone.
+	Known json.RawMessage `json:"known"`
+	// Wanted is Agreed.Wanted of the run that failed. Left out when that is what Request.Known has.
+	Wanted json.RawMessage `json:"wanted,omitempty"`
 }
 
 // OwnedObject is an object a run refused, since another FolderApplier applies it.
@@ -156,6 +169,23 @@ type Write struct {
 	Version string `json:"version"`
 }
 
+// Agreed is the version of an object that Git and the cluster agree on after a run: what the cluster has, but for the
+// edits that Git does not have. It is what the next request knows of the object (Request.Known).
+type Agreed struct {
+	Object ObjectRef `json:"object"`
+	// UID is empty for an object that Git does not have any more. With a Version, it is still in the cluster, since it was
+	// edited.
+	UID string `json:"uid,omitempty"`
+	// Version is the resourceVersion at which the run left the object in the cluster: earlier ones do not have what the
+	// run wrote. Empty when the object UID is not there any more.
+	Version string `json:"version,omitempty"`
+	// Content is the version, whole. Left out for an object that can hold a decrypted value.
+	Content json.RawMessage `json:"content,omitempty"`
+	// Wanted is what Git wanted of the object, before the API server filled in its defaults. Left out when that is
+	// Content. A request says it again when the run failed (Unfinished).
+	Wanted json.RawMessage `json:"wanted,omitempty"`
+}
+
 // KeptReason is why an object, or fields of it, are not as the push has them.
 type KeptReason string
 
@@ -195,6 +225,9 @@ type Run struct {
 	// Kept are the objects where an edit won from the push. Only a run that was told what the push changed
 	// (Request.Before) has any. Each run of one push names them again.
 	Kept []Kept `json:"kept,omitempty"`
+	// Agreed are the objects that the push changed and the run was done with, also one that failed after that. Only a
+	// run that was told what the push changed has any.
+	Agreed []Agreed `json:"agreed,omitempty"`
 }
 
 // Describe is the answer to GET {url}: what the applier applies and where it stands.

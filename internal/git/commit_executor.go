@@ -192,9 +192,13 @@ func (p PendingWrite) retained() bool {
 	}
 }
 
-// keepsEveryObject reports whether a write keeps the objects whose plan changed nothing: only a
-// save does (docs/design/applier-echoes.md, decision 9).
-func (p PendingWrite) keepsEveryObject() bool { return p.CommitRequest != nil || p.AllowEmpty }
+// keepsEveryObject reports whether a write keeps the objects whose plan changed nothing: a save does
+// (docs/design/applier-echoes.md, decision 9), and a write of objects that folder-apply applies, as long as it changes
+// anything. What that one says can change until it is pushed (refill), so an object that is no change to this tree can
+// be one later.
+func (p PendingWrite) keepsEveryObject(anyChanges bool) bool {
+	return p.CommitRequest != nil || p.AllowEmpty || p.refilled && anyChanges
+}
 
 func (p PendingWrite) path() string {
 	if targetPath := p.Target().Path; targetPath != "" {
@@ -443,7 +447,7 @@ func (w *BranchWorker) executeEventWrite(
 	changedBy := pendingWrite.byEvent(plannedChangedBy)
 	if first {
 		pendingWrite.actionsDecided = true
-		if !pendingWrite.keepsEveryObject() {
+		if !pendingWrite.keepsEveryObject(anyChanges) {
 			logDroppedRequests(ctx, pendingWrite.Events, changedBy, "the object's state already matches Git")
 			pendingWrite.Events = eventsThatChanged(pendingWrite.Events, changedBy)
 			changedBy = nil // every event kept changed this tree
@@ -562,7 +566,7 @@ func (w *BranchWorker) decidedNoOpsStayNoOps(ctx context.Context, p *PendingWrit
 	if stale == nil {
 		return
 	}
-	if !p.keepsEveryObject() {
+	if !p.keepsEveryObject(false) {
 		if ctx == nil {
 			ctx = context.Background()
 		}

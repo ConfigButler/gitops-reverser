@@ -1,0 +1,9 @@
+# Somebody pushes an object, and Bob makes the same one between the dry run and the write that creates it. The API server
+# puts the two together without a conflict, and Bob's field has to reach Git. Only the real folder-apply could get this wrong.
+#
+# breaks: then Git has what the cluster runs, and nothing waits
+push heard two:-
+delete alice two
+apply
+push heard two:b=v22
+apply during=edit:bob:two:c=v24

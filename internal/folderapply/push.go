@@ -50,6 +50,15 @@ type push struct {
 	// conflicts are the fields of each object that its last merge kept as the cluster has them.
 	conflicts map[objectKey][]string
 	kept      []protocol.Kept
+	// merges are the last merge of each object, and agreed what the run answers of it (agree).
+	merges map[objectKey]merge
+	agreed []protocol.Agreed
+}
+
+// merge is what an object was merged from: the version the folder wants, and where the cluster had an edit.
+type merge struct {
+	wanted map[string]any
+	edits  *fieldmerge.Change
 }
 
 // change is what the push did to one object.
@@ -66,6 +75,10 @@ type change struct {
 	apiVersion string
 	// uid is the object's in the cluster, when it was there; empty when nobody saw it there.
 	uid string
+	// unfinished says that base is past the version that went with before: a run that failed wrote a part of a push. That
+	// version is start, and wanted is what that run wanted of the object, nil for base.
+	unfinished    bool
+	start, wanted []byte
 }
 
 // knownObject is an entry of protocol.Request.Known.
@@ -102,10 +115,28 @@ func readKnown(raw []json.RawMessage) (map[objectKey]knownObject, error) {
 	return out, nil
 }
 
-// lastKnown is what is known of the objects in the cluster: what the request says, and the inventory.
+// unfinished is an entry of protocol.Request.Unfinished.
+type unfinished struct{ known, wanted []byte }
+
+func readUnfinished(entries []protocol.Unfinished) (map[objectKey]unfinished, error) {
+	out := make(map[objectKey]unfinished, len(entries))
+	for i, entry := range entries {
+		var meta metav1.PartialObjectMetadata
+		if json.Unmarshal(entry.Known, &meta) != nil || meta.APIVersion == "" || meta.Kind == "" || meta.Name == "" {
+			return nil, fmt.Errorf("entry %d of the request's unfinished names no object", i)
+		}
+		out[keyOf(&meta)] = unfinished{known: entry.Known, wanted: entry.Wanted}
+	}
+	return out, nil
+}
+
+// lastKnown is what is known of the objects in the cluster: what the request says, the inventory, and what the last run
+// did with the objects whose content the request does not say.
 type lastKnown struct {
-	objects map[objectKey]knownObject
-	uids    map[objectKey]string
+	objects    map[objectKey]knownObject
+	unfinished map[objectKey]unfinished
+	uids       map[objectKey]string
+	opened     map[objectKey]protocol.Agreed
 	// encrypted reports an object that GitOps Reverser normally knows no content of: what the folder had before the
 	// push is then taken for it.
 	encrypted func(client.Object) bool
@@ -115,12 +146,17 @@ type lastKnown struct {
 // it is not followed, or the versions are of two apiVersions.
 func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change {
 	key := keyOf(obj)
-	k, followed := l.objects[key]
+	named := key
+	k, followed := l.objects[named]
 	if !followed {
 		// kustomize puts spec.targetNamespace on a custom resource it does not know to be cluster-scoped.
-		k, followed = l.objects[objectKey{group: key.group, kind: key.kind, name: key.name}]
+		named = objectKey{group: key.group, kind: key.kind, name: key.name}
+		k, followed = l.objects[named]
 	}
 	c := &change{before: was, uid: k.uid, base: k.raw}
+	if u, is := l.unfinished[named]; is {
+		c.unfinished, c.start, c.wanted = true, u.known, u.wanted
+	}
 	if was != nil {
 		// The inventory can still list one that left the folder before, and it may be long gone.
 		c.uid = cmp.Or(c.uid, l.uids[key])
@@ -129,6 +165,11 @@ func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change 
 	case l.encrypted(obj) && !k.whole:
 		if c.base, c.fromFile = was, true; was == nil {
 			c.base = []byte("{}")
+		}
+		// The request does not say what the last run made of it, so this process remembers that.
+		last, remembered := l.opened[named]
+		if c.unfinished = c.unfinished && remembered && last.UID == k.uid; c.unfinished {
+			c.start, c.base, c.wanted, c.fromFile = c.base, last.Content, last.Wanted, false
 		}
 	case !followed, k.apiVersion != obj.GetAPIVersion():
 		return nil
@@ -139,7 +180,8 @@ func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change 
 // newPush compares the folder before the push with the folder after it, whose objects are packed in manifests.
 func newPush(before, after []*unstructured.Unstructured, manifests map[*unstructured.Unstructured][]byte,
 	known lastKnown) (*push, error) {
-	p := &push{changes: map[objectKey]*change{}, removed: map[objectKey]*change{}, conflicts: map[objectKey][]string{}}
+	p := &push{changes: map[objectKey]*change{}, removed: map[objectKey]*change{},
+		conflicts: map[objectKey][]string{}, merges: map[objectKey]merge{}}
 	was, err := pack(before)
 	if err != nil {
 		return nil, err
@@ -154,7 +196,7 @@ func newPush(before, after []*unstructured.Unstructured, manifests map[*unstruct
 		raw := was[old]
 		delete(left, key)
 		switch {
-		case had && bytes.Equal(raw, manifests[obj]):
+		case had && bytes.Equal(raw, manifests[obj]) && !known.isUnfinished(key):
 			p.changes[key] = &change{unchanged: true}
 		case had && old.GetAPIVersion() != obj.GetAPIVersion():
 		default:
@@ -164,16 +206,53 @@ func newPush(before, after []*unstructured.Unstructured, manifests map[*unstruct
 		}
 	}
 	for key, obj := range left {
-		c := known.changeOf(obj, was[obj])
-		if c == nil {
-			c = &change{}
+		p.removed[key] = known.removalOf(obj, was[obj])
+	}
+	p.removesUnfinished(after, known)
+	return p, nil
+}
+
+// removalOf is the push's change of an object that it took out of the folder, which had it as was.
+func (l lastKnown) removalOf(obj *unstructured.Unstructured, was []byte) *change {
+	c := l.changeOf(obj, was)
+	if c == nil {
+		c = &change{}
+	}
+	if c.base != nil {
+		c.apiVersion = obj.GetAPIVersion()
+	}
+	return c
+}
+
+// removesUnfinished adds the objects that a run that failed made, and whose file is gone again: neither folder has them.
+func (p *push) removesUnfinished(after []*unstructured.Unstructured, known lastKnown) {
+	for key, u := range known.unfinished {
+		k := known.objects[key]
+		if p.changes[key] != nil || p.removed[key] != nil || k.uid == "" || inFolder(key, after) {
+			continue
 		}
-		if c.base != nil {
-			c.apiVersion = obj.GetAPIVersion()
+		c := &change{uid: k.uid, apiVersion: k.apiVersion, unfinished: true, start: u.known, wanted: u.wanted}
+		if k.whole {
+			c.base = k.raw
+		} else if last := known.opened[key]; last.UID == k.uid {
+			c.base = last.Content
 		}
 		p.removed[key] = c
 	}
-	return p, nil
+}
+
+func inFolder(key objectKey, objects []*unstructured.Unstructured) bool {
+	return slices.ContainsFunc(objects, func(obj *unstructured.Unstructured) bool {
+		k := keyOf(obj)
+		return k == key || (key.namespace == "" && k.group == key.group && k.kind == key.kind && k.name == key.name)
+	})
+}
+
+// isUnfinished reports whether a run that failed wrote a part of a push to an object.
+func (l lastKnown) isUnfinished(key objectKey) bool {
+	_, is := l.unfinished[key]
+	_, named := l.unfinished[objectKey{group: key.group, kind: key.kind, name: key.name}]
+	return is || named
 }
 
 // changeTo is what the push did to an object of the folder. Nil for one that is written as the folder has it, as every
@@ -229,32 +308,50 @@ func (c *change) leaves(s objectState, owner string) (bool, protocol.KeptReason)
 	return false, ""
 }
 
-// draft is the last version that Git had too, and that version with c in it. after is the object as the folder has it.
-func (c *change) draft(after map[string]any, d *fieldmerge.Declaration) (map[string]any, map[string]any, error) {
-	before, err := contentOfJSON(c.before)
-	if err != nil {
-		return nil, nil, err
+// drafted is a push to an object, before it meets the object in the cluster.
+type drafted struct {
+	// base is the last version that Git had too, and draft is it with the push in it.
+	base, draft map[string]any
+	// wanted is what the folder wants of the object: draft, but for what the API server filled in for a run that failed.
+	wanted map[string]any
+}
+
+// draft makes the push to the object, which the folder has as after.
+func (c *change) draft(after map[string]any, d *fieldmerge.Declaration) (drafted, error) {
+	var contents [4]map[string]any
+	for i, raw := range [][]byte{c.before, c.base, c.start, c.wanted} {
+		var err error
+		if contents[i], err = contentOfJSON(raw); err != nil {
+			return drafted{}, err
+		}
 	}
-	base, err := contentOfJSON(c.base)
-	if err != nil {
-		return nil, nil, err
+	before, base, start, last := contents[0], contents[1], contents[2], contents[3]
+	if !c.unfinished {
+		draft := fieldmerge.Diff(before, after, d).Apply(after, base)
+		return drafted{base: base, draft: draft, wanted: draft}, nil
 	}
-	return base, fieldmerge.Diff(before, after, d).Apply(after, base), nil
+	if c.wanted == nil {
+		last = base
+	}
+	// What the folder wants now is compared with what it wanted then, and not with base: that holds what the API server
+	// filled in for the failed run, which is nothing to take out.
+	wanted := fieldmerge.Diff(before, after, d).Apply(after, start)
+	return drafted{base: base, draft: fieldmerge.Diff(last, wanted, d).Apply(wanted, base), wanted: wanted}, nil
 }
 
 // merge puts c in live, the object as it was read, and returns the result with the paths of the fields where live won.
 // after is the object as the folder has it.
-func (c *change) merge(after, live map[string]any, d *fieldmerge.Declaration) (map[string]any, []string, error) {
-	base, draft, err := c.draft(after, d)
+func (c *change) merge(after, live map[string]any, d *fieldmerge.Declaration) (map[string]any, []string, merge, error) {
+	p, err := c.draft(after, d)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, merge{}, err
 	}
-	merged, lost := fieldmerge.Merge(base, draft, live, d)
+	merged, lost := fieldmerge.Merge(p.base, p.draft, live, d)
 	paths := make([]string, len(lost))
 	for i := range lost {
 		paths[i] = lost[i].Path
 	}
-	return merged, paths, nil
+	return merged, paths, merge{wanted: p.wanted, edits: fieldmerge.Diff(p.base, live, d)}, nil
 }
 
 // edited reports whether somebody changed an object that the push removed, since the version that Git had too. What
@@ -347,10 +444,11 @@ func (r *recorder) applyChange(ctx context.Context, u *unstructured.Unstructured
 			return nil, err
 		}
 		var lost []string
-		if merged.Object, lost, err = c.merge(after, live.Object, d); err != nil {
+		var from merge
+		if merged.Object, lost, from, err = c.merge(after, live.Object, d); err != nil {
 			return nil, err
 		}
-		r.push.lost(key, lost)
+		r.push.merged(key, lost, from)
 	}
 	own(merged, r.owner)
 	if apiequality.Semantic.DeepEqual(live.Object, merged.Object) {
@@ -470,11 +568,93 @@ func own(obj *unstructured.Unstructured, owner string) {
 	obj.SetAnnotations(annotations)
 }
 
-// lost notes the fields where the last merge of an object kept an edit.
-func (p *push) lost(key objectKey, paths []string) {
+// merged notes the last merge of an object, and the fields where it kept an edit.
+func (p *push) merged(key objectKey, lost []string, from merge) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.conflicts[key] = paths
+	p.conflicts[key], p.merges[key] = lost, from
+}
+
+// agree notes what Git and the cluster agree on of u since the run: what the cluster has, with the fields of every edit
+// as the folder wants them. An edit can only be told from the push here, where the two were put together.
+func (r *recorder) agree(ctx context.Context, u *unstructured.Unstructured) error {
+	key := keyOf(u)
+	c, s := r.push.changeTo(key), r.state(key)
+	if c == nil || c.unchanged || reconcileDisabled(u) || s.disabled {
+		return nil
+	}
+	manifest, err := contentOfJSON(r.manifests[u])
+	if err != nil {
+		return err
+	}
+	out := protocol.Agreed{Object: *refOf(u), UID: s.uid, Version: s.version}
+	content, wanted, err := r.agreedOn(ctx, u, c, manifest)
+	if err != nil {
+		return err
+	}
+	if left, _ := c.leaves(s, r.owner); left {
+		out.UID, out.Version = c.uid, ""
+	}
+	if !apiequality.Semantic.DeepEqual(content, wanted) {
+		if out.Wanted, err = agreedContent(u, out.UID, wanted); err != nil {
+			return err
+		}
+	}
+	if out.Content, err = agreedContent(u, out.UID, content); err != nil {
+		return err
+	}
+	r.push.mu.Lock()
+	defer r.push.mu.Unlock()
+	r.push.agreed = append(r.push.agreed, out)
+	return nil
+}
+
+// agreedOn is what Git and the cluster agree on of u, and what the folder wants of it.
+func (r *recorder) agreedOn(ctx context.Context, u *unstructured.Unstructured, c *change, manifest map[string]any,
+) (map[string]any, map[string]any, error) {
+	s := r.state(keyOf(u))
+	if left, _ := c.leaves(s, r.owner); left { // it is gone, and Git has it with the push
+		d, err := r.push.declared(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := c.draft(manifest, d)
+		return p.draft, p.wanted, err
+	}
+	live, err := contentOfJSON(s.live)
+	if err != nil {
+		return nil, nil, err
+	}
+	r.push.mu.Lock()
+	from, merged := r.push.merges[keyOf(u)]
+	r.push.mu.Unlock()
+	switch {
+	case !merged && s.joined: // all that the file does not have is somebody's, who made the object meanwhile
+		return manifest, manifest, nil
+	case !merged: // this run made it
+		return live, manifest, nil
+	}
+	return from.edits.Apply(from.wanted, live), from.wanted, nil
+}
+
+// agreedContent is content, of the object u with that uid, as JSON.
+func agreedContent(u *unstructured.Unstructured, uid string, content map[string]any) (json.RawMessage, error) {
+	object := unstructured.Unstructured{Object: content}
+	object.SetGroupVersionKind(u.GroupVersionKind())
+	object.SetName(u.GetName())
+	object.SetUID(types.UID(uid))
+	return object.MarshalJSON()
+}
+
+// gone notes that Git has the object of e no more. version is that of the object when it is kept in the cluster, "" when
+// it is not there either.
+func (p *push) gone(e InventoryEntry, version string) {
+	if _, byPush := p.removes(e); p == nil || !byPush {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.agreed = append(p.agreed, protocol.Agreed{Object: *e.ref(), Version: version})
 }
 
 // settled notes what an edit kept of u, once the run is done with it.
@@ -524,11 +704,11 @@ func (r *recorder) refusedPush(ctx context.Context, u *unstructured.Unstructured
 	if err != nil {
 		return
 	}
-	base, draft, err := c.draft(after, d)
+	p, err := c.draft(after, d)
 	if err != nil {
 		return
 	}
-	fields := fieldmerge.Kept(draft, base, d)
+	fields := fieldmerge.Kept(p.draft, p.base, d)
 	if r.confidential(u) {
 		fields = withoutItems(fields)
 	}

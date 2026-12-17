@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,7 +35,7 @@ const (
 func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 	objects []*unstructured.Unstructured) ([]InventoryEntry, error) {
 	inBuild := builtBy(rec, objects)
-	old, kept := r.removedByPush(ctx, rec, old, inBuild)
+	old, kept := r.removedByPush(ctx, rec, r.withUnmarked(ctx, rec.push, old), inBuild)
 	for i := len(old) - 1; i >= 0; i-- {
 		e := old[i]
 		if inBuild(e) {
@@ -59,6 +60,50 @@ func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 		}
 	}
 	return kept, nil
+}
+
+// withUnmarked is old with the objects that the push took out of the folder and that name no FolderApplier: somebody made
+// them through the Kubernetes API, Git had them, and no apply came between that and the push. old does not list them, or
+// lists the object that had the name before. One that cannot be read now is left to the next push.
+func (r *run) withUnmarked(ctx context.Context, p *push, old []InventoryEntry) []InventoryEntry {
+	if p == nil {
+		return old
+	}
+	old = slices.Clone(old)
+	for key, c := range p.removed {
+		if !c.gitHadIt() || slices.ContainsFunc(old, func(e InventoryEntry) bool { return e.UID == c.uid }) {
+			continue
+		}
+		e := InventoryEntry{
+			APIVersion: c.apiVersion,
+			Kind:       key.kind,
+			Namespace:  key.namespace,
+			Name:       key.name,
+			UID:        c.uid,
+		}
+		live := &metav1.PartialObjectMetadata{}
+		live.SetGroupVersionKind(schema.FromAPIVersionAndKind(e.APIVersion, e.Kind))
+		err := r.client.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Name}, live)
+		if err != nil || string(live.GetUID()) != c.uid || live.GetAnnotations()[protocol.OwnerAnnotation] != "" {
+			continue
+		}
+		if i := slices.IndexFunc(old, func(e InventoryEntry) bool { return e.id() == key }); i >= 0 {
+			old[i] = e
+		} else {
+			old = append(old, e)
+		}
+	}
+	return old
+}
+
+// gitHadIt reports whether the request said what Git and the cluster agree on of an object that the push removed.
+func (c *change) gitHadIt() bool { return c != nil && c.base != nil && !c.fromFile && c.uid != "" }
+
+// claim names owner on an object that was read, when Git had it and no apply wrote a name on it yet.
+func (c *change) claim(live *unstructured.Unstructured, owner string) {
+	if c.gitHadIt() && live.GetAnnotations()[protocol.OwnerAnnotation] == "" {
+		own(live, owner)
+	}
 }
 
 // builtBy reports whether an inventory entry is an object of the build: by its name, or by the uid this run read or
@@ -120,30 +165,42 @@ func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry) (bo
 		err := r.client.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Name}, live)
 		switch {
 		case apierrors.IsNotFound(err):
+			rec.push.gone(e, "")
 			return false, nil
 		case err != nil:
 			return true, fmt.Errorf("%s: read before prune: %w", e.ref(), err)
 		}
+		c.claim(live, r.cfg.Owner)
 		if left, reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
 			r.skipPrune(e, left, reason)
 			return false, nil
 		}
-		if c != nil {
-			switch edited, err := rec.push.edited(ctx, c, live); {
-			case err != nil:
-				return true, fmt.Errorf("%s: compare before prune: %w", e.ref(), err)
-			case edited:
-				r.logNotPruned(e, "edited since the version that Git had: not deleted") // counted once the run succeeds
-				rec.push.kept = append(rec.push.kept, protocol.Kept{Object: *e.ref(), Reason: protocol.KeptNotDeleted})
-				return true, nil
-			}
+		if edited, err := r.keptForAnEdit(ctx, rec, e, c, live); edited || err != nil {
+			return true, err
 		}
-		done, err := r.deleteAt(ctx, e, live)
-		if done || err != nil {
+		if done, err := r.deleteAt(ctx, rec, e, live); done || err != nil {
 			return err != nil, err
 		}
 	}
 	return true, fmt.Errorf("%s: %w", e.ref(), errPruneUnsettled)
+}
+
+// keptForAnEdit reports whether an object that the push removed is kept, since somebody edited it.
+func (r *run) keptForAnEdit(ctx context.Context, rec *recorder, e InventoryEntry, c *change,
+	live *unstructured.Unstructured) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	edited, err := rec.push.edited(ctx, c, live)
+	if err != nil {
+		return false, fmt.Errorf("%s: compare before prune: %w", e.ref(), err)
+	}
+	if edited {
+		r.logNotPruned(e, "edited since the version that Git had: not deleted") // counted once the run succeeds
+		rec.push.kept = append(rec.push.kept, protocol.Kept{Object: *e.ref(), Reason: protocol.KeptNotDeleted})
+		rec.push.gone(e, live.GetResourceVersion())
+	}
+	return edited, nil
 }
 
 // pruneAttempts bounds how often one candidate is read, checked and deleted again.
@@ -151,19 +208,26 @@ const pruneAttempts = 3
 
 // deleteAt deletes the object at the uid and version it was checked at. It reports whether the
 // candidate is done with; false with no error means: changed after the check, check it again.
-func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured.Unstructured) (bool, error) {
+func (r *run) deleteAt(
+	ctx context.Context,
+	rec *recorder,
+	e InventoryEntry,
+	live *unstructured.Unstructured,
+) (bool, error) {
 	uid, rv := types.UID(e.UID), live.GetResourceVersion()
 	err := r.client.Delete(ctx, live,
 		client.Preconditions{UID: &uid, ResourceVersion: &rv},
 		client.PropagationPolicy(metav1.DeletePropagationBackground))
 	switch {
 	case err == nil:
+		rec.push.gone(e, "")
 		r.recordMu.Lock()
 		defer r.recordMu.Unlock()
 		r.out.Deleted = append(r.out.Deleted, e.UID)
 		r.metrics.object(actionDeleted)
 		return true, nil
 	case apierrors.IsNotFound(err):
+		rec.push.gone(e, "")
 		return true, nil
 	case apierrors.IsConflict(err), isAmbiguous(err):
 		// Changed between the check and the delete, or the delete may have been accepted: the next

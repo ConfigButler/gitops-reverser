@@ -101,7 +101,7 @@ func (l *branchWorkerEventLoop) requestFiles(
 		return out
 	}
 	out.Before = filesChangedBy(l.filesBefore(state), files)
-	out.Known, out.Err = l.knownObjects(state, commit)
+	out.Err = l.knownObjects(state, commit, out)
 	for key := range refusals {
 		out.Reapply = append(out.Reapply, l.refusedObjects(key)...)
 	}
@@ -140,10 +140,54 @@ func filesChangedBy(before, after map[string][]byte) map[string][]byte {
 	return changed
 }
 
-// knownObjects are the versions that Git had too of every object of the applier's folders that GitOps Reverser follows
-// (protocol.Request.Known), and the names of those that commit holds and nobody saw in the cluster.
-func (l *branchWorkerEventLoop) knownObjects(state *applierState, commit string) ([]json.RawMessage, error) {
-	var out []json.RawMessage
+// knownObjects says of every object of the applier's folders that GitOps Reverser follows what Git and the cluster agree
+// on (protocol.Request.Known), and what they agreed on at the commit that was applied last where that is another version
+// (Unfinished). An object that commit holds and nobody saw in the cluster is there with its name.
+func (l *branchWorkerEventLoop) knownObjects(state *applierState, commit string, out *RequestFiles) error {
+	for _, key := range l.followedBy(state) {
+		o := l.followed[key]
+		known, err := o.known(o.common())
+		if err != nil {
+			return fmt.Errorf("%s: %w", o.identifier.String(), err)
+		}
+		out.Known = append(out.Known, known)
+		if state.reports.applied == nil {
+			continue
+		}
+		unfinished, err := o.unfinished()
+		if err != nil {
+			return fmt.Errorf("%s: %w", o.identifier.String(), err)
+		}
+		out.Unfinished = append(out.Unfinished, unfinished...)
+	}
+	return l.knownUnseen(state, commit, out)
+}
+
+// knownUnseen adds the objects of a commit that GitOps Reverser follows and nobody saw in the cluster.
+func (l *branchWorkerEventLoop) knownUnseen(state *applierState, commit string, out *RequestFiles) error {
+	objects := l.w.appliedObjects(state, commit)
+	for _, target := range state.targets {
+		collections := l.collectionsOf(target.ref)
+		for _, object := range objects {
+			id, known := l.identifierIn(target, object)
+			key := versionKey{target: target.ref, object: clusterObject{target.cluster, objectKey(id)}}
+			if !known || l.followed[key] != nil || !followsByName(collections, id) {
+				continue
+			}
+			named, err := json.Marshal((&followedObject{
+				identifier: id, apiVersion: object.GetAPIVersion(), kind: object.GetKind(),
+			}).named())
+			if err != nil {
+				return err
+			}
+			out.Known = append(out.Known, named)
+		}
+	}
+	return nil
+}
+
+// followedBy are the followed objects of the applier's folders, in order.
+func (l *branchWorkerEventLoop) followedBy(state *applierState) []versionKey {
 	keys := make([]versionKey, 0, len(l.followed))
 	for key := range l.followed {
 		if state.applies(key.target) {
@@ -156,36 +200,18 @@ func (l *branchWorkerEventLoop) knownObjects(state *applierState, commit string)
 			strings.Compare(a.target.String(), b.target.String()),
 		)
 	})
-	for _, key := range keys {
-		o := l.followed[key]
-		var declared *fieldmerge.Declaration
-		if o.waits {
-			declared = l.declarationFor(key, o)
-		}
-		known, err := o.known(declared)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", o.identifier.String(), err)
-		}
-		out = append(out, known)
-	}
-	objects := l.w.appliedObjects(state, commit)
-	for _, target := range state.targets {
-		collections := l.collectionsOf(target.ref)
-		for _, object := range objects {
-			id, known := l.identifierIn(target, object)
-			key := versionKey{target: target.ref, object: clusterObject{target.cluster, objectKey(id)}}
-			if !known || l.followed[key] != nil || !followsByName(collections, id) {
-				continue
-			}
-			o := followedObject{identifier: id, apiVersion: object.GetAPIVersion(), kind: object.GetKind()}
-			named, err := json.Marshal(o.named())
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, named)
+	return keys
+}
+
+// agreedNow is what Git and the cluster agree on of each object of the applier's folders.
+func (l *branchWorkerEventLoop) agreedNow(state *applierState) map[versionKey]*clusterVersion {
+	agreed := map[versionKey]*clusterVersion{}
+	if state.reports != nil {
+		for _, key := range l.followedBy(state) {
+			agreed[key] = l.followed[key].common()
 		}
 	}
-	return out, nil
+	return agreed
 }
 
 // applies reports whether a GitTarget names the applier.
@@ -242,11 +268,7 @@ func followsByName(collections []itypes.CollectionKey, id itypes.ResourceIdentif
 
 // keyOfRef finds an object that folder-apply named, among those GitOps Reverser follows or could follow.
 func (l *branchWorkerEventLoop) keyOfRef(state *applierState, ref protocol.ObjectRef) (versionKey, bool) {
-	object := &unstructured.Unstructured{Object: map[string]any{}}
-	object.SetAPIVersion(ref.APIVersion)
-	object.SetKind(ref.Kind)
-	object.SetNamespace(ref.Namespace)
-	object.SetName(ref.Name)
+	object := objectOfRef(ref)
 	for _, target := range state.targets {
 		id, known := l.identifierIn(target, object)
 		key := versionKey{target: target.ref, object: clusterObject{target.cluster, objectKey(id)}}
@@ -257,33 +279,44 @@ func (l *branchWorkerEventLoop) keyOfRef(state *applierState, ref protocol.Objec
 	return versionKey{}, false
 }
 
-// followedOf are the objects that GitOps Reverser follows of what an apply wrote and deleted, by uid, with the version it
-// wrote last.
-func (l *branchWorkerEventLoop) followedOf(state *applierState, wrote AppliedWrites) map[string]string {
-	followed := map[string]string{}
+// objectOfRef is an object with nothing but what names it.
+func objectOfRef(ref protocol.ObjectRef) *unstructured.Unstructured {
+	object := &unstructured.Unstructured{Object: map[string]any{}}
+	object.SetAPIVersion(ref.APIVersion)
+	object.SetKind(ref.Kind)
+	object.SetNamespace(ref.Namespace)
+	object.SetName(ref.Name)
+	return object
+}
+
+// identifierOfRef is the identifier of an object that keyOfRef found.
+func (l *branchWorkerEventLoop) identifierOfRef(key versionKey, ref protocol.ObjectRef) itypes.ResourceIdentifier {
+	if o := l.followed[key]; o != nil {
+		return o.identifier
+	}
+	id, _ := l.identifierIn(branchTarget{ref: key.target, cluster: key.object.cluster}, objectOfRef(ref))
+	return id
+}
+
+// awaitedOf are the encrypted objects that an apply wrote a push to beside an edit that waits (reportedWrites.awaited).
+func (l *branchWorkerEventLoop) awaitedOf(state *applierState, wrote AppliedWrites) map[string]string {
+	awaited := map[string]string{}
 	for _, w := range wrote.Written {
-		if _, ok := l.keyOfRef(state, w.Object); ok {
-			followed[w.UID] = w.Version
+		key, followed := l.keyOfRef(state, w.Object)
+		if o := l.followed[key]; followed && o != nil && o.waits() &&
+			l.w.contentWriter.isSensitiveIdentifier(o.identifier) {
+			awaited[w.UID] = w.Version
 		}
 	}
-	for _, o := range l.followed {
-		if o.live != nil && slices.Contains(wrote.Deleted, o.live.uid) {
-			followed[o.live.uid] = ""
-		}
-	}
-	return followed
+	return awaited
 }
 
 // refusedObjects are the objects of a refused collection with an edit that is neither in Git nor on its way: those that
 // GitOps Reverser refused to write.
 func (l *branchWorkerEventLoop) refusedObjects(refusal refusalKey) []protocol.ObjectRef {
-	onTheirWay := map[versionKey]bool{}
-	for _, event := range l.waitingEvents() {
-		onTheirWay[versionKeyOf(event)] = true
-	}
 	var refs []protocol.ObjectRef
 	for key, o := range l.followed {
-		if key.target != refusal.target || !o.waits || onTheirWay[key] ||
+		if key.target != refusal.target || !l.stranded(key) || len(o.cuts) > 0 ||
 			(refusal.collection != itypes.CollectionKey{} && !refusal.collection.Matches(o.identifier)) {
 			continue
 		}
@@ -315,7 +348,7 @@ func (l *branchWorkerEventLoop) ownPushApplied(before string) {
 	for _, state := range l.appliers {
 		if state.reports != nil && state.reports.applied != nil && !state.foreign &&
 			state.reports.applied.commit == before {
-			state.reports.applied.commit = l.w.inbox.lastTip()
+			l.appliedLast(state, &appliedTree{commit: l.w.inbox.lastTip(), folder: state.reports.applied.folder}, nil)
 		}
 	}
 }
@@ -324,7 +357,7 @@ func (l *branchWorkerEventLoop) ownPushApplied(before string) {
 // of its GitTargets in Git, that is what the cluster was made of.
 func (l *branchWorkerEventLoop) noteConverged(state *applierState, tip string) {
 	if state.reports != nil && state.reports.applied == nil && state.folder != nil && l.barrierHold(state) == "" {
-		state.reports.applied = &appliedTree{commit: tip, folder: *state.folder}
+		l.appliedLast(state, &appliedTree{commit: tip, folder: *state.folder}, nil)
 	}
 }
 
@@ -378,32 +411,27 @@ func (l *branchWorkerEventLoop) settlePush(state *applierState, attempt *infligh
 			deleted = append(deleted, kept)
 		}
 	}
-	l.putBack(state, attempt.tree, refused, pushTakenBack)
-	l.putBack(state, attempt.tree, deleted, fileKept)
+	l.putBack(state, attempt, refused, pushTakenBack)
+	l.putBack(state, attempt, deleted, fileKept)
 	if succeeded && attempt.tree != nil {
-		l.notePushed(state, attempt.tree, res.Wrote.Kept)
-		state.reports.applied = attempt.tree
+		l.appliedLast(state, attempt.tree, attempt.agreed)
 	}
 }
 
-// notePushed records of each object that an edit kept from a push that Git has the push all the same (pushed).
-func (l *branchWorkerEventLoop) notePushed(state *applierState, tree *appliedTree, kept []protocol.Kept) {
-	var before, after map[string]*unstructured.Unstructured
-	for _, k := range kept {
-		key, followed := l.keyOfRef(state, k.Object)
-		if k.Reason != protocol.KeptFieldsEdited || !followed {
-			continue
+// appliedLast records that a commit is applied, with what Git and the cluster agree on of each object there: agreed, and
+// what they agree on now for an object that is not in it.
+func (l *branchWorkerEventLoop) appliedLast(
+	state *applierState, tree *appliedTree, agreed map[versionKey]*clusterVersion,
+) {
+	state.reports.applied = tree
+	for _, key := range l.followedBy(state) {
+		o := l.followed[key]
+		v, known := agreed[key]
+		if !known {
+			v = o.agreed
 		}
-		if after == nil {
-			before, after = l.gitObjects(state, state.reports.applied), l.gitObjects(state, tree)
-		}
-		if now := after[identityOf(k.Object)]; now != nil {
-			var was map[string]any
-			if object := before[identityOf(k.Object)]; object != nil {
-				was = object.Object
-			}
-			l.pushed(key, was, now.Object)
-		}
+		o.appliedAt(v)
+		l.forgetWhenGone(key)
 	}
 }
 
@@ -469,37 +497,47 @@ func (l *branchWorkerEventLoop) editorsOf(state *applierState, ref protocol.Obje
 
 // putBack decides a write that puts objects back as Git had them before the push, ahead of every write that waits, so
 // that the edits follow on top of it. One that Git did not have before is taken out again. An encrypted one is left to
-// the commit of its edit, which writes it whole. tree is the commit that was applied.
-func (l *branchWorkerEventLoop) putBack(state *applierState, tree *appliedTree, objects []protocol.Kept,
+// the commit of its edit, which writes it whole.
+func (l *branchWorkerEventLoop) putBack(state *applierState, attempt *inflightAttempt, objects []protocol.Kept,
 	message func(edited string, objects []protocol.Kept) string) {
 	if len(objects) == 0 || state.reports.applied == nil {
 		return
 	}
-	before, now := l.gitObjects(state, state.reports.applied), l.gitObjects(state, tree)
+	before, now := l.gitObjects(state, state.reports.applied), l.gitObjects(state, attempt.tree)
 	for _, target := range state.targets {
 		var kept []protocol.Kept
 		var actions resyncActions
-		var settles []settledEdit
+		back := map[versionKey]*clusterVersion{}
 		var editors []string
 		for _, k := range objects {
 			key, followed := l.keyOfRef(state, k.Object)
 			if !followed || key.target != target.ref {
 				continue
 			}
-			object, git := l.lastInGit(key, before[identityOf(k.Object)])
-			if k.Reason == protocol.KeptNotDeleted && l.followed[key] != nil {
-				// Git does not have it any more, until this write is in.
-				settles = append(settles, git...)
-				l.setGit(key, nil)
-			}
+			object := l.lastInGit(key, before[identityOf(k.Object)], attempt.sent[key])
 			if l.putBackOne(&actions, key, object, now[identityOf(k.Object)]) {
 				kept = append(kept, k)
 				editors = append(editors, l.editorsOf(state, k.Object))
+				if k.Reason == protocol.KeptNotDeleted {
+					back[key] = attempt.sent[key] // Git does not have it until this write is in
+					l.rememberFile(key, back[key], object)
+				}
 			}
 		}
 		if len(kept) > 0 {
-			l.putBackIn(target.ref, &actions, settles, message(byWhom(editors), kept))
+			l.putBackIn(target.ref, &actions, back, message(byWhom(editors), kept))
 		}
+	}
+}
+
+// rememberFile remembers the file of an object that is to come back, and that had the version (versionLine.keptFile).
+func (l *branchWorkerEventLoop) rememberFile(key versionKey, version *clusterVersion, file *unstructured.Unstructured) {
+	o := l.followed[key]
+	if o == nil || version == nil {
+		return
+	}
+	if raw, err := file.MarshalJSON(); err == nil {
+		o.keptFile = &clusterVersion{uid: version.uid, object: raw}
 	}
 }
 
@@ -547,31 +585,28 @@ func (l *branchWorkerEventLoop) identifierOf(key versionKey, before, pushed *uns
 	return id
 }
 
-// lastInGit is an object as Git had it last together with the cluster, and what a write of it settles. before is it at
-// the commit that was applied last, nil for none. A later push can be in the cluster too, when its apply failed on
-// another object: then it is the version of the cluster.
-func (l *branchWorkerEventLoop) lastInGit(key versionKey, before *unstructured.Unstructured) (
-	*unstructured.Unstructured, []settledEdit,
-) {
-	object := &unstructured.Unstructured{}
-	if before != nil {
-		object = before.DeepCopy()
+// lastInGit is an object as Git had it before the push, empty when it did not: before, as the commit that was applied
+// last has it, with what Git and the cluster agreed on since. version is what they agreed on when the push was applied.
+func (l *branchWorkerEventLoop) lastInGit(
+	key versionKey, before *unstructured.Unstructured, version *clusterVersion,
+) *unstructured.Unstructured {
+	o, had := l.followed[key], version.desired()
+	switch {
+	case before == nil && o != nil && o.keptFile != nil:
+		return &unstructured.Unstructured{Object: o.keptFile.decoded()}
+	case before == nil:
+		return &unstructured.Unstructured{Object: had}
+	case o == nil || had == nil || !o.ahead || o.applied == nil:
+		return before.DeepCopy()
 	}
-	o := l.followed[key]
-	if o == nil || o.inGit() == nil {
-		return object, nil
-	}
-	git := o.inGit()
-	had := git.decoded()
-	if had != nil && before != nil && len(fieldmerge.Kept(object.Object, had, l.declarationFor(key, o))) > 0 {
-		object = &unstructured.Unstructured{Object: git.decoded()}
-	}
-	return object, []settledEdit{{key: key, uid: git.uid, whole: true, after: had}}
+	since := fieldmerge.Diff(o.applied.desired(), had, o.declared)
+	return &unstructured.Unstructured{Object: since.Apply(had, before.Object)}
 }
 
-// putBackIn decides a write of objects in the folder of one GitTarget, ahead of the writes that wait.
+// putBackIn decides a write of objects in the folder of one GitTarget, ahead of the writes that wait. back are the
+// versions it brings back to Git.
 func (l *branchWorkerEventLoop) putBackIn(target itypes.ResourceReference,
-	actions *resyncActions, settles []settledEdit, message string) {
+	actions *resyncActions, back map[versionKey]*clusterVersion, message string) {
 	log := l.w.Log.WithValues("branch", l.w.Branch, "gitTarget", target.String(),
 		"objects", len(actions.upserts)+len(actions.deletes))
 	req := &ResyncRequest{GitTargetName: target.Name, GitTargetNamespace: target.Namespace}
@@ -586,12 +621,18 @@ func (l *branchWorkerEventLoop) putBackIn(target itypes.ResourceReference,
 	}
 	// Decided already: these objects, and no sweep.
 	write.actionsDecided, write.resyncActions = true, actions
-	write.CommitMessage, write.putsBack, write.settles = message, true, settles
+	write.CommitMessage, write.putsBack = message, true
 	l.decide(*write)
+	for key, version := range back {
+		if o := l.followed[key]; o != nil {
+			o.cutFirst(l.decisions, version)
+		}
+	}
 	if last := len(l.pendingWrites) - 1; last > 0 {
 		ahead := l.pendingWrites[last]
 		l.pendingWrites = slices.Insert(l.pendingWrites[:last:last], 0, ahead)
 		l.commitAgain()
+		l.refill()
 	}
 	l.w.wakeApplier() // the wake that settled the apply may be past committing
 }

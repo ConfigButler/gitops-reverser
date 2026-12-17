@@ -213,6 +213,13 @@ tasks:
     cmds:
       - MODEL='{{.MODEL | default "FolderApply"}}' WORKER_LOG='{{.WORKER_LOG}}' hack/window-model.sh replay {{.SEED}}
 
+  test-model-shrink:
+    desc: "Make a failing seed or scenario of the folder-apply model as small as possible, e.g. task test-model-shrink FROM=85 TO=internal/git/testdata/folder-apply/what-happens.txt"
+    requires:
+      vars: [FROM, TO]
+    cmds:
+      - hack/window-model.sh shrink {{.FROM}} {{.TO}}
+
   cover-check:
     desc: Self-ratcheting local coverage gate; fails if total drops below the high-water baseline
     cmds:

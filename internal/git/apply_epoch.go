@@ -97,12 +97,16 @@ func (l *branchWorkerEventLoop) publishApplyState() {
 // snapshot is stale (snapshotStale), in which case it is discarded and asked for again.
 func (l *branchWorkerEventLoop) handleResyncRequest(req *ResyncRequest) {
 	l.noteSnapshot(req)
-	l.noteFollowed(req)
-	if reason := l.snapshotStale(req); reason != "" {
+	state, reason := l.applierOf(req.GitTargetName, req.GitTargetNamespace), l.snapshotStale(req)
+	if reason != "" && state != nil && state.holdsEvents() {
+		state.reports.held = append(state.reports.held, heldEvent{snapshot: req})
+	} else {
+		l.noteFollowed(req, reason == "")
+	}
+	if reason != "" {
 		l.discardSnapshot(req, reason)
 		return
 	}
-	state := l.applierOf(req.GitTargetName, req.GitTargetNamespace)
 	req.replaceable = state != nil && state.reports != nil && !l.gitAhead() && l.snapshotsWait(req)
 	l.applyResync(req)
 }

@@ -462,8 +462,9 @@ type PendingWrite struct {
 	replacedByFallBack map[string]string
 	// unwrittenSeq is the loop's unwrittenSeq when a snapshot was decided (snapshotWritten).
 	unwrittenSeq uint64
-	// settles is what the write takes to Git of the objects that folder-apply applies (cluster_versions.go).
-	settles []settledEdit
+	// refilled says that the write is of objects that folder-apply applies: the loop has its events hold what they write
+	// each time that changes (cluster_versions.go).
+	refilled bool
 	// putsBack says the write puts objects back as Git had them before a push (applier_push.go).
 	putsBack bool
 	// resyncActions is what a resync decided on its tree: the upserts that changed it and the

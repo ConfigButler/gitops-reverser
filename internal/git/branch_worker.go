@@ -1275,10 +1275,9 @@ type branchWorkerEventLoop struct {
 	mergedObjects map[versionKey]mergedObject
 	mergedSeq     uint64
 	// followed is what the cluster has, and what Git had of it too, of each object of a folder that folder-apply
-	// applies, and editNr numbers the edits of them (cluster_versions.go). baselines are the collections whose objects
-	// had a snapshot in Git since their GitTarget named its claim, and baselineAsked the GitTargets that were asked for one.
+	// applies (cluster_versions.go). baselines are the collections whose objects had a snapshot in Git since their
+	// GitTarget named its claim, and baselineAsked the GitTargets that were asked for one.
 	followed      map[versionKey]*followedObject
-	editNr        uint64
 	baselines     map[itypes.ResourceReference]map[itypes.CollectionKey]bool
 	baselineAsked map[itypes.ResourceReference]bool
 	// pushHeld says that a push to Git waits for folder-apply to apply what somebody else pushed (applier_push.go), and
@@ -1808,7 +1807,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	l.closeChangeWindow(window)
 	l.rememberFiledWindowClosed(window, reason)
 	events := window.orderedEvents()
-	l.byField(events)
+	l.fill(events, 0)
 	windowAuthor := window.Author
 	targetName, targetNamespace := window.GitTarget, window.GitTargetNamespace
 	windowTarget := targetNamespace + "/" + targetName
@@ -1871,7 +1870,6 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	pendingWrite.planCheck = window.hadCompany
 
 	l.windows.remove(window)
-	pendingWrite.settles = l.settledBy(pendingWrite)
 	l.decide(*pendingWrite)
 
 	l.w.Log.Info("Open commit window finalized",

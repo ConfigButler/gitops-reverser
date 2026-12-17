@@ -4,6 +4,8 @@ package git
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -417,9 +419,9 @@ func TestFolderApply_ASnapshotWithNothingNewLeavesAnUnpushedEditWaiting(t *testi
 	c.settled()
 }
 
-// The answer is there before the watch has delivered what the apply wrote, and somebody has pushed again. Asked at once,
-// the first push's value would look like an edit and win.
-func TestFolderApply_TheNextApplyWaitsForTheEventsOfTheLastOne(t *testing.T) {
+// The answer is there before the watch has delivered what the apply wrote, and somebody has pushed again. The answer says
+// what the first push made of the object, so the worker does not take its value for an edit, and has to wait for nothing.
+func TestFolderApply_TheNextApplyDoesNotWaitForTheEventsOfTheLastOne(t *testing.T) {
 	c := newFakeCluster(t, "events-late", map[string]values{"web": {"a": "a1"}})
 	c.pushes(map[string]values{"web": {"a": "a8"}})
 	c.look()
@@ -429,17 +431,146 @@ func TestFolderApply_TheNextApplyWaitsForTheEventsOfTheLastOne(t *testing.T) {
 	c.loop.endWake(0)
 	c.pushes(map[string]values{"web": {"a": "a9"}})
 	c.look()
-	assert.Empty(t, c.requester.taken())
-	c.deliver()
-	c.answers(c.asked())
+	c.applies(c.asked())
 	assert.Equal(t, "a9", c.objects["web"].data["a"])
+}
+
+// An apply writes one object and fails on the next. Reverting the push is what people do then, and it has to reach the
+// object that was written: the files are as they were before the push, and the cluster is not.
+func TestFolderApply_ARevertAfterAnApplyThatFailedHalfwayReachesTheCluster(t *testing.T) {
+	start := map[string]values{"app": {"a": "a1", "b": "b1"}, "old": {"a": "a1"}, "web": {"a": "a1"}}
+	for name, tc := range map[string]struct {
+		push   map[string]values
+		revert map[string]values
+		edit   values
+		want   values
+	}{
+		"of a changed field": {push: map[string]values{"app": {"a": "a9", "b": "b1"}},
+			revert: map[string]values{"app": start["app"]}, want: start["app"]},
+		"of an added field": {push: map[string]values{"app": {"a": "a1", "b": "b1", "c": "c9"}},
+			revert: map[string]values{"app": start["app"]}, want: start["app"]},
+		"of a removed field": {push: map[string]values{"app": {"a": "a1"}},
+			revert: map[string]values{"app": start["app"]}, want: start["app"]},
+		"of a new object": {push: map[string]values{"add": {"a": "a9"}}, revert: map[string]values{"add": nil}},
+		"beside an edit": {push: map[string]values{"app": {"a": "a9", "b": "b1"}}, edit: values{"b": "b2"},
+			revert: map[string]values{"app": start["app"]}, want: values{"a": "a1", "b": "b2"}},
+		"of a field that was edited since": {push: map[string]values{"app": {"a": "a9", "b": "b1"}}, edit: values{"a": "a2"},
+			revert: map[string]values{"app": start["app"]}, want: values{"a": "a2", "b": "b1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeCluster(t, "revert-halfway", start)
+			tc.push["web"], tc.revert["web"] = values{"a": "a9"}, start["web"]
+			c.pushes(tc.push)
+			c.look()
+			c.forbidden["web"] = true
+			require.Equal(t, ApplyFailed, c.answers(c.asked()).Outcome)
+			delete(c.forbidden, "web")
+			if tc.edit != nil {
+				c.edits(alice, "app", tc.edit)
+				c.deliver()
+			}
+			c.pushes(tc.revert)
+			c.look()
+			c.answersAll()
+			c.settled()
+			c.answersAll()
+			for object := range tc.revert {
+				if object == "web" {
+					continue
+				}
+				if tc.want == nil {
+					assert.Nil(t, c.objects[object], "the object of the reverted push is gone")
+					continue
+				}
+				require.NotNil(t, c.objects[object])
+				assert.Equal(t, tc.want, c.objects[object].data)
+			}
+			c.settled()
+		})
+	}
+}
+
+// The commit of an edit reaches Git beside a push that cannot be applied, and somebody reverts that commit. The edit is
+// in Git by then, so the revert takes it out of the cluster.
+func TestFolderApply_ARevertOfAnEditBesideAPushThatIsNotAppliedReachesTheCluster(t *testing.T) {
+	c := newFakeCluster(t, "revert-edit", map[string]values{"app": {"a": "a1"}, "web": {"a": "a1"}})
+	c.pushes(map[string]values{"web": {"a": "a9"}})
+	c.look()
+	c.forbidden["web"] = true
+	c.answers(c.asked())
+	c.edits(alice, "app", values{"a": "a2"})
+	c.deliver()
+	c.publishAny()
+	git, _ := c.inGit("app")
+	require.Equal(t, values{"a": "a2"}, git)
+
+	delete(c.forbidden, "web")
+	c.pushes(map[string]values{"app": {"a": "a1"}})
+	c.look()
+	c.answersAll()
+	assert.Equal(t, values{"a": "a1"}, c.objects["app"].data)
 	c.settled()
+}
+
+// Alice and Bob both edit an object while an apply runs, and the watch starts again before the answer is in. The snapshot
+// holds both edits, and the events say whose each is.
+func TestFolderApply_ASnapshotDuringAnApplyDoesNotPutOnePersonsEditInAnothersCommit(t *testing.T) {
+	for name, lost := range map[string]bool{"both events came": false, "Bob's event was lost with the watch": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeCluster(t, "two-authors", map[string]values{"web": {"a": "a1", "b": "b1"}, "app": {"a": "a1"}})
+			c.pushes(map[string]values{"app": {"a": "a9"}})
+			c.look()
+			req := c.asked()
+			res := c.applies(req)
+			c.edits(alice, "web", values{"a": "a2", "b": "b1"})
+			c.deliver()
+			c.edits(bob, "web", values{"b": "b2"})
+			if !lost {
+				c.deliver()
+			}
+			c.snapshot()
+			req.Report(res)
+			c.loop.endWake(0)
+			c.publishAny()
+			if c.snapshotAsked {
+				c.snapshot()
+			}
+			c.settled()
+			history := slices.CompactFunc(c.history("web"), maps.Equal)
+			assert.Equal(t, []values{{"a": "a1", "b": "b1"}, {"a": "a2", "b": "b1"}, {"a": "a2", "b": "b2"}}, history)
+			authors := c.gitLog(2)
+			assert.Contains(t, authors[1], alice)
+			if !lost {
+				assert.Contains(t, authors[0], bob)
+			} else {
+				assert.NotContains(t, authors[0], alice)
+			}
+		})
+	}
+}
+
+// The deletion of an object, and the object that somebody made under its name since, are both seen only after an apply.
+func TestFolderApply_AHeldDeletionIsNotOfTheObjectMadeSince(t *testing.T) {
+	c := newFakeCluster(t, "held-deletion", map[string]values{"web": {"a": "a1"}, "app": {"a": "a1"}})
+	c.pushes(map[string]values{"app": {"a": "a9"}})
+	c.look()
+	req := c.asked()
+	res := c.applies(req)
+	c.deletes(alice, "web")
+	c.edits(alice, "web", values{"a": "a2"})
+	c.deliver()
+	c.snapshot()
+	req.Report(res)
+	c.loop.endWake(0)
+	c.settled()
+	git, _ := c.inGit("web")
+	assert.Equal(t, values{"a": "a2"}, git)
 }
 
 // An event that never comes does not hold the next apply for ever.
 func TestReportedWrites_AwaitsAnEventForALimitedTime(t *testing.T) {
 	now := time.Now()
-	r := &reportedWrites{awaitUntil: now.Add(time.Second), followed: map[string]string{"u1": "7"}}
+	r := &reportedWrites{awaitUntil: now.Add(time.Second), awaited: map[string]string{"u1": "7"}}
 	r.add(
 		AppliedWrites{Written: []protocol.Write{{UID: "u1", Version: "6"}}},
 	) // of an apply before, lost with its watch
@@ -623,8 +754,11 @@ func TestFolderApply_AnEditOfASecretIsWrittenAsTheApplyLeftIt(t *testing.T) {
 			c.look()
 			req := c.asked()
 			c.writes("web", values{"a": "a2", "b": "b9"})
-			res := ApplyResult{ID: req.ID, Outcome: ApplySucceeded, Wrote: AppliedWrites{Written: []protocol.Write{
-				{Object: refOfFake("web"), UID: "uid-web", Version: c.objects["web"].version}}}}
+			version := c.objects["web"].version
+			res := ApplyResult{ID: req.ID, Outcome: ApplySucceeded, Wrote: AppliedWrites{
+				Written: []protocol.Write{{Object: refOfFake("web"), UID: "uid-web", Version: version}},
+				Agreed:  []protocol.Agreed{{Object: refOfFake("web"), UID: "uid-web", Version: version}},
+			}}
 			c.deliver()
 			var known []string
 			for _, raw := range req.Files.Known {

@@ -58,8 +58,9 @@ const (
 	// maxDescribeBytes bounds a describe answer, and maxRefusalBytes what a refusal's message keeps.
 	maxDescribeBytes = 1 << 20
 	maxRefusalBytes  = 512
-	// maxRunBytes bounds a run's record, which lists what it wrote: more than an inventory can hold.
-	maxRunBytes = 8 << 20
+	// maxRunBytes bounds a run's record. It says what Git and the cluster agree on of each object that the push changed,
+	// which is what the next request says of them.
+	maxRunBytes = protocol.MaxRequestBytes
 	// defaultCallTimeout bounds one call to the FolderApplier.
 	defaultCallTimeout = 30 * time.Second
 )
@@ -274,7 +275,8 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	}
 	var body []byte
 	if req.Files, err = requestFiles(ask.Files, d); err == nil {
-		req.Before, req.Known, req.Reapply = ask.Files.Before, ask.Files.Known, ask.Files.Reapply
+		req.Before, req.Known = ask.Files.Before, ask.Files.Known
+		req.Unfinished, req.Reapply = ask.Files.Unfinished, ask.Files.Reapply
 		body, err = json.Marshal(req)
 	}
 	if err == nil && len(body) > protocol.MaxRequestBytes {
@@ -524,5 +526,5 @@ func runProgress(run protocol.Run) Progress {
 }
 
 func wroteOf(run protocol.Run) git.AppliedWrites {
-	return git.AppliedWrites{Written: run.Written, Deleted: run.Deleted, Kept: run.Kept}
+	return git.AppliedWrites{Written: run.Written, Deleted: run.Deleted, Kept: run.Kept, Agreed: run.Agreed}
 }

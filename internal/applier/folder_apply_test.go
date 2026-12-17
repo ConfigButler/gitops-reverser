@@ -370,6 +370,26 @@ func TestFolderApply_TheAnswerIsTheProgressAndSoIsTheRunsRecord(t *testing.T) {
 	}
 }
 
+// A push to a large folder has a long answer, also when it is read from the record after the connection broke. Cut off, the
+// apply would never count as done.
+func TestFolderApply_TheRecordOfALargeRunIsReadInFull(t *testing.T) {
+	run := &protocol.Run{Operation: protocol.Operation{ID: "tok-1", Commit: "c1", Phase: protocol.PhaseSucceeded},
+		Agreed: []protocol.Agreed{{UID: "u1", Version: "11",
+			Content: json.RawMessage(`"` + strings.Repeat("a", protocol.MaxRequestBytes/2) + `"`)}}}
+	w, stub := newApplierFixture(t)
+	stub.set(func(s *stubApplier) { s.cut, s.run = true, run })
+	started, err := w.Request(
+		t.Context(),
+		applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "tok-1", Files: webFiles()},
+	)
+	require.NoError(t, err)
+	progress := progressOf(t, w, &started)
+	assert.Equal(t, git.ApplySucceeded, progress.Outcome)
+	require.Len(t, progress.Wrote.Agreed, 1)
+	assert.Len(t, progress.Wrote.Agreed[0].Content, protocol.MaxRequestBytes/2+2)
+}
+
 // goesOn is run while it is running, which ends shortly after.
 func goesOn(s *stubApplier, run *protocol.Run) *protocol.Run {
 	running := &protocol.Run{
@@ -439,6 +459,7 @@ func TestFolderApply_RequestSaysWhatThePushChanged(t *testing.T) {
 			files.Before = before
 			files.Known = []json.RawMessage{[]byte(`{"kind":"ConfigMap"}`)}
 			files.Reapply = []protocol.ObjectRef{{APIVersion: "v1", Kind: "ConfigMap", Name: "web"}}
+			files.Unfinished = []protocol.Unfinished{{Known: files.Known[0], Wanted: files.Known[0]}}
 			_, err := w.Request(context.Background(), applierRef,
 				Ask{Want: want(), Commit: "c1", Token: "t", Files: files})
 			require.NoError(t, err)
@@ -446,6 +467,7 @@ func TestFolderApply_RequestSaysWhatThePushChanged(t *testing.T) {
 			assert.Equal(t, before, stub.applied[0].Before)
 			assert.Equal(t, files.Known, stub.applied[0].Known)
 			assert.Equal(t, files.Reapply, stub.applied[0].Reapply)
+			assert.Equal(t, files.Unfinished, stub.applied[0].Unfinished)
 		})
 	}
 }

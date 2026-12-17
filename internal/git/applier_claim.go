@@ -5,6 +5,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -443,8 +444,10 @@ type inflightAttempt struct {
 	// edits are the open edits the commit it applies holds, by the number each had when it was sent
 	// (editsHeldBy): an apply of its that ends closes them.
 	edits map[clusterObject]uint64
-	// tree is the commit it applies, for an applier that builds from the request.
-	tree *appliedTree
+	// tree is the commit it applies, for an applier that builds from the request. sent is what Git and the cluster agreed
+	// on of each object when it was sent, and agreed the same at its end (takeAgreed).
+	tree         *appliedTree
+	sent, agreed map[versionKey]*clusterVersion
 	// merged are the merged objects the commit it applies holds, by the number each had when it was sent
 	// (merged_objects.go).
 	merged map[versionKey]uint64
@@ -1172,6 +1175,8 @@ func (l *branchWorkerEventLoop) sendAttempt(
 	state.inflight = attempt
 	state.lastTurn = attempt.id
 	attempt.edits = l.editsHeldBy(state)
+	attempt.sent = l.agreedNow(state)
+	attempt.agreed = maps.Clone(attempt.sent)
 	attempt.merged = l.mergedHeldBy(state)
 	for key := range refusals {
 		delete(l.unsentRefusals, key)

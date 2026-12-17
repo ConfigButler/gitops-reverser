@@ -87,12 +87,12 @@ func retainedCharge(pendingWrite *PendingWrite) int64 {
 // A request riding it is held from here on, so the controller never fails a save whose write can
 // still land. Committing it is advance's job, at the end of the wake.
 func (l *branchWorkerEventLoop) decide(pendingWrite PendingWrite) {
-	if pendingWrite.Kind != PendingWriteResync &&
-		len(pendingWrite.settles) == 0 { // an edit by field is one on any tree
-		pendingWrite.decidedOn, pendingWrite.decidedResets = l.decisionView(), l.w.checkoutResets.Load()
-	}
 	l.decisions++
 	pendingWrite.decision = l.decisions
+	pendingWrite.refilled = l.cut(&pendingWrite)
+	if !pendingWrite.refilled && pendingWrite.Kind != PendingWriteResync { // an edit by field is one on any tree
+		pendingWrite.decidedOn, pendingWrite.decidedResets = l.decisionView(), l.w.checkoutResets.Load()
+	}
 	pendingWrite.charge = retainedCharge(&pendingWrite)
 	pendingWrite.decidedAt = l.w.now()
 	l.pendingWrites = append(l.pendingWrites, pendingWrite)
@@ -241,7 +241,13 @@ func (l *branchWorkerEventLoop) discardIfFetchFoundForeign(i int, tipBefore stri
 
 // discardDecided takes the resync at i out of the pending writes, and has a fresh snapshot asked for.
 func (l *branchWorkerEventLoop) discardDecided(i int) {
+	edits := l.editsOfSnapshot(&l.pendingWrites[i])
 	write := l.removeAt(i)
+	if edits != nil {
+		l.pendingWrites = slices.Insert(l.pendingWrites, i, *edits)
+		l.pendingWritesBytes += edits.charge
+		l.refill()
+	}
 	req := write.origin.resync
 	if write.origin.answered || write.committedOnce {
 		// Its caller was answered already; it is only asked for again.
@@ -338,6 +344,7 @@ func (l *branchWorkerEventLoop) removeAt(i int) PendingWrite {
 	pendingWrite := l.pendingWrites[i]
 	l.pendingWrites = slices.Delete(l.pendingWrites, i, i+1)
 	l.pendingWritesBytes -= pendingWrite.charge
+	l.removed(&pendingWrite)
 	return pendingWrite
 }
 
@@ -378,7 +385,8 @@ func (l *branchWorkerEventLoop) settleCommitted(i int) {
 	case pendingWrite.origin.resync != nil:
 		l.settleResyncApplied(i)
 	case !pendingWrite.retained():
-		l.changedNothing(i)
+		l.reachedGit(&pendingWrite)
+		l.removeAt(i)
 		l.recordWindowEnded(pendingWrite.window, configv1alpha3.CommitWindowOutcomeNoChange, "")
 	}
 }
@@ -396,7 +404,8 @@ func (l *branchWorkerEventLoop) settleResyncApplied(i int) {
 		l.adopt(req.GitTargetName, req.GitTargetNamespace, fmt.Sprintf("%d objects", stats.Created))
 	}
 	if !committed {
-		l.changedNothing(i)
+		l.reachedGit(&l.pendingWrites[i])
+		l.removeAt(i)
 	}
 	// The plan was accepted, so the refusal standing over THIS SCOPE is over: the observation the
 	// last reapply request covered is forgotten and any request still queued for it is cancelled.

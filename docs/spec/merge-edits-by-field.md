@@ -1,7 +1,8 @@
 # An edit writes the fields it changed, not the whole object
 
 > **spec**: current behavior. The code depends on this page; change one, change the other. Code: [`fieldmerge`](../../internal/fieldmerge/change.go);
-> for folder-apply [`cluster_versions.go`](../../internal/git/cluster_versions.go) and
+> for folder-apply [`version_line.go`](../../internal/git/version_line.go),
+> [`cluster_versions.go`](../../internal/git/cluster_versions.go) and
 > [`applier_push.go`](../../internal/git/applier_push.go); for Flux and Argo CD
 > [`object_versions.go`](../../internal/git/object_versions.go), [`object_edit.go`](../../internal/git/object_edit.go)
 > and [`merged_objects.go`](../../internal/git/merged_objects.go). Index: [`../INDEX.md`](../INDEX.md)
@@ -41,21 +42,40 @@ Argo CD, but the rules for [maps](#fields-and-maps) and [lists](#lists), which a
 2. folder-apply puts `b9` in the live object, which holds `a2`, and the API server accepts the two together.
 3. Alice's commit follows, with `a2` alone. Git holds what the cluster runs.
 
-For this, the branch worker keeps two versions of each object: what the cluster has, whole, and, while an edit waits, what
-Git had too. **The difference between the two is what a commit writes, and what folder-apply takes for an edit.**
+### What the branch worker remembers
 
-| What happens | What Git had too is then |
+For each object, the worker keeps the versions that Git and the cluster are still apart by, in order
+([`version_line.go`](../../internal/git/version_line.go)):
+
+```mermaid
+flowchart LR
+    G["Agreed<br/>a1, b9"] -- "Alice's commit: a2" --> C["Commit that waits<br/>a2, b9"]
+    C -- "Bob's open window: c3" --> L["Live<br/>a2, b9, c3"]
+```
+
+**A commit writes the difference between two neighbors,** so it holds what its own author changed. **folder-apply takes
+every difference from the agreed version for an edit,** and leaves it alone.
+
+| What happens | What it changes |
 |---|---|
-| An edit | The same as before |
-| A write of folder-apply | The version it wrote, with the edits that still wait set back |
-| A push that lost a field to an edit | That version with the push in it: Git has the push, and the edit is the difference |
-| A commit of an edit is pushed | The same with the edit in it |
+| The watch or a snapshot shows the object | Live |
+| A commit is pushed | Agreed becomes the version of that commit |
+| folder-apply applied a push | The push goes through the whole line, but for the fields that were edited. folder-apply says what is agreed then, since it had the push and the edit both in hand |
+| The API server, or GitOps Reverser, refuses something | Agreed stays. What was refused stays an edit |
 
-So an edit that is set back before its commit is no edit, and gets no commit. And an apply that failed halfway loses
-nothing: a newer push wins from the older one, and an edit wins from both.
+Each side has one owner, and `resourceVersion` says what came first. So it does not matter whether the worker hears of a
+write before or after the answer about it, and nothing has to wait for an event. The exception is an encrypted object,
+which is written whole: the commit of an edit waits for the event of the push beside it, 10 seconds at most.
 
-When the cluster differs from Git and no edit is on its way to say so, the worker asks for a fresh snapshot of the
-`GitTarget`. That takes several pushes and edits of one object at the same time.
+**After an apply that failed halfway,** some objects have the push and others do not. The worker then also keeps what was
+agreed at the last commit that was applied. So a revert of that push takes out what was written, and a newer push wins
+from the older one.
+
+**An edit that no event told of has no author.** It happens when the watch starts again and a snapshot shows a change.
+That change gets a commit by [an unknown author](attribution.md), and not a place in the commit of whoever edits the
+object next.
+
+An edit that is set back before its commit is no edit, and gets no commit.
 
 ### What folder-apply can still write over
 
@@ -372,9 +392,15 @@ to survive a restart. That belongs to the work on [restarts](../architecture.md#
   for each use case on this page, and check what Git holds and what each commit changed.
 - [`window_model_test.go`](../../internal/git/window_model_test.go) compares the worker with an independent model over
   random inputs.
-- [`applier_push_test.go`](../../internal/git/applier_push_test.go) has a test for each use case with folder-apply, and
-  [`window_model_test.go`](../../internal/git/window_model_test.go) runs random edits, pushes and applies that fail, and
-  requires that no edit and no push is lost.
+- [`applier_push_test.go`](../../internal/git/applier_push_test.go) has a test for each use case with folder-apply.
+- **[Scenarios](../../internal/git/testdata/folder-apply) are short scripts of what people and programs do,** such as "Alice
+  edits, somebody pushes, the apply fails halfway". Each is one that went wrong once. They run on a fake cluster, and with
+  the real folder-apply on a real API server.
+- [Random scenarios](../../internal/git/folder_apply_model_test.go) look for new ones. `task test-model-search` runs
+  hundreds, `task test-model-replay` shows one, and `task test-model-shrink` makes a failure as short as it can, to keep
+  as a scenario.
+- [`version_line_test.go`](../../internal/git/version_line_test.go) checks that the worker believes the same whatever it
+  hears first.
 - [The folder-apply e2e](../../test/e2e/folder_apply_e2e_test.go) has a real API server refuse a push and an edit of a
   `HorizontalPodAutoscaler`, and [the kcp e2e](../../test/e2e/source_cluster_e2e_test.go) pushes and edits one object with
   Flux applying.

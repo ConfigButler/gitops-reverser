@@ -68,7 +68,6 @@ func (l *branchWorkerEventLoop) applyResync(req *ResyncRequest) {
 	pendingWrite.Desired, pendingWrite.ownedElsewhere = l.withoutOwnedElsewhere(req)
 	pendingWrite.Committed = new(bool)
 	pendingWrite.origin.resync, pendingWrite.unwrittenSeq = req, l.unwrittenSeq
-	pendingWrite.settles = l.settledBySnapshot(req, pendingWrite)
 	l.decide(*pendingWrite)
 }
 

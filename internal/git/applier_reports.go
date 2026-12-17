@@ -22,18 +22,19 @@ import (
 // edit that is held is mirrored no later than it would be anyway. Nothing is held after that.
 
 // AppliedWrites is what an apply did, as the applier says: the versions it made, the uids of the objects it deleted,
-// and the objects where an edit won from the push.
+// the objects where an edit won from the push, and what Git and the cluster agree on since.
 type AppliedWrites struct {
 	Written []protocol.Write
 	Deleted []string
 	Kept    []protocol.Kept
+	Agreed  []protocol.Agreed
 }
 
 // reportedWrites is what one applier said it wrote, and the live events held while it applies. The loop's alone.
 type reportedWrites struct {
-	// holding says an apply runs, and held are the events that came meanwhile, in order.
+	// holding says an apply runs, and held are the events and snapshots that came meanwhile, in order.
 	holding bool
-	held    []Event
+	held    []heldEvent
 	// written are the listed versions whose event has not arrived, by uid and resourceVersion.
 	written map[string]map[string]bool
 	// deleted are the listed deletions whose event has not arrived, by uid. Every version of such an object is
@@ -41,24 +42,31 @@ type reportedWrites struct {
 	deleted map[string]bool
 	// applied is the commit the cluster was made of last, nil when no apply succeeded (applier_push.go).
 	applied *appliedTree
-	// followed are the objects the last apply wrote or deleted that GitOps Reverser follows, by uid, with the version it
-	// wrote last: their events will come, and awaitUntil is how long the next apply waits for them.
-	followed   map[string]string
+	// awaited are the encrypted objects the last apply wrote a push to beside an edit that waits, by uid, with the
+	// version it wrote: the commit of the edit has to write that one (writeLatest). awaitUntil is how long it waits.
+	awaited    map[string]string
 	awaitUntil time.Time
 }
 
-// awaitWrites is how long an apply waits for the events of what the last one wrote. An event can wait for its audit
-// fact, and one that was lost with its watch never comes.
+// heldEvent is a live event that is held while an apply runs, or a snapshot that came between such events. It is not
+// looked at before them: it holds what several people edited, and the events say whose each edit is.
+type heldEvent struct {
+	Event
+
+	snapshot *ResyncRequest
+}
+
+// awaitWrites is how long a push waits for the event of an encrypted object. An event can wait for its audit fact, and
+// one that was lost with its watch never comes.
 const awaitWrites = 10 * time.Second
 
-// awaits reports whether an event of what the last apply wrote has not come. Until then that write would look like an
-// edit to the next apply, and win from a newer push.
+// awaits reports whether the event of an encrypted object has not come that the next commit has to write.
 func (r *reportedWrites) awaits(now time.Time) bool {
 	if r == nil || !now.Before(r.awaitUntil) {
 		return false
 	}
-	for uid, version := range r.followed {
-		if r.deleted[uid] || r.written[uid][version] {
+	for uid, version := range r.awaited {
+		if r.written[uid][version] {
 			return true
 		}
 	}
@@ -133,7 +141,7 @@ func (l *branchWorkerEventLoop) takeReported(event Event) bool {
 	case state == nil:
 		return false
 	case state.holdsEvents():
-		state.reports.held = append(state.reports.held, event)
+		state.reports.held = append(state.reports.held, heldEvent{Event: event})
 		return true
 	case state.reports.wrote(event):
 		l.notMirrored(event)
@@ -153,7 +161,8 @@ func (l *branchWorkerEventLoop) notMirrored(event Event) {
 func (l *branchWorkerEventLoop) takeAnswer(state *applierState, res ApplyResult) {
 	if state.reports != nil {
 		state.reports.add(res.Wrote)
-		state.reports.followed = l.followedOf(state, res.Wrote)
+		l.takeAgreed(state, state.inflight, res.Wrote)
+		state.reports.awaited = l.awaitedOf(state, res.Wrote)
 		state.reports.awaitUntil = time.Now().Add(awaitWrites)
 		l.decideHeld(state)
 	}
@@ -172,10 +181,12 @@ func (l *branchWorkerEventLoop) decideHeld(state *applierState) {
 	}
 	for _, event := range held {
 		switch {
-		case state.reports.wrote(event):
-			l.notMirrored(event)
-		case !l.notAnEdit(event):
-			l.mirrorEdit(event)
+		case event.snapshot != nil:
+			l.noteFollowed(event.snapshot, false)
+		case state.reports.wrote(event.Event):
+			l.notMirrored(event.Event)
+		case !l.notAnEdit(event.Event):
+			l.mirrorEdit(event.Event)
 		}
 	}
 	l.registerWaitingSaves()

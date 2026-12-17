@@ -157,7 +157,16 @@ cluster, so an edit made through the Kubernetes API is never written over
 | Its file has another `apiVersion` than the watch | The whole version, which is not used | Writes it as `files` has it: the two versions cannot be compared |
 | GitOps Reverser does not follow it | None | Writes it as `files` has it: no edit of it would reach Git |
 
-A third field, `reapply`, lists objects by `apiVersion`, `kind`, `namespace` and `name` that are written as `files` has
+**`unfinished`** lists the objects where `known` is not the version that went with `before`. That happens when the
+last run failed after it wrote them, or when an edit reached Git beside a push that is not applied. Each entry has:
+
+- `known`: the version that went with `before`, as above, and the object's name alone when Git did not have it;
+- `wanted`: the `wanted` of [the answer](#what-git-and-the-cluster-agree-on) to the run that failed, when that had one.
+
+What `files` want of such an object is then what changed since `before`, put in that older version. So reverting a push
+takes out what the failed run wrote, although `files` and the files before the push are the same.
+
+Another field, `reapply`, lists objects by `apiVersion`, `kind`, `namespace` and `name` that are written as `files` has
 them, whatever the push did. They are edits that GitOps Reverser refused, in a `GitTarget` with
 [`onRefusal: Reapply`](../configuration.md#reverting-a-refused-edit-speconrefusal). `before` cannot say this: without the
 object's file, a folder with a kustomization does not build.
@@ -198,6 +207,7 @@ the run has ended:
 | `ownedByAnother` | The objects another `FolderApplier` applies, each with its `owner` |
 | `written` | The versions the run made, each as the object, its `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
 | `deleted` | The `uid` of each object it deleted |
+| `agreed` | Of each object that the push changed, [what Git and the cluster agree on](#what-git-and-the-cluster-agree-on) since the run. Only for a request with `before` |
 | `kept` | The objects where an edit won from the push, each with a `reason` and, for `FieldsEdited`, the `fields`. Only for a request with `before`. Each run of one push names them again |
 
 | `reason` in `kept` | Means |
@@ -207,6 +217,23 @@ the run has ended:
 | `Recreated` | The push changed an object that was deleted and made again. It stays as it is |
 | `NotDeleted` | The push deleted an object that was edited. It is still there, and stays in the inventory |
 | `Refused` | The API server, or an admission webhook, refused the push to an object that was edited. The run failed, and `fields` are those of the push. The operator takes the push to it back. The dry run asks about every object of a stage, so all of them are named |
+
+#### What Git and the cluster agree on
+
+Once folder-apply is done with an object, it says what the next request has to have as `known`: what the cluster has, with
+the fields of every edit as Git wants them. folder-apply read the object, merged the push and got the answer of the API
+server, so nobody else can say this as exactly. A run that failed says it of the objects it was done with.
+
+| Field | Holds |
+| --- | --- |
+| `object` | `apiVersion`, `kind`, `namespace` and `name` |
+| `uid` | The object's. Empty when Git does not have it any more |
+| `version` | The `resourceVersion` at which the run left the object. Versions before it do not have the push. Empty when the object is not in the cluster |
+| `content` | The version, whole. Left out for an object that can hold a decrypted value |
+| `wanted` | The same before the API server filled in its defaults. Left out when that is `content` |
+
+Of an encrypted object, folder-apply keeps `content` and `wanted` in memory until a run succeeds. When it restarts before
+that, reverting a half-applied push to a `Secret` does not take out what was written.
 
 No value is in `kept`, and for an object that can hold a decrypted value no item of a list is named.
 

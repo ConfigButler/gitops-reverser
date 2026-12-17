@@ -6,65 +6,34 @@ import (
 	"cmp"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/ConfigButler/gitops-reverser/internal/fieldmerge"
-	"github.com/ConfigButler/gitops-reverser/internal/sanitize"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// What the cluster has, and what Git had of it too (docs/spec/merge-edits-by-field.md). In a folder that folder-apply
-// applies, the branch worker keeps the last version of each object, and, while an edit of it waits for its commit, the
-// last version that Git had as well. Two things are read from that:
+// What the cluster has, and what Git has of it (docs/spec/merge-edits-by-field.md). In a folder that folder-apply
+// applies, the branch worker keeps the versions of each object that the two are apart by (version_line.go). Two things
+// are read from that:
 //
-//   - a commit writes what differs between the two, so the fields that were edited and no other;
-//   - folder-apply merges a push on the version that Git had too, and takes every other difference for an edit
-//     (applier_push.go).
+//   - a commit writes what its author changed, so the fields that were edited and no other (fill);
+//   - folder-apply merges a push on the version that Git and the cluster agree on, and takes every other difference for
+//     an edit (applier_push.go).
 //
-// The applier's own write moves both: the version that Git had becomes the version written, with the edits that still
-// wait set back. So neither the next commit nor the next push takes a pushed value for an edit, also after an apply
-// that failed halfway.
-
-// clusterVersion is one version of an object.
-type clusterVersion struct {
-	uid string
-	// version is its resourceVersion, for the last one seen.
-	version string
-	// object is it as JSON. Nil for an object that is written encrypted: its content is not kept.
-	object []byte
-}
+// This file says which events, snapshots and commits move those versions.
 
 // followedObject is an object of a folder that folder-apply applies.
 type followedObject struct {
+	versionLine
+
 	identifier       itypes.ResourceIdentifier
 	apiVersion, kind string
-	// live is the last version seen, whole (WholeObject), and nil for an object that is not there.
-	live *clusterVersion
-	// waits says that an edit is not in Git yet. git is then the last version that Git had too, as Git would hold it
-	// (sanitize.Sanitize), and nil when Git does not have the object. Otherwise Git has live.
-	waits bool
-	git   *clusterVersion
-	// edit numbers the last edit.
-	edit uint64
-}
-
-// settledEdit is what a write takes to Git of one object.
-type settledEdit struct {
-	key versionKey
-	// edit is the last edit it holds.
-	edit    uint64
-	uid     string
-	deleted bool
-	// after is the object as the write has it, and change what the write changes of it; nil for a whole object.
-	after    map[string]any
-	change   *fieldmerge.Change
-	declared *fieldmerge.Declaration
-	whole    bool
 }
 
 // kubectlLastApplied is where kubectl keeps a copy of the object it applied. No push changes it, and it would double what is
@@ -96,87 +65,50 @@ func WholeObject(u *unstructured.Unstructured, without ...string) []byte {
 	return raw
 }
 
-// isOf reports whether there is a version, and it is of the object uid.
-func (v *clusterVersion) isOf(uid string) bool { return v != nil && v.uid == uid }
-
-// decoded is a version as an object, and nil for one whose content is not kept.
-func (v *clusterVersion) decoded() map[string]any {
-	if v == nil || v.object == nil {
-		return nil
-	}
-	object := map[string]any{}
-	if utiljson.Unmarshal(v.object, &object) != nil {
-		return nil
-	}
-	return object
-}
-
-// desired is a version as Git would hold it.
-func (v *clusterVersion) desired() map[string]any {
-	object := v.decoded()
-	if object == nil {
-		return nil
-	}
-	return sanitize.Sanitize(&unstructured.Unstructured{Object: object}).Object
-}
-
-// inGit is the last version that Git had too, as Git would hold it.
-func (o *followedObject) inGit() *clusterVersion {
-	if o.waits || o.live == nil {
-		return o.git
-	}
-	v := &clusterVersion{uid: o.live.uid}
-	if desired := o.live.desired(); desired != nil {
-		v.object, _ = json.Marshal(desired)
-	}
-	return v
-}
-
-// setGit records that Git has version v too, and finds out whether an edit still waits.
-func (o *followedObject) setGit(v *clusterVersion) {
-	o.git, o.waits = v, true
-	switch {
-	case v == nil && o.live == nil:
-		o.waits = false
-	case v == nil || o.live == nil || v.uid != o.live.uid || v.object == nil:
-	default:
-		o.waits = !equality.Semantic.DeepEqual(v.decoded(), o.live.desired())
-	}
-	if !o.waits {
-		o.git = nil
-	}
-}
-
 // named is an object with nothing but its name.
 func (o *followedObject) named() map[string]any {
-	metadata := map[string]any{"name": o.identifier.Name}
-	if o.identifier.Namespace != "" {
-		metadata["namespace"] = o.identifier.Namespace
-	}
-	return map[string]any{"apiVersion": o.apiVersion, "kind": o.kind, "metadata": metadata}
+	u := unstructured.Unstructured{Object: map[string]any{}}
+	u.SetAPIVersion(o.apiVersion)
+	u.SetKind(o.kind)
+	u.SetName(o.identifier.Name)
+	u.SetNamespace(o.identifier.Namespace)
+	return namedAs(u.Object)
 }
 
-// known is an object as a request tells folder-apply of it (protocol.Request.Known): the last version that Git had too,
-// whole. What Git never holds is as the cluster has it, since no edit of that waits for Git.
-func (o *followedObject) known(d *fieldmerge.Declaration) (json.RawMessage, error) {
-	if !o.waits && o.live != nil && o.live.object != nil {
-		return o.live.object, nil
+// known is a version of the object as a request tells folder-apply of it (protocol.Request.Known). One that Git does not
+// have, or whose content is not kept, is there with its name, and with the uid of the object in the cluster, so that
+// one that is deleted since is not made again.
+func (o *followedObject) known(v *clusterVersion) (json.RawMessage, error) {
+	object := o.knownAs(v)
+	if object == nil {
+		object = o.named()
 	}
-	object, v := o.named(), o.inGit()
-	if git := v.decoded(); git != nil {
-		object = git
-		if o.live != nil && o.live.uid == v.uid {
-			object = fieldmerge.Diff(git, o.live.desired(), d).Apply(git, o.live.decoded())
-		}
-		unstructured.RemoveNestedField(object, "metadata", "resourceVersion") // it is at no version
-	}
-	// Also of an object that Git does not have, so that one that is deleted since is not made again.
 	if v = cmp.Or(v, o.live); v != nil {
 		if err := unstructured.SetNestedField(object, v.uid, "metadata", "uid"); err != nil {
 			return nil, err
 		}
 	}
 	return json.Marshal(object)
+}
+
+// unfinished is the object as a request says that it has a part of a push that is not applied (protocol.Unfinished).
+func (o *followedObject) unfinished() ([]protocol.Unfinished, error) {
+	start, wanted := o.applied, o.wanted
+	switch {
+	case o.agreed == nil && o.kept != nil: // the push that took its file away is applied, and the object is there
+		start, wanted = nil, o.keptFile
+	case !o.ahead:
+		return nil, nil
+	}
+	known, err := o.known(start)
+	if err != nil {
+		return nil, err
+	}
+	out := protocol.Unfinished{Known: known}
+	if wanted != nil {
+		out.Wanted, err = o.known(wanted)
+	}
+	return []protocol.Unfinished{out}, err
 }
 
 // declarationFor is how the lists and maps of a followed object merge.
@@ -190,207 +122,147 @@ func (l *branchWorkerEventLoop) declarationFor(key versionKey, o *followedObject
 // follows reports whether folder-apply applies the GitTarget an event is for, in its cluster.
 func (l *branchWorkerEventLoop) follows(event Event) bool { return l.reportingApplierOf(event) != nil }
 
-// see records the version an event carries, and returns its object.
-func (l *branchWorkerEventLoop) see(event Event) *followedObject {
-	key := versionKeyOf(event)
+// follow is the followed object of key, which it starts to follow when it was not.
+func (l *branchWorkerEventLoop) follow(key versionKey, identifier itypes.ResourceIdentifier,
+	apiVersion, kind string) *followedObject {
 	o := l.followed[key]
 	if o == nil {
-		o = &followedObject{identifier: event.Identifier, waits: true}
+		o = &followedObject{}
 		if l.followed == nil {
 			l.followed = map[versionKey]*followedObject{}
 		}
 		l.followed[key] = o
 	}
-	if event.Operation == string(itypes.OperationDelete) || event.Object == nil {
-		o.live = nil
-		return o
+	if o.identifier, o.kind = identifier, kind; o.apiVersion != apiVersion {
+		o.apiVersion = apiVersion
 	}
-	o.identifier, o.apiVersion, o.kind = event.Identifier, event.Object.GetAPIVersion(), event.Object.GetKind()
-	o.live = &clusterVersion{uid: event.UID, version: event.ResourceVersion}
-	if !l.w.contentWriter.isSensitiveIdentifier(event.Identifier) {
-		if o.live.object = event.Whole; o.live.object == nil {
-			o.live.object = WholeObject(event.Object)
-		}
-	}
+	o.declared = l.declarationFor(key, o)
 	return o
 }
 
-// edited records an edit, which Git does not have yet. An event that only changed what Git never holds is none.
-func (l *branchWorkerEventLoop) edited(event Event) {
-	var had *clusterVersion
-	if o := l.followed[versionKeyOf(event)]; o != nil {
-		had = o.inGit()
-	}
-	o := l.see(event)
-	if event.VersionOnly && !o.waits {
-		return
-	}
-	if !event.VersionOnly {
-		l.editNr++
-		o.edit = l.editNr
-	}
-	l.setGit(versionKeyOf(event), had)
-}
-
-// setGit is followedObject.setGit, and forgets an object that neither side has.
-func (l *branchWorkerEventLoop) setGit(key versionKey, v *clusterVersion) {
-	o := l.followed[key]
-	if o.setGit(v); !o.waits && o.live == nil {
-		delete(l.followed, key)
-	}
-}
-
-// applied records a write of the applier's. What it wrote is in Git, so only the edits before it still wait.
-func (l *branchWorkerEventLoop) applied(event Event) {
+// lineOf is the object an event is of, and the version the event shows; nil for the deletion of one that is not followed.
+func (l *branchWorkerEventLoop) lineOf(event Event) (*followedObject, *clusterVersion) {
 	key := versionKeyOf(event)
 	if event.Operation == string(itypes.OperationDelete) || event.Object == nil {
-		l.appliedDeletion(key, event)
+		return l.followed[key], nil
+	}
+	o := l.follow(key, event.Identifier, event.Object.GetAPIVersion(), event.Object.GetKind())
+	if l.w.contentWriter.isSensitiveIdentifier(event.Identifier) {
+		if event.VersionOnly && o.live != nil {
+			return o, o.live
+		}
+		return o, &clusterVersion{uid: event.UID, mark: event.ResourceVersion}
+	}
+	object := event.Whole
+	if object == nil {
+		object = WholeObject(event.Object)
+	}
+	return o, &clusterVersion{uid: event.UID, object: object}
+}
+
+// edited records the version an event shows that is no write of an applier's.
+func (l *branchWorkerEventLoop) edited(event Event) {
+	if o, v := l.lineOf(event); o != nil {
+		o.see(v, event.ResourceVersion)
+		l.forgetWhenGone(versionKeyOf(event))
+	}
+}
+
+// applied records the version an event shows that an applier wrote. folder-apply says what Git and the cluster agree on
+// then (takeAgreed). Where it does not, the applier wrote what Git has, over any edit.
+func (l *branchWorkerEventLoop) applied(event Event) {
+	key := versionKeyOf(event)
+	o, v := l.lineOf(event)
+	switch {
+	case o == nil:
 		return
-	}
-	o := l.followed[key]
-	if o == nil || !o.waits || !o.live.isOf(event.UID) {
-		l.appliedAnew(key, event)
+	case v == nil:
+		l.appliedDeletion(key, event.UID)
 		return
-	}
-	before, had := o.live.desired(), o.inGit()
-	l.see(event)
-	if before == nil { // encrypted: nobody can tell the edit from what was pushed
-		o.git = &clusterVersion{uid: event.UID}
-		l.writeLatest(key, event)
-		return
-	}
-	declared, now := l.declarationOf(event), o.live.desired()
-	pushed := fieldmerge.Diff(before, now, declared)
-	if pushed == nil { // it only put its mark on the object
-		l.setGit(key, had)
-		return
-	}
-	l.takeOver(key, pushed, now)
-	base := o.named()
-	if had.isOf(event.UID) {
-		base = had.decoded()
-	}
-	waiting := fieldmerge.Diff(base, before, declared)
-	git, err := json.Marshal(waiting.Apply(base, now))
-	if err != nil {
-		return
-	}
-	l.setGit(key, &clusterVersion{uid: event.UID, object: git})
-	if o := l.followed[key]; waiting != nil && !o.waits {
+	case o.covers(event.ResourceVersion):
+		o.see(v, event.ResourceVersion)
+	case o.written(v, event.ResourceVersion):
 		l.sayWrittenOver(key, event)
 	}
+	if v.object == nil && o.waits() {
+		l.writeLatest(key, o, event)
+	}
+	l.refill()
 }
 
 // appliedDeletion records that the applier deleted an object. Writes of it that are not in Git write nothing any more: they
-// would bring back the file that somebody pushed away. folder-apply keeps an object with an edit that Git does not have,
-// so these cancel each other out, but for the few cases the spec lists.
-func (l *branchWorkerEventLoop) appliedDeletion(key versionKey, event Event) {
-	if o := l.followed[key]; o != nil && o.waits && o.live != nil {
-		l.sayWrittenOver(key, event)
+// would bring back the file that somebody pushed away.
+func (l *branchWorkerEventLoop) appliedDeletion(key versionKey, uid string) {
+	if o := l.followed[key]; o != nil {
+		o.deleted(uid)
+		l.refill()
+		l.forgetWhenGone(key)
 	}
-	delete(l.followed, key)
-	for _, window := range l.windows.all() {
-		for path, held := range window.pathToEvent {
-			if versionKeyOf(held) == key {
-				held.overtaken = true
-				window.pathToEvent[path] = held
+}
+
+// takeAgreed takes what folder-apply says that Git and the cluster agree on since its run, of each object that the push
+// changed (protocol.Run.Agreed). agreed are the versions they agreed on when it was asked, which it brings up to date.
+func (l *branchWorkerEventLoop) takeAgreed(state *applierState, attempt *inflightAttempt, wrote AppliedWrites) {
+	told := map[versionKey]bool{}
+	for _, k := range wrote.Agreed {
+		if key, followed := l.keyOfRef(state, k.Object); followed && l.agree(attempt, key, k) {
+			told[key] = true
+		}
+	}
+	for _, w := range wrote.Written {
+		if key, followed := l.keyOfRef(state, w.Object); followed && !told[key] {
+			delete(attempt.agreed, key) // written as Git has it: its event says what that is
+		}
+	}
+	for key, o := range l.followed {
+		for _, v := range []*clusterVersion{o.agreed, o.live, attempt.sent[key]} {
+			if state.applies(key.target) && v != nil && slices.Contains(wrote.Deleted, v.uid) {
+				o.deleted(v.uid)
+				attempt.agreed[key] = nil
 			}
 		}
 	}
-	again := false
-	for i := range l.pendingWrites {
-		write := &l.pendingWrites[i]
-		for j := range write.Events {
-			if versionKeyOf(write.Events[j]) == key {
-				write.Events[j].overtaken, again = true, true
-			}
-		}
-		write.settles = slices.DeleteFunc(write.settles, func(e settledEdit) bool { return e.key == key })
-	}
-	if again {
-		l.commitAgain()
+	l.refill()
+	for key := range told {
+		l.askWhenStranded(key)
+		l.forgetWhenGone(key)
 	}
 }
 
-// appliedAnew records a write of the applier's to an object that no edit waits for, or that it made.
-func (l *branchWorkerEventLoop) appliedAnew(key versionKey, event Event) {
-	o := l.followed[key]
-	again := (o != nil && o.live == nil) || l.onItsWay(key, nil)
-	o = l.see(event)
-	o.waits, o.git = false, nil
-	if again {
-		// Its deletion is still on its way to Git, and takes a file with it that was pushed since.
-		l.editNr++
-		o.edit = l.editNr
-		l.rerequestSnapshot(key.target)
-	}
-}
-
-// takeOver has the writes that were decided for an object, and are not published, hold what the applier changed of it
-// since, beside what they change themselves: one that makes its file, or writes it whole, would leave that out.
-func (l *branchWorkerEventLoop) takeOver(key versionKey, pushed *fieldmerge.Change, now map[string]any) {
-	again := false
-	for i := range l.pendingWrites {
-		write := &l.pendingWrites[i]
-		for j := range write.settles {
-			e := &write.settles[j]
-			if e.key != key {
-				continue
-			}
-			again = again || e.whole || e.deleted
-			if e.after != nil {
-				e.after = e.beside(pushed, now)
-				hold(write.Events, key, e.after)
-			}
+// agree takes what folder-apply says of one object, and reports whether it said enough.
+func (l *branchWorkerEventLoop) agree(attempt *inflightAttempt, key versionKey, k protocol.Agreed) bool {
+	o := l.follow(key, l.identifierOfRef(key, k.Object), k.Object.APIVersion, k.Object.Kind)
+	var to, wanted *clusterVersion
+	switch {
+	case k.UID == "":
+	case l.w.contentWriter.isSensitiveIdentifier(o.identifier):
+		to = &clusterVersion{uid: k.UID, mark: k.Version}
+	case k.Content == nil:
+		return false // it can hold a decrypted value: the event of the write has to say what it is (applied)
+	default:
+		to = &clusterVersion{uid: k.UID, object: k.Content}
+		if k.Wanted != nil {
+			wanted = &clusterVersion{uid: k.UID, object: k.Wanted}
 		}
 	}
-	if again {
-		l.commitAgain()
+	from, asked := attempt.sent[key]
+	if !asked {
+		from = o.agreed
 	}
+	o.moved(from, to, wanted, k.Version)
+	if attempt.agreed == nil {
+		attempt.agreed = map[versionKey]*clusterVersion{}
+	}
+	attempt.agreed[key] = to
+	return true
 }
 
-// beside is the object of a write with the applier's change in it, whose result is now, beside what the write changes.
-func (e settledEdit) beside(pushed *fieldmerge.Change, now map[string]any) map[string]any {
-	own := e.change
-	if e.whole {
-		own = fieldmerge.Diff(namedAs(e.after), e.after, e.declared)
+// forgetWhenGone forgets an object that neither side has. Not while a commit window has an event of it: that one is then
+// known to write nothing.
+func (l *branchWorkerEventLoop) forgetWhenGone(key versionKey) {
+	if o := l.followed[key]; o != nil && o.empty() && !l.inWindow(key) {
+		delete(l.followed, key)
 	}
-	return own.Apply(e.after, pushed.Apply(now, e.after))
-}
-
-// hold has the events of an object hold after.
-func hold(events []Event, key versionKey, after map[string]any) {
-	for i := range events {
-		if event := &events[i]; event.Object != nil && versionKeyOf(*event) == key {
-			event.Object = &unstructured.Unstructured{Object: after}
-			for n := range event.edits {
-				event.edits[n].after = event.Object
-			}
-		}
-	}
-}
-
-// pushed records that Git has a push of an object too, also where an edit won from it: the edit that stayed is then the
-// difference between the two. before and after are the object as Git had it before the push and has it now; before is nil
-// for an object that Git did not have.
-func (l *branchWorkerEventLoop) pushed(key versionKey, before, after map[string]any) {
-	o := l.followed[key]
-	if o == nil || o.live == nil || o.live.object == nil {
-		return
-	}
-	declared, had := l.declarationFor(key, o), o.named()
-	if git := o.inGit(); git != nil && git.uid == o.live.uid {
-		had = git.decoded()
-	}
-	if before == nil {
-		before = o.named()
-	}
-	git, err := json.Marshal(fieldmerge.Diff(before, after, declared).Apply(after, had))
-	if err != nil {
-		return
-	}
-	l.setGit(key, &clusterVersion{uid: o.live.uid, object: git})
-	l.askWhenStranded(key, nil)
 }
 
 // sayWrittenOver logs and counts the edits that wait for an object the applier wrote as Git has it: it does so for a
@@ -408,26 +280,24 @@ func (l *branchWorkerEventLoop) sayWrittenOver(key versionKey, event Event) {
 
 // writeLatest has the last write that waits for an encrypted object write it as the applier left it: the file cannot be
 // merged, and the older version would undo the push.
-func (l *branchWorkerEventLoop) writeLatest(key versionKey, event Event) {
-	latest := func(held Event) (Event, bool) {
-		if held.Object == nil || versionKeyOf(held) != key {
-			return held, false
-		}
-		held.Object, held.ResourceVersion, held.sized = event.Object, event.ResourceVersion, false
-		return held, true
-	}
+func (l *branchWorkerEventLoop) writeLatest(key versionKey, o *followedObject, event Event) {
 	for _, window := range l.windows.all() {
 		for path, held := range window.pathToEvent {
-			if held, waits := latest(held); waits {
+			if versionKeyOf(held) == key && held.Object != nil {
+				held.Object, held.ResourceVersion, held.sized = event.Object, event.ResourceVersion, false
 				window.pathToEvent[path] = held
 				return
 			}
 		}
 	}
 	for i := len(l.pendingWrites) - 1; i >= 0; i-- {
-		for j, held := range l.pendingWrites[i].Events {
-			if held, waits := latest(held); waits {
-				l.pendingWrites[i].Events[j] = held
+		write := &l.pendingWrites[i]
+		for j := range write.Events {
+			if held := &write.Events[j]; versionKeyOf(*held) == key && held.Object != nil {
+				held.Object, held.ResourceVersion, held.sized = event.Object, event.ResourceVersion, false
+				if n := o.cutOf(write.decision); n >= 0 {
+					o.cuts[n].version, o.cuts[n].seen = o.live, o.seen
+				}
 				l.commitAgain()
 				return
 			}
@@ -435,137 +305,176 @@ func (l *branchWorkerEventLoop) writeLatest(key versionKey, event Event) {
 	}
 }
 
-// byField has a closing window write what its edits changed: for each object, the difference between the cluster and
-// the version that Git will have once the writes decided before are in it. An object that Git does not have or that was
-// made again, and an encrypted one, is written whole.
-func (l *branchWorkerEventLoop) byField(events []Event) {
+// fill has the events of a write hold what it writes: of each object, what changed between the version that Git has once
+// the writes before it are in, and the version that the write was cut at. An object that Git does not have or that was
+// made again, and an encrypted one, is written whole. It reports whether that is something else than before. write is
+// the number of a decided one, and one that no cut has for a window that is closing.
+func (l *branchWorkerEventLoop) fill(events []Event, write uint64) bool {
+	changed := false
 	for i := range events {
 		event := &events[i]
 		o := l.followed[versionKeyOf(*event)]
-		if o == nil || event.Operation == string(itypes.OperationDelete) || event.Object == nil ||
-			o.live == nil || o.live.object == nil || o.live.uid != event.UID {
+		if o == nil {
 			continue
 		}
-		after := &unstructured.Unstructured{Object: o.live.desired()}
-		event.Object, event.sized = after, false
-		base, uid := l.afterWrites(versionKeyOf(*event), o.inGit())
-		if base == nil || uid != event.UID || base["apiVersion"] != after.Object["apiVersion"] {
+		was, is := o.of(write)
+		old := *event
+		event.overtaken = is.is(was)
+		if is == nil {
+			event.Operation, event.Object, event.edits = string(itypes.OperationDelete), nil, nil
+		} else if object := is.desired(); object != nil {
+			event.writes(was, is.uid, object, o.declared)
+		}
+		changed = changed || old.overtaken != event.overtaken || !event.overtaken && !event.writesLike(&old)
+	}
+	return changed
+}
+
+// writes has an event write after, the object uid as Git would hold it: what changed since was, or all of it when Git does
+// not have that version of this object.
+func (e *Event) writes(was *clusterVersion, uid string, after map[string]any, d *fieldmerge.Declaration) {
+	if e.Operation == string(itypes.OperationDelete) {
+		e.Operation = string(itypes.OperationUpdate) // a push brought the object back since
+	}
+	e.Object, e.edits, e.sized = &unstructured.Unstructured{Object: after}, nil, false
+	before := was.desired()
+	if before == nil || was.uid != uid || before["apiVersion"] != after["apiVersion"] {
+		return
+	}
+	change := fieldmerge.Diff(before, after, d)
+	e.edits = []objectEdit{{after: e.Object, change: change, declared: d}}
+	e.overtaken = change == nil
+}
+
+// writesLike reports whether two events write the same.
+func (e *Event) writesLike(o *Event) bool {
+	if e.Operation != o.Operation || (e.Object == nil) != (o.Object == nil) || len(e.edits) != len(o.edits) {
+		return false
+	}
+	for i := range e.edits {
+		if !reflect.DeepEqual(e.edits[i].change, o.edits[i].change) {
+			return false
+		}
+	}
+	return e.Object == nil || equality.Semantic.DeepEqual(e.Object.Object, o.Object.Object)
+}
+
+// refill has every write that is not published hold what it writes now, after the versions it is made of moved.
+func (l *branchWorkerEventLoop) refill() {
+	again := false
+	for i := range l.pendingWrites {
+		write := &l.pendingWrites[i]
+		if write.Kind == PendingWriteResync || write.Target().Suspend {
 			continue
 		}
-		declared := l.declarationOf(*event)
-		event.edits = []objectEdit{{
-			after: after, change: fieldmerge.Diff(base, after.Object, declared), declared: declared,
-		}}
+		again = l.fill(write.Events, write.decision) && write.committedOnce || again
+	}
+	if again {
+		l.commitAgain()
 	}
 }
 
-// afterWrites is the version git of an object, and its uid, with the writes that were decided and are not published; nil
-// when the object is then not in Git.
-func (l *branchWorkerEventLoop) afterWrites(key versionKey, git *clusterVersion) (map[string]any, string) {
-	object, uid := git.decoded(), ""
-	if git != nil {
-		uid = git.uid
+// cut records of each object the version that a write decided now takes to Git, and reports whether there is any. A
+// suspended GitTarget writes nothing.
+func (l *branchWorkerEventLoop) cut(write *PendingWrite) bool {
+	if len(l.followed) == 0 || write.putsBack || write.Target().Suspend {
+		return false
 	}
-	for i := range l.pendingWrites {
-		for _, e := range l.pendingWrites[i].settles {
-			if e.key == key {
-				object, uid = e.on(object), e.uid
+	some := false
+	if req := write.origin.resync; req != nil {
+		target := itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)
+		for key, o := range l.followed {
+			if key.target == target && req.Scope.Matches(o.identifier) && o.edited() {
+				o.cut(write.decision)
+				some = true
 			}
 		}
+		return some
 	}
-	return object, uid
-}
-
-// on is object with the write in it.
-func (e settledEdit) on(object map[string]any) map[string]any {
-	switch {
-	case e.deleted:
-		return nil
-	case e.whole:
-		return e.after
-	case object == nil:
-		// It was to change a file that a push had taken away and that was to come back. Somebody pushed a new one first,
-		// and nobody knows what that has of the object in the cluster.
-		return namedAs(e.after)
-	}
-	return e.change.Apply(e.after, object)
-}
-
-// onto is the version that Git has once the write is in, git being the one before it; nil when Git has none then.
-func (e settledEdit) onto(git *clusterVersion) *clusterVersion {
-	if e.deleted {
-		return nil
-	}
-	v := &clusterVersion{uid: e.uid}
-	if e.after != nil {
-		var held map[string]any
-		if git.isOf(e.uid) {
-			held = git.decoded()
-		}
-		v.object, _ = json.Marshal(e.on(held))
-	}
-	return v
-}
-
-// namedAs is an object with nothing but what names it.
-func namedAs(object map[string]any) map[string]any {
-	u := unstructured.Unstructured{Object: object}
-	o := followedObject{apiVersion: u.GetAPIVersion(), kind: u.GetKind()}
-	o.identifier.Namespace, o.identifier.Name = u.GetNamespace(), u.GetName()
-	return o.named()
-}
-
-// settledBy is what a write of events takes to Git. A suspended GitTarget writes nothing.
-func (l *branchWorkerEventLoop) settledBy(write *PendingWrite) []settledEdit {
-	if write.Target().Suspend {
-		return nil
-	}
-	var out []settledEdit
 	for _, event := range write.Events {
-		if !l.follows(event) || event.overtaken {
+		if o := l.followed[versionKeyOf(event)]; o != nil && o.cutOf(write.decision) < 0 {
+			o.cut(write.decision)
+			some = true
+		}
+	}
+	return some
+}
+
+// removed has the objects of a write that is not pending any more go on without it. The edits of a window that was
+// refused stay out of Git, and what a snapshot was to write is part of the next write.
+func (l *branchWorkerEventLoop) removed(write *PendingWrite) {
+	some := false
+	for key, o := range l.followed {
+		if o.cutOf(write.decision) < 0 {
 			continue
 		}
-		e := settledEdit{key: versionKeyOf(event), uid: event.UID}
-		if o := l.followed[e.key]; o != nil {
-			e.edit = o.edit
+		some = true
+		if write.Kind == PendingWriteResync {
+			o.dropped(write.decision)
+		} else {
+			o.refused(write.decision)
 		}
-		switch {
-		case event.Operation == string(itypes.OperationDelete) || event.Object == nil:
-			e.deleted = true // also of an object that came and went before Git had it: somebody can push one since
-		case l.w.contentWriter.isSensitiveIdentifier(event.Identifier):
-			e.whole = true // its content is not kept
-		case len(event.edits) > 0:
-			e.after, e.change, e.declared = event.Object.Object, event.edits[0].change, event.edits[0].declared
-		default:
-			e.after, e.whole = event.Object.Object, true
-		}
-		out = append(out, e)
+		l.forgetWhenGone(key)
 	}
-	return out
+	if some {
+		l.refill()
+	}
 }
 
-// askWhenStranded asks for a fresh snapshot of an object's GitTarget when the cluster differs from Git and no edit is on
-// its way to say so. Such a difference is nobody's: a push that an edit won from, after that edit was taken back, one to
-// an object that a push before it had deleted, or the rest of an object whose file was to come back, when somebody pushed
-// a new file of it first. done is a write that is in Git, nil for none.
-func (l *branchWorkerEventLoop) askWhenStranded(key versionKey, done *PendingWrite) {
-	if o := l.followed[key]; o != nil && o.waits && !l.onItsWay(key, done) {
+// editsOfSnapshot is the write that takes the place of a snapshot that is not written after all: the edits that no event
+// told of, by an unknown author. Left to the next write of the object, they would be in somebody else's commit. Nil when
+// there are none.
+func (l *branchWorkerEventLoop) editsOfSnapshot(snapshot *PendingWrite) *PendingWrite {
+	var events []Event
+	cuts := map[versionKey]versionCut{}
+	for key, o := range l.followed {
+		i := o.cutOf(snapshot.decision)
+		if i < 0 || o.cuts[i].version.desired() == nil {
+			continue // a snapshot deletes nothing, and the content of an encrypted object is not kept
+		}
+		cut := o.cuts[i]
+		cuts[key] = cut
+		events = append(events, Event{Operation: string(itypes.OperationUpdate), Identifier: o.identifier,
+			Object: &unstructured.Unstructured{Object: cut.version.desired()}, UID: cut.version.uid,
+			ResourceVersion: cut.seen, GitTargetName: key.target.Name, GitTargetNamespace: key.target.Namespace,
+			SourceCluster: key.object.cluster})
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	slices.SortFunc(events, func(a, b Event) int { return cmp.Compare(a.Identifier.String(), b.Identifier.String()) })
+	write, err := l.w.buildGroupedPendingWrite(l.w.ctx, events)
+	if err != nil || write.Target().Suspend {
+		return nil
+	}
+	l.decisions++
+	write.decision, write.refilled, write.decidedAt = l.decisions, true, l.w.now()
+	write.charge = retainedCharge(write)
+	for key := range cuts {
+		o := l.followed[key]
+		o.cuts[o.cutOf(snapshot.decision)].write = write.decision
+	}
+	return write
+}
+
+// askWhenStranded asks for a fresh snapshot of an object's GitTarget when the cluster has an edit that is in no commit
+// and in no commit window. Such a difference is nobody's, so nothing else would bring it to Git.
+func (l *branchWorkerEventLoop) askWhenStranded(key versionKey) {
+	if l.stranded(key) {
 		l.rerequestSnapshot(key.target)
 	}
 }
 
-// onItsWay reports whether an edit of an object is in an open window or in a write that is not published. done is a
-// write that does not count.
-func (l *branchWorkerEventLoop) onItsWay(key versionKey, done *PendingWrite) bool {
-	for i := range l.pendingWrites {
-		write := &l.pendingWrites[i]
-		if write != done && slices.ContainsFunc(write.settles, func(e settledEdit) bool { return e.key == key }) {
-			return true
-		}
-	}
+func (l *branchWorkerEventLoop) stranded(key versionKey) bool {
+	o := l.followed[key]
+	return o != nil && o.edited() && !l.inWindow(key)
+}
+
+// inWindow reports whether an open commit window has an event of an object.
+func (l *branchWorkerEventLoop) inWindow(key versionKey) bool {
 	for _, window := range l.windows.all() {
 		for _, event := range window.pathToEvent {
-			if versionKeyOf(event) == key && !event.overtaken {
+			if versionKeyOf(event) == key {
 				return true
 			}
 		}
@@ -573,67 +482,33 @@ func (l *branchWorkerEventLoop) onItsWay(key versionKey, done *PendingWrite) boo
 	return false
 }
 
-// settledBySnapshot is what the write of a snapshot takes to Git: the whole objects of its scope.
-func (l *branchWorkerEventLoop) settledBySnapshot(req *ResyncRequest, write *PendingWrite) []settledEdit {
-	if write.Target().Suspend {
-		return nil
-	}
-	var out []settledEdit
-	target := itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)
-	for key, o := range l.followed {
-		if key.target != target || !o.waits || !req.Scope.Matches(o.identifier) {
-			continue
-		}
-		e := settledEdit{key: key, edit: o.edit, whole: true, deleted: o.live == nil}
-		if o.live != nil {
-			e.uid, e.after = o.live.uid, o.live.desired()
-		}
-		out = append(out, e)
-	}
-	return out
-}
-
-// changedNothing takes the write at i out of the pending writes: the tree holds all of it. Git does too, but for the
-// objects that a write before it has an edit of: that one is not published yet, and says so once it is.
-func (l *branchWorkerEventLoop) changedNothing(i int) {
-	before := map[versionKey]bool{}
-	for j := range l.pendingWrites[:i] {
-		for _, e := range l.pendingWrites[j].settles {
-			before[e.key] = true
-		}
-	}
-	write := l.removeAt(i)
-	write.settles = slices.DeleteFunc(write.settles, func(e settledEdit) bool { return before[e.key] })
-	l.reachedGit(&write)
-}
-
 // reachedGit records that a write is in Git, or that Git held all of it already. An object that somebody made through the
 // API is then adopted (noteCreated): before that, no apply would hold it.
 func (l *branchWorkerEventLoop) reachedGit(write *PendingWrite) {
-	for _, e := range write.settles {
-		o := l.followed[e.key]
-		if o == nil {
+	for key, o := range l.followed {
+		if o.cutOf(write.decision) < 0 {
 			continue
 		}
-		if write.Kind != PendingWriteResync && !e.deleted && o.waits && (o.git == nil || o.git.uid != e.uid) {
-			l.adopt(e.key.target.Name, e.key.target.Namespace, o.identifier.String())
+		was, is := o.of(write.decision)
+		if write.Kind != PendingWriteResync && is != nil && (was == nil || was.uid != is.uid) {
+			l.adopt(key.target.Name, key.target.Namespace, o.identifier.String())
 		}
-		if !e.deleted && e.after == nil && e.edit == o.edit { // encrypted, and no edit came since
-			o.waits, o.git = false, nil
-			continue
-		}
-		l.setGit(e.key, e.onto(o.inGit()))
-		l.askWhenStranded(e.key, write)
+		o.landed(write.decision)
+		l.askWhenStranded(key)
+		l.forgetWhenGone(key)
 	}
-	write.settles = nil
 	if req := write.origin.resync; req != nil {
 		l.noteBaseline(req)
 	}
 }
 
-// noteFollowed records the versions a snapshot lists, and that the other objects of its scope are gone. A snapshot does
-// not say who wrote an object: what the applier listed is its, and any other difference is an edit.
-func (l *branchWorkerEventLoop) noteFollowed(req *ResyncRequest) {
+// noteFollowed records the versions a snapshot lists, and that the other objects of its scope are gone. It can hold
+// what an apply that still runs wrote: the answer to that says so (versionLine.moved).
+//
+// A snapshot does not say who changed what. A change that no event told of is nobody's, and may not end up in the commit of
+// whoever edits the object next. When the snapshot is written to Git itself, that commit holds it; otherwise it is an edit
+// by an unknown author.
+func (l *branchWorkerEventLoop) noteFollowed(req *ResyncRequest, written bool) {
 	target := itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)
 	cluster := l.clusterOf(target)
 	listed := map[versionKey]bool{}
@@ -651,34 +526,50 @@ func (l *branchWorkerEventLoop) noteFollowed(req *ResyncRequest) {
 		listed[versionKeyOf(event)] = true
 		if owner := req.Owners[desired.Resource]; !owner.IsZero() && !owner.is(state.ref) {
 			delete(l.followed, versionKeyOf(event)) // another applier's: it is not mirrored here
-			continue
+		} else if !state.reports.deleted[event.UID] { // one that folder-apply deleted waits for its finalizers
+			l.noteListed(state, event, written)
 		}
-		l.noteListed(state, event)
 	}
 	for key, o := range l.followed {
-		if key.target == target && !listed[key] && req.Scope.Matches(o.identifier) && o.live != nil {
-			l.edited(Event{Operation: string(itypes.OperationDelete), Identifier: o.identifier,
-				GitTargetName: target.Name, GitTargetNamespace: target.Namespace, SourceCluster: key.object.cluster})
+		if key.target == target && !listed[key] && req.Scope.Matches(o.identifier) {
+			if o.live != nil && !before(req.ResourceVersion, o.seen) {
+				l.closeWindowsOf(key)
+			}
+			o.see(nil, req.ResourceVersion)
+			l.forgetWhenGone(key)
 		}
 	}
 }
 
 // noteListed records an object as a snapshot lists it.
-func (l *branchWorkerEventLoop) noteListed(state *applierState, event Event) {
-	// Whatever its version, the events before it are not coming any more.
-	delete(state.reports.followed, event.UID)
+func (l *branchWorkerEventLoop) noteListed(state *applierState, event Event, written bool) {
+	key := versionKeyOf(event)
+	// What an apply wrote is expected already: its answer said it.
+	o, v := l.lineOf(event)
+	changed := !before(event.ResourceVersion, o.seen) && !o.live.is(v)
+	if changed {
+		l.closeWindowsOf(key)
+	}
 	if state.reports.lists(event) {
 		l.applied(event)
-		return
+	} else {
+		l.edited(event)
 	}
-	if o := l.followed[versionKeyOf(event)]; o != nil && o.live != nil {
-		if o.live.version != "" && o.live.version == event.ResourceVersion {
-			return
+	if changed && !written && l.stranded(key) {
+		l.mirrorEdit(event)
+	}
+}
+
+// closeWindowsOf closes the open commit windows that have an event of an object.
+func (l *branchWorkerEventLoop) closeWindowsOf(key versionKey) {
+	for _, window := range l.windows.all() {
+		for _, event := range window.pathToEvent {
+			if versionKeyOf(event) == key {
+				l.finalizeWindow(window, windowFinalizeReasonResyncBeforeApply)
+				break
+			}
 		}
-		event.VersionOnly = o.live.uid == event.UID && o.live.object != nil &&
-			equality.Semantic.DeepEqual(o.live.desired(), event.Object.Object)
 	}
-	l.edited(event)
 }
 
 // noteBaseline records that Git holds what a collection of a GitTarget held: from here on every edit in it is seen.

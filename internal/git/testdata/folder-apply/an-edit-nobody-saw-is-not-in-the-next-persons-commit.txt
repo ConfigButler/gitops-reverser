@@ -1,0 +1,10 @@
+# The event of Alice's edit is lost when the watch starts again, and the snapshot is thrown away because somebody pushed.
+# Bob edits the same object next. Alice's edit gets a commit by an unknown author, and is not in Bob's.
+#
+# breaks: a commit changes only fields that its own author edited
+delete alice one
+edit alice three b=v11
+push three:b=v12,c=v3,d=auto
+see 1
+snapshot
+edit bob three d=v14

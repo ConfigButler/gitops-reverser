@@ -1,0 +1,9 @@
+# Alice edits an object, Bob deletes it, somebody pushes to it, and Alice makes it again. Her first edit and the push were
+# never in one object, so no commit may hold the two together.
+#
+# breaks: the worker pushes no pair of values that the API server refuses
+edit bob three b=v23
+edit alice two a=v24
+delete bob two
+push two:a=v15,b=v26,c=v18
+edit alice two c=v27

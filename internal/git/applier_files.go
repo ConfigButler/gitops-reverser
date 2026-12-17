@@ -34,10 +34,11 @@ type RequestFiles struct {
 	TargetNamespace string
 	// Files holds each file's content, by slash path from the repository root.
 	Files map[string][]byte
-	// Before, Known and Reapply are the request's (protocol.Request, applier_push.go).
-	Before  map[string][]byte
-	Known   []json.RawMessage
-	Reapply []protocol.ObjectRef
+	// Before, Known, Unfinished and Reapply are the request's (protocol.Request, applier_push.go).
+	Before     map[string][]byte
+	Known      []json.RawMessage
+	Unfinished []protocol.Unfinished
+	Reapply    []protocol.ObjectRef
 	// Err says why the files could not be read: the request is not sent, and the attempt is tried
 	// again.
 	Err error

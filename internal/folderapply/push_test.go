@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -39,6 +40,8 @@ type pushed struct {
 	git    map[string]string
 	// known is what the operator would send: each object as it was when Git had the same.
 	known map[string]*unstructured.Unstructured
+	// unfinished are the objects that a run that failed wrote a part of a push to.
+	unfinished map[string]protocol.Unfinished
 }
 
 // inSync is a folder that was applied: the cluster has what Git has.
@@ -145,8 +148,12 @@ func (p *pushed) pushRequest(after map[string]string) protocol.Request {
 		if known == nil {
 			continue
 		}
-		if _, touched := req.Before["apps/web/"+name+".yaml"]; !touched {
+		unfinished, partly := p.unfinished[name]
+		if _, touched := req.Before["apps/web/"+name+".yaml"]; !touched && !partly {
 			continue
+		}
+		if partly {
+			req.Unfinished = append(req.Unfinished, unfinished)
 		}
 		sent := known.DeepCopy()
 		sent.SetManagedFields(nil)
@@ -161,6 +168,57 @@ func (p *pushed) pushRequest(after map[string]string) protocol.Request {
 	var sent protocol.Request
 	require.NoError(p.t, json.Unmarshal(raw, &sent))
 	return sent
+}
+
+// follows notes that GitOps Reverser follows an object whose content it does not know: one that Git did not have, or an
+// encrypted one.
+func (p *pushed) follows(name, content string) {
+	p.t.Helper()
+	if p.known[name] != nil {
+		return
+	}
+	u := p.object(content)
+	p.known[name] = objectNamedBy(*refOf(u))
+	if live := p.get(content); live != nil {
+		p.known[name].SetUID(live.GetUID())
+	}
+}
+
+// failsHalfway pushes manifests, which are written but for the object b. As GitOps Reverser does, the next request then says
+// what Git and the cluster agree on, as the answer has it, beside what they agreed on at the last commit that was applied.
+func (p *pushed) failsHalfway(resource string, manifests map[string]string) {
+	p.t.Helper()
+	git := p.git
+	p.faults.add(resource, "b", forbidden)
+	run := p.push(manifests)
+	require.Equal(p.t, protocol.CauseWriteRefused, run.Cause, run.Reason)
+	p.git, p.unfinished = git, map[string]protocol.Unfinished{}
+	for _, agreed := range run.Agreed {
+		name := agreed.Object.Name
+		was := p.known[name]
+		if was == nil {
+			was = objectNamedBy(agreed.Object)
+		}
+		known, err := was.MarshalJSON()
+		require.NoError(p.t, err)
+		p.unfinished[name] = protocol.Unfinished{Known: known, Wanted: agreed.Wanted}
+		now := objectNamedBy(agreed.Object)
+		now.SetUID(types.UID(agreed.UID))
+		if agreed.Content != nil {
+			now = &unstructured.Unstructured{}
+			require.NoError(p.t, now.UnmarshalJSON(agreed.Content))
+		}
+		p.known[name] = now
+	}
+}
+
+func objectNamedBy(ref protocol.ObjectRef) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]any{}}
+	u.SetAPIVersion(ref.APIVersion)
+	u.SetKind(ref.Kind)
+	u.SetNamespace(ref.Namespace)
+	u.SetName(ref.Name)
+	return u
 }
 
 func (p *pushed) succeeds(run protocol.Run, kept ...protocol.Kept) {
@@ -659,14 +717,10 @@ func TestPush_ToAnotherObjectLeavesTheOneOfAnotherFolderApplier(t *testing.T) {
 func TestPush_AfterOneThatFailedHalfway(t *testing.T) {
 	a, b := configMapOf("a", "a: '1', c: '1'"), configMapOf("b", "b: '1'")
 	p := inSync(t, map[string]string{"a": a, "b": b})
-	git := p.git
-	p.faults.add("configmaps", "b", forbidden)
-	run := p.push(map[string]string{"a": configMapOf("a", "a: '8', c: '1'"), "b": configMapOf("b", "b: '8'")})
-	require.Equal(t, protocol.CauseWriteRefused, run.Cause)
-	require.Len(t, run.Written, 1)
-
-	p.git = git                  // what the folder was before the first push
-	p.gitHasTheClusters("a", a)  // the first push is in Git and in the cluster
+	p.failsHalfway(
+		"configmaps",
+		map[string]string{"a": configMapOf("a", "a: '8', c: '1'"), "b": configMapOf("b", "b: '8'")},
+	)
 	p.edits(a, "2", "data", "c") // and an edit that is not in Git
 	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9', c: '9'"), "b": configMapOf("b", "b: '9'")}),
 		keptFields("v1", "ConfigMap", "a", "data.c"))
@@ -961,4 +1015,162 @@ func fromFile(t *testing.T, name string) *unstructured.Unstructured {
 	content, err := os.ReadFile(name)
 	require.NoError(t, err)
 	return &unstructured.Unstructured{Object: fromYAML(t, string(content))}
+}
+
+// Reverting a push is what people do when its apply failed. The files are then what they were, and the object that was
+// written is not.
+func TestPush_ThatRevertsOneThatFailedHalfway(t *testing.T) {
+	b, pushedB := configMapOf("b", "b: '1'"), configMapOf("b", "b: '8'")
+	web := deployment("nginx:1", "replicas: 1")
+	for name, tc := range map[string]struct {
+		// object is the name of the object that is written before the push fails.
+		object       string
+		before, push string
+		edit         func(p *pushed)
+		want         func(t *testing.T, p *pushed)
+	}{
+		"of a changed field": {object: "a", before: configMapOf("a", "a: '1'"), push: configMapOf("a", "a: '9'"),
+			want: func(t *testing.T, p *pushed) {
+				t.Helper()
+				require.Equal(t, map[string]any{"a": "1"}, dataOf(p.get(configMapOf("a", ""))))
+			}},
+		"of an added field, beside an edit": {object: "a", before: configMapOf("a", "a: '1'"), push: configMapOf("a", "a: '1', c: '9'"),
+			edit: func(p *pushed) { p.edits(configMapOf("a", ""), "2", "data", "a") },
+			want: func(t *testing.T, p *pushed) {
+				t.Helper()
+				require.Equal(t, map[string]any{"a": "2"}, dataOf(p.get(configMapOf("a", ""))))
+			}},
+		"of a new object": {object: "web", push: web, want: func(t *testing.T, p *pushed) {
+			t.Helper()
+			require.Nil(t, p.get(web))
+		}},
+		"of a Secret": {object: "db", before: secret("a: '1'"), push: secret("a: '9'"),
+			want: func(t *testing.T, p *pushed) {
+				t.Helper()
+				require.Equal(t, map[string]any{"a": base64Of("1")}, dataOf(p.get(secret(""))))
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := map[string]string{"b": b}
+			if tc.before != "" {
+				before[tc.object] = tc.before
+			}
+			p := inSync(t, before)
+			p.follows(tc.object, tc.push)
+			p.failsHalfway("configmaps", map[string]string{tc.object: tc.push, "b": pushedB})
+			if tc.edit != nil {
+				tc.edit(p)
+			}
+			p.succeeds(p.push(before))
+			tc.want(t, p)
+		})
+	}
+}
+
+// The push whose apply failed is tried again with something added. What the API server filled in the first time is no part
+// of any file, and is nothing to take out: the selector and the clusterIP of a Service cannot even be changed.
+func TestPush_ThatIsTriedAgainKeepsWhatTheAPIServerFilledIn(t *testing.T) {
+	service := func(port string) string {
+		return "apiVersion: v1\nkind: Service\nmetadata: {name: a}\nspec:\n  selector: {app: web}\n" +
+			"  ports: [{name: http, port: " + port + "}]\n"
+	}
+	b := configMapOf("b", "b: '1'")
+	p := inSync(t, map[string]string{"b": b})
+	p.follows("a", service("80"))
+	p.failsHalfway("configmaps", map[string]string{"a": service("80"), "b": configMapOf("b", "b: '8'")})
+	first := p.get(service("80"))
+	require.NotNil(t, first)
+	address, _, _ := unstructured.NestedString(first.Object, "spec", "clusterIP")
+	require.NotEmpty(t, address)
+
+	run := p.push(map[string]string{"a": service("81"), "b": configMapOf("b", "b: '9'")})
+	p.succeeds(run)
+	second := p.get(service("81"))
+	again, _, _ := unstructured.NestedString(second.Object, "spec", "clusterIP")
+	require.Equal(t, address, again)
+	ports, _, _ := unstructured.NestedSlice(second.Object, "spec", "ports")
+	require.Len(t, ports, 1)
+	require.EqualValues(t, 81, ports[0].(map[string]any)["port"])
+}
+
+// What Git and the cluster agree on after a run is what the cluster has, but for the edits: those follow in commits.
+func TestPush_AnswersWhatGitAndTheClusterAgreeOn(t *testing.T) {
+	a, gone := configMapOf("a", "a: '1', b: '1', c: '1'"), configMapOf("gone", "a: '1'")
+	kept, again := configMapOf("kept", "a: '1'"), configMapOf("again", "a: '1'")
+	p := inSync(
+		t,
+		map[string]string{"a": a, "gone": gone, "kept": kept, "again": again, "idle": configMapOf("idle", "a: '1'")},
+	)
+	p.edits(a, "2", "data", "b")
+	p.edits(a, "2", "data", "c")
+	p.edits(kept, "2", "data", "a")
+	p.deletes(again)
+	p.creates(configMapOf("again", "a: '3'"))
+	p.follows("new", configMapOf("new", ""))
+
+	run := p.push(
+		map[string]string{"a": configMapOf("a", "a: '9', b: '9', c: '1'"), "again": configMapOf("again", "a: '9'"),
+			"new": configMapOf("new", "a: '9'"), "idle": configMapOf("idle", "a: '1'")},
+	)
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	agreed := map[string]protocol.Agreed{}
+	data := map[string]map[string]any{}
+	for _, entry := range run.Agreed {
+		agreed[entry.Object.Name] = entry
+		if entry.Content != nil {
+			u := &unstructured.Unstructured{}
+			require.NoError(t, u.UnmarshalJSON(entry.Content))
+			require.Equal(t, entry.UID, string(u.GetUID()))
+			data[entry.Object.Name] = dataOf(u)
+		}
+	}
+	require.Len(t, agreed, 5, "and nothing of the one that the push did not change")
+	require.Equal(t, map[string]any{"a": "9", "b": "9", "c": "1"}, data["a"], "b as Git has it, and c as both had it")
+	require.Equal(t, p.get(a).GetResourceVersion(), agreed["a"].Version)
+	require.Equal(t, map[string]any{"a": "9"}, data["new"])
+	require.Equal(t, map[string]any{"a": "9"}, data["again"], "what Git has of the one that was deleted")
+	require.Equal(t, string(p.known["again"].GetUID()), agreed["again"].UID)
+	require.Empty(t, agreed["again"].Version, "it is not in the cluster")
+	require.Equal(t, protocol.Agreed{Object: agreed["gone"].Object}, agreed["gone"], "neither side has it")
+	require.Empty(t, agreed["kept"].UID, "Git does not have it")
+	require.Equal(t, p.get(kept).GetResourceVersion(), agreed["kept"].Version, "and the cluster does")
+}
+
+// No value of a Secret is in the answer.
+func TestPush_AnswersNoContentOfASecret(t *testing.T) {
+	p := inSync(t, map[string]string{"db": secret("a: '1'")})
+	p.follows("db", secret(""))
+	run := p.push(map[string]string{"db": secret("a: '9'")})
+	p.succeeds(run)
+	require.Len(t, run.Agreed, 1)
+	require.Nil(t, run.Agreed[0].Content)
+	require.Nil(t, run.Agreed[0].Wanted)
+	require.Equal(t, run.Written[0].Version, run.Agreed[0].Version)
+}
+
+// Somebody makes an object through the API, Git gets it, and somebody takes its file away before any apply wrote the name
+// of the FolderApplier on it. Nobody would ever notice one that stays.
+func TestPush_ThatDeletesAnObjectThatNoApplyMarkedYet(t *testing.T) {
+	a := configMapOf("a", "a: '1'")
+	p := inSync(t, map[string]string{"a": a})
+	p.creates(configMapOf("made", "a: '1'"))
+	p.git = p.folder(map[string]string{"a": a, "made": configMapOf("made", "a: '1'")})
+	p.gitHasTheClusters("made", configMapOf("made", ""))
+	p.succeeds(p.push(map[string]string{"a": a}))
+	require.Nil(t, p.get(configMapOf("made", "")))
+}
+
+// Somebody makes the object between the dry run and the write that creates it, and no field differs. The API server puts
+// the two together without a conflict, and what the file does not have is still an edit that Git does not have.
+func TestPush_ThatCreatesAnObjectSomebodyMakesMeanwhileDoesNotCountTheirFieldsAsAgreed(t *testing.T) {
+	p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1'")})
+	p.follows("new", configMapOf("new", ""))
+	p.faults.add("configmaps", "new", meanwhile(func() { p.creates(configMapOf("new", "b: '2'")) }))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '1'"), "new": configMapOf("new", "a: '9'")})
+	p.succeeds(run)
+	require.Equal(t, map[string]any{"a": "9", "b": "2"}, dataOf(p.get(configMapOf("new", ""))))
+	require.Len(t, run.Agreed, 1)
+	u := &unstructured.Unstructured{}
+	require.NoError(t, u.UnmarshalJSON(run.Agreed[0].Content))
+	require.Equal(t, map[string]any{"a": "9"}, dataOf(u))
 }

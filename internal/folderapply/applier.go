@@ -82,6 +82,10 @@ type Applier struct {
 	// if the process died. The tests inject crashes with it.
 	fault func(stage string) error
 
+	// opened is what the runs since the last one that succeeded agreed on of the objects that can hold a decrypted
+	// value: no answer says it, so no request does. A run's alone.
+	opened map[objectKey]protocol.Agreed
+
 	// running is held by a run. It belongs to the FolderApplier's name (Host.lockOf): one created again
 	// under it does not write beside a run of the one before.
 	running *sync.Mutex
@@ -289,7 +293,7 @@ func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, er
 	if rec := a.record; rec != nil && rec.ID == id {
 		out := protocol.Run{
 			Operation: rec.Operation, Written: slices.Clone(rec.Written), Deleted: slices.Clone(rec.Deleted),
-			Kept: slices.Clone(rec.Kept),
+			Kept: slices.Clone(rec.Kept), Agreed: slices.Clone(rec.Agreed),
 		}
 		a.recordMu.Unlock()
 		return out, true, nil
@@ -424,12 +428,39 @@ func (r *run) do(ctx context.Context) error {
 	if rec.push != nil {
 		r.recordMu.Lock()
 		defer r.recordMu.Unlock()
-		r.out.Kept = rec.push.kept
+		r.out.Kept, r.out.Agreed = rec.push.kept, r.Applier.remember(rec, err == nil)
 		slices.SortFunc(r.out.Kept, func(a, b protocol.Kept) int {
 			return strings.Compare(a.Object.String(), b.Object.String())
 		})
 	}
 	return err
+}
+
+// remember is what the run answers that Git and the cluster agree on: without the content of an object that can hold a
+// decrypted value, which is kept here until a run succeeds.
+func (a *Applier) remember(rec *recorder, succeeded bool) []protocol.Agreed {
+	if succeeded || a.opened == nil {
+		a.opened = map[objectKey]protocol.Agreed{}
+	}
+	agreed := rec.push.agreed
+	for i := range agreed {
+		object := &unstructured.Unstructured{Object: map[string]any{}}
+		object.SetAPIVersion(agreed[i].Object.APIVersion)
+		object.SetKind(agreed[i].Object.Kind)
+		object.SetNamespace(agreed[i].Object.Namespace)
+		object.SetName(agreed[i].Object.Name)
+		if !rec.confidential(object) {
+			continue
+		}
+		if !succeeded {
+			a.opened[keyOf(object)] = agreed[i]
+		}
+		agreed[i].Content, agreed[i].Wanted = nil, nil
+	}
+	slices.SortFunc(agreed, func(a, b protocol.Agreed) int {
+		return strings.Compare(a.Object.String(), b.Object.String())
+	})
+	return agreed
 }
 
 // filesBefore are the files the folder was built from before the push, nil for a request that does not say.
@@ -460,8 +491,12 @@ func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byt
 	if err != nil {
 		return nil, err
 	}
+	unfinished, err := readUnfinished(r.req.Unfinished)
+	if err != nil {
+		return nil, err
+	}
 	before, err := buildFolder(ctx, files, r.cfg.Path, r.cfg.TargetNamespace, dec)
-	r.req.Before, r.req.Known = nil, nil
+	r.req.Before, r.req.Known, r.req.Unfinished = nil, nil, nil
 	if err != nil {
 		ctrl.Log.WithName("folder-apply").
 			Info("the folder did not build before the push, so it is written over any edit",
@@ -475,7 +510,8 @@ func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byt
 	for _, e := range r.st.Inventory {
 		uids[e.id()] = e.UID
 	}
-	p, err := newPush(before, objects, manifests, lastKnown{objects: known, uids: uids, encrypted: dec.opened})
+	p, err := newPush(before, objects, manifests, lastKnown{objects: known, unfinished: unfinished, uids: uids,
+		opened: r.opened, encrypted: dec.opened})
 	if err != nil {
 		return nil, err
 	}

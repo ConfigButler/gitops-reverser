@@ -320,12 +320,15 @@ the same without `before` take 600, so the chart gives it 768 MiB instead of 512
 ## What building step 2 showed
 
 A random model of edits, pushes and failing applies found most of this
-([`window_model_test.go`](../../internal/git/window_model_test.go)):
+([`folder_apply_model_test.go`](../../internal/git/folder_apply_model_test.go)). The first version of this step kept failing
+it, and [why](reconsidering-the-record-per-object.md) is on a page of its own:
 
 - **What Git had too is "the old version with the push in it" after an apply,** also in the fields where the edit stayed.
   With the version that was written, an edit that is set back later leaves the pushed value in Git for ever.
-- **The next apply, and the next push to Git, wait for the events of what was written,** 10 seconds at most. An older push
-  would look like an edit otherwise.
+- **folder-apply has to answer what Git and the cluster agree on** (`agreed`). Worked out from events afterwards, it
+  was wrong whenever something came in another order.
+- **After an apply that failed halfway, a request has to say so for each object** (`unfinished`). The files of a
+  revert are the same as before the push, and the cluster is not.
 - **An edit has to be planned on the tip.** On an older tree it can look like no change, and is dropped.
 - **All refused objects have to be named at once,** so folder-apply's dry run goes on after the first. Otherwise the
   edits of the others reach Git beside a push that nobody checked.

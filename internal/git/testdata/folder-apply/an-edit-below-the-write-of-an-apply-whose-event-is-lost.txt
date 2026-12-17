@@ -1,0 +1,9 @@
+# The event of Bob's edit is lost, and the snapshot shows it as a part of what folder-apply wrote. Alice edits the same object
+# next, and his edit is not in her commit.
+#
+# breaks: a commit changes only fields that its own author edited
+push heard one:a=v1,c=v3,d=auto two:a=v1,d=v11
+edit bob one a=v15
+apply forbid=two late
+snapshot
+edit alice one c=
