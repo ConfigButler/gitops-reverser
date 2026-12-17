@@ -123,7 +123,8 @@ wait for it, and would fail while the Git host is down. See
 
 **Instead:** watch the object for what is live. To know when a change is in Git, save it with a
 [`CommitRequest`](configuration.md#commitrequest) and read its outcome: `NoWindow` says that it saved nothing, for
-example because the edit arrived [after it stopped waiting](configuration.md#sizing-the-request-window).
+example because the edit arrived [after it stopped waiting](configuration.md#sizing-the-request-window). `Committed` says
+that a window was saved, and not which edits were in it: for one particular edit, look in the commit.
 
 ## Render or edit Helm charts
 

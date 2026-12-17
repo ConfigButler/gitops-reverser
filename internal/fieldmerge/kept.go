@@ -4,6 +4,7 @@ package fieldmerge
 
 import (
 	"fmt"
+	"math/big"
 	"slices"
 	"strings"
 
@@ -115,23 +116,23 @@ func sameValue(a, b any, d *Declaration) bool {
 	}
 	if !d.quantity() {
 		// Not as quantities, which round what is smaller than a billionth.
-		m, mOK := number(a)
-		n, nOK := number(b)
-		return mOK && nOK && m == n
+		m, n := number(a), number(b)
+		return m != nil && n != nil && m.Cmp(n) == 0
 	}
 	x, xOK := quantity(a)
 	y, yOK := quantity(b)
 	return xOK && yOK && x.Cmp(y) == 0
 }
 
-func number(value any) (float64, bool) {
+// number is the exact value of a number, and nil for anything else. A float64 does not hold every int64.
+func number(value any) *big.Float {
 	switch n := value.(type) {
 	case int64:
-		return float64(n), true
+		return new(big.Float).SetInt64(n)
 	case float64:
-		return n, true
+		return big.NewFloat(n)
 	}
-	return 0, false
+	return nil
 }
 
 func quantity(value any) (resource.Quantity, bool) {

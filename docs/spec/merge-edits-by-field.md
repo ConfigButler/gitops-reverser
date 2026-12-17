@@ -47,9 +47,10 @@ This is built for configuration that people and programs edit through an API, an
 | A schema that cannot be read makes every list one value | The API's list wins as a whole until it can be read |
 | In one commit window, [a pushed item can land in another place](#several-edits-in-one-commit-window) | Order can matter, for init containers and environment variables |
 
-Two things remain possible with all of this in place. **The cluster can run an older value for a moment,** when an apply
-writes over an edit, until the `Repair`. And **what is put back or written whole can take a good change with it,** which
-then has to be made again. Its commit is in the history.
+Two things remain possible with all of this in place. **The cluster can run an older value for a moment,** when an
+apply writes over an edit, until the `Repair`. And **what is put back or written whole can take a good change with
+it,** which then has to be made again. A change that was committed is still in the history of Git. One that had no
+commit yet, such as an edit just before a restart, may be gone.
 
 ## What it fixes
 
@@ -86,8 +87,8 @@ takes `a2` away, under his name.
 - **The log says it.** When Git held other values in the fields that were kept, the object in Git was never in the
   cluster in that form. The worker logs the object and those fields, as `keptFromGit`. A list of which Git has only
   another order counts too, as `spec.initContainers (order)`. Two spellings of one quantity, such as `1` and `1000m`, do
-  not, and only where the type declares a quantity: in a `ConfigMap` they are two texts. A custom resource declares its
-  quantities as `x-kubernetes-int-or-string`, so every field declared that way is compared as a quantity.
+  not, and only where the type declares a quantity: in a `ConfigMap` they are two texts. In a custom resource, a quantity
+  is a field with the `pattern` that `controller-gen` writes for one. `x-kubernetes-int-or-string` alone declares none.
 
 ## When the API server refuses the two together
 
@@ -102,6 +103,7 @@ whole. It does so for an object that was merged and that the applier names as re
 |---|---|
 | The API server refuses a merged object | The version in the cluster, in a commit by GitOps Reverser. The push to that object is dropped |
 | The apply fails over another object, or before it wrote anything | Nothing. It says nothing about the merge, and the push may be good |
+| Flux refuses the object in another commit than the one it was asked to apply | Nothing. Flux is asked again |
 | The object was written, and its health check fails | Nothing. The cluster runs it already |
 | Somebody pushed a newer commit meanwhile | Nothing yet. That commit may be the correction, so it is applied first |
 | The `GitTarget` is suspended, or its folder cannot be written | Nothing yet. The next apply that refuses the object puts it back |

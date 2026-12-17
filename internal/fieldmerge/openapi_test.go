@@ -3,6 +3,7 @@
 package fieldmerge
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,7 +88,10 @@ func TestFromOpenAPI_ReadsWhatACustomResourceDeclares(t *testing.T) {
 			"properties":{"spec":{"type":"object","properties":{
 				"lines":{"type":"array","x-kubernetes-list-type":"map","x-kubernetes-list-map-keys":["sku"],
 					"items":{"type":"object","properties":{"sku":{"type":"string"},"name":{"type":"string"},"count":{"type":"integer"}}}},
-				"weight":{"anyOf":[{"type":"integer"},{"type":"string"}],"x-kubernetes-int-or-string":true},
+				"weight":{"anyOf":[{"type":"integer"},{"type":"string"}],"x-kubernetes-int-or-string":true,
+					"pattern":"` + strings.ReplaceAll(quantityPattern, `\`, `\\`) + `"},
+				"port":{"anyOf":[{"type":"integer"},{"type":"string"}],"x-kubernetes-int-or-string":true},
+				"any":{"x-kubernetes-preserve-unknown-fields":true},
 				"code":{"type":"string"},
 				"notes":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"}}}},
 				"tree":{"$ref":"#/components/schemas/shop.v1.Node"}
@@ -106,7 +110,9 @@ func TestFromOpenAPI_ReadsWhatACustomResourceDeclares(t *testing.T) {
 	assert.Equal(t, []Key{{Name: "sku"}}, order.at("spec", "lines").Keys)
 	assert.Equal(t, ListAtomic, order.at("spec", "notes").listKind(), "a field called name declares nothing")
 	assert.True(t, order.at("spec", "weight").quantity(), "how a CRD declares a quantity")
-	assert.False(t, order.at("spec", "code").quantity())
+	for _, name := range []string{"port", "any", "code"} {
+		assert.False(t, order.at("spec", name).quantity(), "%s is not declared as one", name)
+	}
 	deep := order.at("spec", "tree", "children", "[]", "children", "[]", "children")
 	assert.Equal(t, []Key{{Name: "id"}}, deep.Keys, "a recursive type declares the same at every depth")
 

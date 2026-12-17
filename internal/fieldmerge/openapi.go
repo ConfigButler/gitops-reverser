@@ -18,8 +18,14 @@ import (
 // groupVersionKindExtension names, on a type of an OpenAPI document, the kinds that are it.
 const groupVersionKindExtension = "x-kubernetes-group-version-kind"
 
-// untypedScalar is what the library declares a quantity as, and a value with no type.
-const untypedScalar = smdschema.Scalar("untyped")
+const (
+	// quantityType is the type of a quantity in the document of a built-in type.
+	quantityType = "io.k8s.apimachinery.pkg.api.resource.Quantity"
+	// quantityPattern is how a CRD declares one: controller-gen writes it beside x-kubernetes-int-or-string, which alone
+	// is an integer or any text, such as a port's name.
+	quantityPattern = `^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|` +
+		`([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$`
+)
 
 // FromOpenAPI is how each kind of an OpenAPI v3 document, as /openapi/v3/<group version> serves it, merges. It
 // reads the declarations through the library behind server-side apply, and keeps nothing else of the document.
@@ -32,7 +38,7 @@ func FromOpenAPI(document []byte) (map[schema.GroupVersionKind]*Declaration, err
 		return map[schema.GroupVersionKind]*Declaration{}, nil
 	}
 	for _, model := range parsed.Components.Schemas {
-		dropUnusedDefaults(model)
+		prepare(model)
 	}
 	types, err := schemaconv.ToSchemaFromOpenAPI(parsed.Components.Schemas, false)
 	if err != nil {
@@ -53,26 +59,30 @@ func FromOpenAPI(document []byte) (map[schema.GroupVersionKind]*Declaration, err
 	return out, nil
 }
 
-// dropUnusedDefaults takes away the defaults that the API server never fills in. A built-in type carries the zero value
-// of each required field as its default, and an object without the field is refused, so such a key is missing when it is
-// left out. A zero value that a CRD declares for an optional field is a default like any other.
-func dropUnusedDefaults(s *spec.Schema) {
+// prepare makes a CRD's quantity a reference to quantityType, as the built-in types declare one, and takes away the
+// defaults that the API server never fills in. A built-in type carries the zero value of each required field as its
+// default, and an object without the field is refused, so such a key is missing when it is left out. A zero value that a
+// CRD declares for an optional field is a default like any other.
+func prepare(s *spec.Schema) {
 	if s == nil {
 		return
+	}
+	if s.Pattern == quantityPattern {
+		s.Ref = spec.MustCreateRef("#/components/schemas/" + quantityType)
 	}
 	for name, property := range s.Properties {
 		if value := reflect.ValueOf(property.Default); value.IsValid() && value.IsZero() &&
 			slices.Contains(s.Required, name) {
 			property.Default = nil
 		}
-		dropUnusedDefaults(&property)
+		prepare(&property)
 		s.Properties[name] = property
 	}
 	if s.Items != nil {
-		dropUnusedDefaults(s.Items.Schema)
+		prepare(s.Items.Schema)
 	}
 	if s.AdditionalProperties != nil {
-		dropUnusedDefaults(s.AdditionalProperties.Schema)
+		prepare(s.AdditionalProperties.Schema)
 	}
 }
 
@@ -99,7 +109,7 @@ func (r *declarationReader) read(ref smdschema.TypeRef) *Declaration {
 			return known
 		}
 	}
-	d := &Declaration{}
+	d := &Declaration{Quantity: ref.NamedType != nil && *ref.NamedType == quantityType}
 	if shared {
 		r.named[*ref.NamedType] = d
 	}
@@ -107,7 +117,6 @@ func (r *declarationReader) read(ref smdschema.TypeRef) *Declaration {
 	if !ok {
 		return d
 	}
-	d.Quantity = atom.Scalar != nil && *atom.Scalar == untypedScalar
 	if atom.Map != nil {
 		r.readMap(d, atom.Map)
 	}

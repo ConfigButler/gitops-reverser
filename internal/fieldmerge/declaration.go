@@ -45,8 +45,7 @@ type Declaration struct {
 	Values *Declaration
 	// Items declares the items of a list.
 	Items *Declaration
-	// Quantity is a value that can be written in more than one way, such as 1 and 1000m: one declared as a quantity, or
-	// with no type, as a custom resource declares its quantities.
+	// Quantity is a value that is declared as a quantity, which can be written in more than one way, such as 1 and 1000m.
 	Quantity bool
 }
 

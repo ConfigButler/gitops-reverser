@@ -23,22 +23,30 @@ puts three things first:
   for a lock, for the Git host or for an applier.
 - **Ease of use.** People use the Kubernetes API they already have, and nobody resolves a merge conflict. One fixed
   rule decides: the API wins, for the field that both sides changed.
-- **Truth.** Git records what the API server accepted. With [attribution](#optional-attribution) on, a commit names the
-  identity that the API server authenticated, or says that it is not known; nobody can type a name in. When a change
-  has to give way, a commit, a log line or a metric is meant to say so. The known cases where nothing does are written down
-  ([an edit that may be lost](facts/second-edit-before-a-repair.md#what-gitops-reverser-does-it-says-so),
-  [after a restart](spec/merge-edits-by-field.md#after-a-restart)).
+- **Truth.** An edit in Git comes from a version that the API server accepted. An edit and a push together can make an
+  object that it has not accepted yet; when it refuses that one, [Git goes
+  back](spec/merge-edits-by-field.md#when-the-api-server-refuses-the-two-together). With
+  [attribution](#optional-attribution) on, a commit names the identity that the API server authenticated, or says that
+  it is not known; nobody can type a name in. When a change has to give way, a commit, a log line or a metric is meant
+  to say so. The known cases where nothing does are written down ([an edit that may be
+  lost](facts/second-edit-before-a-repair.md#what-gitops-reverser-does-it-says-so), [after a
+  restart](spec/merge-edits-by-field.md#after-a-restart)).
 
 **It is not a transactional database.** The API server, Git and the applier are three systems, and they agree after a
 moment, not at every moment. A transaction over all three would need a lock that everybody takes, including whoever
 runs `git push`, and edits would stop whenever the Git host is down. Kubernetes has no transaction over two objects
-either. Configuration does not need one: changes are few, people can see them, and Git keeps the history.
+either.
+
+**So it is for configuration of which each object can be edited on its own,** and whose owners can live with Git and the
+cluster differing for a while. A workflow that needs a change of several objects to be atomic, or every change to survive
+a restart or a missing audit fact, needs something else.
 
 **Races are handled by how likely they are.** Two people who edit one object in GUIs that hold a watch see each other's
 changes arrive, so they rarely collide. A watch does not help with a push that is not applied yet, with an edit made
 while an apply runs, or with a program that does not look. Those are ordinary here, so they are solved:
-[an edit writes the fields it changed](spec/merge-edits-by-field.md). What is left is rare, and gets a simple outcome
-instead of a mechanism that slows down every edit.
+[an edit writes the fields it changed](spec/merge-edits-by-field.md).
+[What is left](spec/merge-edits-by-field.md#design-choices-and-limits) gets a simple outcome instead of a mechanism that
+slows down every edit. How often it happens depends on the installation, such as on how often people edit a `Secret`.
 
 So the question for a race that somebody finds is: **is the outcome simple, and can people see it?** A rare race may
 have a simple outcome. It should not have a hidden one.

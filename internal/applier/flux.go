@@ -465,6 +465,11 @@ func (s *Started) judge(ks *unstructured.Unstructured) (Progress, bool) {
 		return read, true
 	}
 	if s.ranResumed(ks) {
+		if s.Commit != "" && !revisionHolds(statusString(ks, "lastAttemptedRevision"), s.Commit) {
+			// It read an artifact older than the commit (verdict), or a newer one: what was refused there can be
+			// fine in the commit.
+			read.Refused = nil
+		}
 		return read, true
 	}
 	// What it says of objects may be of an apply of an earlier commit.
