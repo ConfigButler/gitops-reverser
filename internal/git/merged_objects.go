@@ -85,7 +85,7 @@ func (l *branchWorkerEventLoop) notePublishedWhole(write *PendingWrite) {
 
 func (l *branchWorkerEventLoop) notePublishedMerge(event Event, kept []string, commit string) {
 	key := versionKeyOf(event)
-	if len(kept) == 0 || event.Object == nil || !l.appliedTarget(event) {
+	if len(kept) == 0 || event.Object == nil || !l.appliedTarget(event) || l.follows(event) {
 		delete(l.mergedObjects, key)
 		return
 	}

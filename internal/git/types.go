@@ -462,6 +462,10 @@ type PendingWrite struct {
 	replacedByFallBack map[string]string
 	// unwrittenSeq is the loop's unwrittenSeq when a snapshot was decided (snapshotWritten).
 	unwrittenSeq uint64
+	// settles is what the write takes to Git of the objects that folder-apply applies (cluster_versions.go).
+	settles []settledEdit
+	// putsBack says the write puts objects back as Git had them before a push (applier_push.go).
+	putsBack bool
 	// resyncActions is what a resync decided on its tree: the upserts that changed it and the
 	// documents its sweep removed. Nil until decided. See actionsDecided.
 	resyncActions *resyncActions
@@ -746,6 +750,13 @@ type Event struct {
 	// Object is the sanitized Kubernetes object. It is set for a resource mutation; a control or
 	// DELETE event may carry none.
 	Object *unstructured.Unstructured
+
+	// Whole is the object as the cluster has it, as JSON (WholeObject): set for a GitTarget whose folder folder-apply
+	// applies, since Object leaves out what Git never holds (cluster_versions.go). Nil for any other, and for a DELETE.
+	Whole []byte
+	// VersionOnly says that Object is as it was: only what Git never holds changed. Such an event is no edit, and
+	// reaches no commit window.
+	VersionOnly bool
 
 	// Identifier contains resource identification information.
 	Identifier types.ResourceIdentifier

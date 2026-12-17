@@ -5,12 +5,15 @@ package folderapply
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
@@ -207,6 +210,7 @@ func TestPush_AnEditDuringTheApplyThatDoesNotFitThePushIsRefused(t *testing.T) {
 			require.Equal(t, protocol.CauseWriteRefused, run.Cause)
 			require.Contains(t, run.Reason, "maxReplicas")
 			require.Empty(t, run.Written)
+			requireKept(t, run, protocol.KeptRefused, p.ns, "spec.minReplicas")
 			lowest, _, _ := unstructured.NestedInt64(p.get(autoscaler(1)).Object, "spec", "minReplicas")
 			require.Equal(t, int64(1), lowest)
 		})
@@ -249,4 +253,91 @@ func TestReadKnown_TellsAWholeObjectFromOneThatIsOnlyNamed(t *testing.T) {
 			require.Equal(t, whole, k.whole, entry)
 		}
 	}
+}
+
+// requireKept requires that the run kept an edit of the HorizontalPodAutoscaler, and of nothing else.
+func requireKept(t *testing.T, run protocol.Run, reason protocol.KeptReason, ns string, fields ...string) {
+	t.Helper()
+	require.Equal(t, []protocol.Kept{{Reason: reason, Fields: fields, Object: protocol.ObjectRef{
+		APIVersion: "autoscaling/v2", Kind: "HorizontalPodAutoscaler", Namespace: ns, Name: "web"}}}, run.Kept)
+}
+
+// Whoever asked takes the push to such an object back, so it is only named when an edit is in the way and the API
+// server refused what the two make together.
+func TestPush_ThatIsRefusedNamesTheObjectOnlyWhenItWasEdited(t *testing.T) {
+	t.Run("an edit that does not fit", func(t *testing.T) {
+		p := inSync(t, map[string]string{"web": autoscaler(1)})
+		p.edits(autoscaler(1), int64(3), "spec", "maxReplicas")
+		requireKept(t, p.push(map[string]string{"web": autoscaler(5)}), protocol.KeptRefused, p.ns, "spec.minReplicas")
+	})
+	t.Run("nobody edited it", func(t *testing.T) {
+		p := inSync(t, map[string]string{"web": autoscaler(1)})
+		run := p.push(map[string]string{"web": autoscaler(50)})
+		require.Equal(t, protocol.CauseWriteRefused, run.Cause)
+		require.Empty(t, run.Kept)
+	})
+	t.Run("the applier may not write it", func(t *testing.T) {
+		p := inSync(t, map[string]string{"a": configMapOf("a", "a: '1', b: '1'")})
+		p.edits(configMapOf("a", ""), "2", "data", "a")
+		p.faults.add("configmaps", "a", forbidden)
+		run := p.push(map[string]string{"a": configMapOf("a", "a: '1', b: '9'")})
+		require.Equal(t, protocol.CauseWriteRefused, run.Cause)
+		require.Empty(t, run.Kept)
+	})
+}
+
+func TestRefusesContent(t *testing.T) {
+	gr := schema.GroupResource{Resource: "configmaps"}
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"not valid":      {apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, "a", nil), true},
+		"cannot be read": {apierrors.NewBadRequest("unknown field"), true},
+		"an admission webhook": {apierrors.NewForbidden(gr, "a",
+			errors.New(`admission webhook "x" denied the request: no`)), true},
+		"no right":          {apierrors.NewForbidden(gr, "a", errors.New("User cannot patch")), false},
+		"a full quota":      {apierrors.NewForbidden(gr, "a", errors.New("exceeded quota: q")), false},
+		"changed meanwhile": {apierrors.NewConflict(gr, "a", errContentChanged), false},
+		"no answer":         {errConnectionReset, false},
+	} {
+		require.Equal(t, tc.want, refusesContent(tc.err), name)
+		require.Equal(t, tc.want, refusesContent(withhold(tc.err)), name+", withheld")
+	}
+}
+
+// An edit that GitOps Reverser refuses is put back, and no other: not of the object beside it, nor of the one the same
+// push changed.
+func TestPush_ReappliesOnlyTheObjectsItIsAskedTo(t *testing.T) {
+	a, b, c := configMapOf("a", "a: '1'"), configMapOf("b", "b: '1'"), configMapOf("c", "a: '1', c: '1'")
+	p := inSync(t, map[string]string{"a": a, "b": b, "c": c})
+	p.edits(a, "refused", "data", "a")
+	p.edits(b, "2", "data", "b")
+	p.edits(c, "2", "data", "c")
+	req := p.pushRequest(p.folder(map[string]string{"a": a, "b": b, "c": configMapOf("c", "a: '9', c: '1'")}))
+	req.Reapply = []protocol.ObjectRef{{APIVersion: "v1", Kind: "ConfigMap", Namespace: p.ns, Name: "a"}}
+	run, err := p.applier.Run(context.Background(), req, nil)
+	require.NoError(t, err)
+	p.succeeds(run)
+	require.Equal(t, map[string]any{"a": "1"}, dataOf(p.get(a)))
+	require.Equal(t, map[string]any{"b": "2"}, dataOf(p.get(b)))
+	require.Equal(t, map[string]any{"a": "9", "c": "2"}, dataOf(p.get(c)))
+}
+
+// The dry run asks about every object, so whoever asked knows all that does not fit at once.
+func TestPush_NamesEveryObjectOfAStageThatIsRefused(t *testing.T) {
+	named := func(name string, lowest int) string {
+		return strings.Replace(autoscaler(lowest), "{name: web}", "{name: "+name+"}", 1)
+	}
+	p := inSync(t, map[string]string{"one": named("one", 1), "two": named("two", 1), "three": named("three", 1)})
+	for _, name := range []string{"one", "two"} {
+		p.edits(named(name, 1), int64(3), "spec", "maxReplicas")
+	}
+	run := p.push(map[string]string{"one": named("one", 5), "two": named("two", 5), "three": named("three", 5)})
+	require.Equal(t, protocol.CauseWriteRefused, run.Cause)
+	require.Empty(t, run.Written)
+	require.Len(t, run.Kept, 2)
+	require.Equal(t, []string{"one", "two"}, []string{run.Kept[0].Object.Name, run.Kept[1].Object.Name})
+	require.Contains(t, run.Reason, "/one dry run failed")
+	require.Contains(t, run.Reason, "/two dry run failed")
 }

@@ -479,8 +479,18 @@ between step 1 and step 3 prevents it, so it is rare in a folder that is applied
 [Where Flux deletes more](#where-flux-deletes-more) has what folder-apply leaves in the cluster. The limits
 here are ones Flux has too, or are listed in [what we do not do](what-we-do-not-do.md).
 
-- **An edit made during an apply can be reverted on the cluster for a moment.** Git gets the edit, and a
-  `Repair` puts it back ([the life of an apply](bi-directional.md#the-life-of-an-apply)).
+- **An edit is never written over, and a push to the same field loses.** When somebody pushes, folder-apply puts the push
+  in the objects as they are in the cluster, with the edits in them. Only then do the edits go to Git. Where both changed
+  one field, the edit stays. The log names the field, and `apply_push_dropped_total` counts it.
+- **A push can be taken back.** When the API server refuses a push and an edit of one object together, GitOps Reverser
+  takes the push to that object back in a commit, `Take back the push to ...`, which names the fields. Make the push
+  again in a form that fits the edit.
+- **A deletion can be too late.** An object with an edit that is not in Git yet stays, and its file comes back in a
+  commit `Keep ...`. Delete it once more to have it gone. `folder_apply_not_deleted_total{reason="edited"}` counts it.
+- **[A few cases](spec/merge-edits-by-field.md#what-folder-apply-can-still-write-over) are still written as Git has them,**
+  such as a type that no `WatchRule` watches.
+- **A folder can be too large.** A request holds at most 5.4 MiB of files, and 32 MiB in all. A larger one is not sent,
+  and `status.operation` of the claim says so.
 - **Nothing recovers an apply after a crash.** When folder-apply stops in one, GitOps Reverser asks again.
   When GitOps Reverser starts on a cluster where an apply stopped half way, it mirrors what it finds, so
   the part of the commit that was not applied can be reverted in Git. The commit stays in the history.

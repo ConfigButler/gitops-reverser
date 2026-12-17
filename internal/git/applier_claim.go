@@ -5,6 +5,7 @@ package git
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -442,6 +443,8 @@ type inflightAttempt struct {
 	// edits are the open edits the commit it applies holds, by the number each had when it was sent
 	// (editsHeldBy): an apply of its that ends closes them.
 	edits map[clusterObject]uint64
+	// tree is the commit it applies, for an applier that builds from the request.
+	tree *appliedTree
 	// merged are the merged objects the commit it applies holds, by the number each had when it was sent
 	// (merged_objects.go).
 	merged map[versionKey]uint64
@@ -486,7 +489,7 @@ func (l *branchWorkerEventLoop) writeBusy() bool {
 // move is rejected, fetches, and replays onto it, and its commit still says what the cluster runs.
 // What needs the close is the apply the move brings; on a branch no GitTarget names an applier for,
 // nothing applies the move, so a push to one folder does not split the commits of the people editing
-// in others.
+// in others. Neither does the apply of folder-apply need it: it writes over no edit.
 func (l *branchWorkerEventLoop) closeWindowForPushHint() {
 	if l.w.attachQueued() {
 		return
@@ -496,9 +499,9 @@ func (l *branchWorkerEventLoop) closeWindowForPushHint() {
 	if !hinted || l.w.applyRequester == nil || len(l.windows.all()) == 0 {
 		return
 	}
-	if !l.branchHasApplier() {
-		l.w.Log.V(1).Info("A Git host reported a push; no applier on this branch, so the commit windows stay open",
-			"branch", l.w.Branch)
+	if !l.appliesOverEdits() {
+		l.w.Log.V(1).Info("A Git host reported a push; no applier on this branch writes over an edit, so the commit "+
+			"windows stay open", "branch", l.w.Branch)
 		return
 	}
 	in := coarseInspection(failed)
@@ -508,17 +511,17 @@ func (l *branchWorkerEventLoop) closeWindowForPushHint() {
 	l.closeWindowsForIncoming(in)
 }
 
-// branchHasApplier reports whether a GitTarget on this branch names an applier it may ask, listed now:
-// the applier states are synced only at the end of a wake, after a push hint is acted on. A listing
-// that fails says yes, so a push hint keeps closing the windows it closed before.
-func (l *branchWorkerEventLoop) branchHasApplier() bool {
+// appliesOverEdits reports whether a GitTarget on this branch names an applier it may ask that writes over edits,
+// listed now: the applier states are synced only at the end of a wake, after a push hint is acted on. A listing that
+// fails says yes, so a push hint keeps closing the windows it closed before.
+func (l *branchWorkerEventLoop) appliesOverEdits() bool {
 	targets, err := l.w.appliersOnBranch(l.w.ctx)
 	if err != nil {
 		l.w.Log.Error(err, "Cannot list the appliers on this branch; closing the commit windows for the push",
 			"branch", l.w.Branch)
 		return true
 	}
-	return len(targets) > 0
+	return slices.ContainsFunc(targets, func(target branchTarget) bool { return !ReportsWrites(target.applier.Kind) })
 }
 
 // serviceAppliers settles the reports that came back, and sends whatever attempts are due, after a
@@ -552,11 +555,11 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	holding = holding || l.holdsPushes(now)
 	converging := l.scheduleConverges(now)
 	work := l.takeReasons()
-	// A listing that failed is retried on the applier timer (listRetryAt), which every arming below
-	// keeps.
-	closing := earliest(l.snapshotHoldDeadline(), l.listRetryAt)
-	closing = earliest(closing, converging)
-
+	if l.pushHeld && !l.pushWaits(now) {
+		l.pushHeld = false // what was found is for no applier that is asked first
+		l.advance()
+	}
+	closing := earliest(l.nextLook(now), converging)
 	if holding {
 		// One round at a time: what came due meanwhile waits for the hold to end (apply_hold.go).
 		l.armApplierTimer(now, earliest(closing, l.holdEndsAt()))
@@ -574,6 +577,33 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 		l.armApplierTimer(now, wait)
 		return
 	}
+	l.serveDue(due, wait, now)
+}
+
+// nextLook is when the loop looks at the appliers again whatever happens: after a listing that failed (listRetryAt),
+// when snapshots were held for their limit, and when the events of what an apply wrote are waited for no longer.
+func (l *branchWorkerEventLoop) nextLook(now time.Time) time.Time {
+	next := earliest(l.snapshotHoldDeadline(), l.listRetryAt)
+	for _, state := range l.appliers {
+		if state.reports.awaits(now) {
+			next = earliest(next, state.reports.awaitUntil)
+		}
+	}
+	return next
+}
+
+// serveDue asks the appliers an attempt is due for: first folder-apply alone, for what somebody pushed, and otherwise
+// each of them, after a flush. wait is when the next one comes due.
+func (l *branchWorkerEventLoop) serveDue(due []*applierState, wait, now time.Time) {
+	if first := slices.DeleteFunc(slices.Clone(due), func(state *applierState) bool {
+		return !l.asksFirst(state, now)
+	}); len(first) > 0 {
+		// Somebody pushed. Nothing is published before that is applied, and the others are asked after it.
+		l.endFlush()
+		l.sendRound(first, true, now)
+		l.armApplierTimer(now, earliest(wait, l.holdEndsAt()))
+		return
+	}
 	if !l.flushed(due) {
 		// The publication wakes the loop when it lands (a push, or its retry); a save, a parent
 		// recovery or a dirty checkout end with a wake of their own.
@@ -584,18 +614,29 @@ func (l *branchWorkerEventLoop) serviceAppliers() {
 	// pending for the appliers it affects now. The attempts carry it, for the tip that holds both
 	// sides.
 	l.takeReasons()
-	tip := w.inbox.lastTip()
+	l.sendRound(due, false, now)
+	l.endFlush()
+	l.armApplierTimer(now, earliest(wait, l.holdEndsAt()))
+}
+
+// sendRound sends an attempt for the tip to each applier of due, and holds the pushes until each ended. With onlyPush,
+// it carries what somebody pushed and nothing else: the tip does not hold the edits that wait.
+func (l *branchWorkerEventLoop) sendRound(due []*applierState, onlyPush bool, now time.Time) {
+	tip := l.w.inbox.lastTip()
 	var sent []uint64
 	for _, state := range due {
 		if l.attemptOut(state) {
 			continue
 		}
-		l.sendAttempt(state, tip, l.unsentRefusalsFor(state))
+		if onlyPush {
+			l.dropPutBacks()
+			l.sendAttempt(state, tip, nil, true)
+		} else {
+			l.sendAttempt(state, tip, l.unsentRefusalsFor(state), false)
+		}
 		sent = append(sent, state.inflight.id)
 	}
-	l.endFlush()
 	l.startHold(sent, tip, now)
-	l.armApplierTimer(now, earliest(wait, l.holdEndsAt()))
 }
 
 // scheduleConverges leaves a converge pending for each applier that has stayed behind the tip for its
@@ -683,7 +724,7 @@ func (l *branchWorkerEventLoop) takeReasons() bool {
 	l.listRetryAt = time.Time{}
 	l.syncAppliers(targets)
 	if r.foreign {
-		l.giveForeign(l.inspect(r.moves))
+		l.giveForeign(l.inspect(r.moves), r.moves)
 	}
 	for _, state := range l.appliers {
 		state.converge = state.converge || r.converge
@@ -693,12 +734,17 @@ func (l *branchWorkerEventLoop) takeReasons() bool {
 }
 
 // giveForeign leaves a ForeignCommit pending for each applier the inspected moves affect.
-func (l *branchWorkerEventLoop) giveForeign(in *inspection) {
+func (l *branchWorkerEventLoop) giveForeign(in *inspection, moves []incomingMove) {
 	for _, ref := range l.sortedAppliers() {
+		state := l.appliers[ref]
 		if in.affects(ref.ApplierClaim) {
-			l.appliers[ref].foreign = true
+			state.foreign = true
+			if state.reports != nil {
+				state.retryAt = time.Time{} // it can be the correction of the push that failed
+			}
 			continue
 		}
+		state.passedBy(moves)
 		l.w.Log.V(1).Info("A foreign commit does not reach what the applier applies; it asks nothing of it",
 			"branch", l.w.Branch, "applier", ref.String(), "moves", in.key)
 	}
@@ -724,6 +770,7 @@ func (l *branchWorkerEventLoop) dueAppliers(now time.Time) ([]*applierState, tim
 		refusals := l.unsentRefusalsFor(state)
 		if l.alreadyConverged(state, refusals, tip) {
 			state.converge, state.lag = false, false
+			l.noteConverged(state, tip)
 			l.w.Log.V(1).Info("The applier already applied the tip; the converge asks nothing",
 				"branch", l.w.Branch, "applier", state.ref.String(), "commit", tip)
 		}
@@ -734,9 +781,13 @@ func (l *branchWorkerEventLoop) dueAppliers(now time.Time) ([]*applierState, tim
 			held = l.barrierHold(state)
 		case now.Before(state.retryAt):
 			wait = earliest(wait, state.retryAt)
+		case state.reports.awaits(now):
+			wait = earliest(wait, state.reports.awaitUntil)
 		default:
 			// Looked at last: it reads the branch, and only an attempt that would go now needs it.
-			held = l.missingFolders(state)
+			if !l.asksFirst(state, now) {
+				held = l.missingFolders(state)
+			}
 			if held == "" {
 				due = append(due, state)
 			}
@@ -858,13 +909,16 @@ func (l *branchWorkerEventLoop) scopeInputsOf(state *applierState) string {
 func (l *branchWorkerEventLoop) closeWindowsForApply(
 	due []*applierState, among map[*openWindow]bool,
 ) map[*openWindow]bool {
+	due = slices.DeleteFunc(slices.Clone(due), func(state *applierState) bool {
+		return state.reports != nil && !state.movesObjects() // folder-apply writes over no edit
+	})
 	var open []*openWindow
 	for _, window := range l.windows.all() {
 		if among == nil || among[window] {
 			open = append(open, window)
 		}
 	}
-	if len(open) == 0 {
+	if len(open) == 0 || len(due) == 0 {
 		return nil
 	}
 	scopes, coarse := l.applyScopes(due)
@@ -978,6 +1032,7 @@ func (l *branchWorkerEventLoop) syncAppliers(targets []branchTarget) {
 	}
 	l.forgetFolders(listed)
 	defer l.forgetVersions()
+	defer l.forgetFollowed()
 	for ref, state := range l.appliers {
 		if _, ok := named[ref]; !ok {
 			if state.inflight != nil {
@@ -1073,7 +1128,11 @@ func (l *branchWorkerEventLoop) unsentRefusalsFor(state *applierState) map[refus
 // one for a ForeignCommit, then for a Repair; otherwise a Refusal for a target with an unsent
 // refusal, and a CatchUp for the rest when an adopt or a converge is pending. Any operation that
 // succeeds applies the tip, so it answers a pending CatchUp or Repair too.
-func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, refusals map[refusalKey]unsentRefusal) {
+//
+// With onlyPush it carries the ForeignCommit alone, and the other reasons stay pending.
+func (l *branchWorkerEventLoop) sendAttempt(
+	state *applierState, tip string, refusals map[refusalKey]unsentRefusal, onlyPush bool,
+) {
 	refused := map[itypes.ResourceReference]bool{}
 	for key := range refusals {
 		refused[key.target] = true
@@ -1108,7 +1167,7 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 		previous: state.operation, previousID: state.operationID,
 		lag: state.onlyLag(refusals),
 	}
-	state.foreign, state.adopt, state.converge, state.repair, state.lag = false, false, false, false, false
+	state.carriedBy(attempt, tip, onlyPush)
 	state.behindSince = time.Time{}
 	state.inflight = attempt
 	state.lastTurn = attempt.id
@@ -1151,8 +1210,21 @@ func (l *branchWorkerEventLoop) sendAttempt(state *applierState, tip string, ref
 		Current:       w.currentFor(tip, attempt.lag),
 		Report:        w.reportApplyResult,
 		Abandoned:     abandoned.Done(),
-		Files:         l.requestFiles(state, tip),
+		Files:         l.requestFiles(state, tip, refusals),
 	})
+}
+
+// carriedBy takes what an attempt for tip carries out of the pending reasons. With onlyPush that is the ForeignCommit.
+func (s *applierState) carriedBy(attempt *inflightAttempt, tip string, onlyPush bool) {
+	if s.reports != nil && s.folder != nil {
+		attempt.tree = &appliedTree{commit: tip, folder: *s.folder}
+	}
+	s.foreign = false
+	if onlyPush {
+		attempt.adopt, attempt.converge, attempt.repair = false, false, false
+		return
+	}
+	s.adopt, s.converge, s.repair, s.lag = false, false, false, false
 }
 
 // settleApplyResults reads the reports that came back. A report of an operation still out records
@@ -1187,6 +1259,7 @@ func (l *branchWorkerEventLoop) settleApplyResults(now time.Time) {
 		recordApplyDuration(state, attempt, res.Outcome, now)
 		recordApplyFailure(state, attempt, res)
 		l.settleMerged(state, attempt, res)
+		l.settlePush(state, attempt, res)
 		if res.Outcome.Operated() {
 			// An apply of the commit ran to its end: a later write of the applier's writes what it holds.
 			l.closeEdits(attempt)
@@ -1236,6 +1309,9 @@ func (l *branchWorkerEventLoop) settleApplyFailure(
 	}
 	state.failures++
 	state.retryAt = now.Add(applierRetryDelay(state.failures, res.Outcome == ApplyRejected))
+	if state.reports != nil && state.foreign {
+		state.retryAt = time.Time{} // somebody pushed since, as in giveForeign
+	}
 	l.restoreAttempt(state, attempt)
 	l.lookIfSourceMoved(state, res)
 	message := "An apply attempt did not deliver; deciding it again after its backoff"

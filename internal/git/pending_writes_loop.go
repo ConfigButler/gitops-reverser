@@ -84,7 +84,8 @@ func retainedCharge(pendingWrite *PendingWrite) int64 {
 // A request riding it is held from here on, so the controller never fails a save whose write can
 // still land. Committing it is advance's job, at the end of the wake.
 func (l *branchWorkerEventLoop) decide(pendingWrite PendingWrite) {
-	if pendingWrite.Kind != PendingWriteResync {
+	if pendingWrite.Kind != PendingWriteResync &&
+		len(pendingWrite.settles) == 0 { // an edit by field is one on any tree
 		pendingWrite.decidedOn, pendingWrite.decidedResets = l.decisionView(), l.w.checkoutResets.Load()
 	}
 	l.decisions++
@@ -368,6 +369,7 @@ func (l *branchWorkerEventLoop) settleCommitted(i int) {
 	case pendingWrite.origin.resync != nil:
 		l.settleResyncApplied(i)
 	case !pendingWrite.retained():
+		l.reachedGit(&pendingWrite)
 		l.removeAt(i)
 		l.recordWindowEnded(pendingWrite.window, configv1alpha3.CommitWindowOutcomeNoChange, "")
 	}
@@ -386,6 +388,7 @@ func (l *branchWorkerEventLoop) settleResyncApplied(i int) {
 		l.adopt(req.GitTargetName, req.GitTargetNamespace, fmt.Sprintf("%d objects", stats.Created))
 	}
 	if !committed {
+		l.reachedGit(&l.pendingWrites[i])
 		l.removeAt(i)
 	}
 	// The plan was accepted, so the refusal standing over THIS SCOPE is over: the observation the
@@ -434,6 +437,14 @@ func (l *branchWorkerEventLoop) settleDropped(pendingWrite PendingWrite, err err
 	if len(pendingWrite.fallBack) > 0 {
 		l.fallBackNotMade(pendingWrite, err)
 		return
+	}
+	if pendingWrite.putsBack {
+		l.w.Log.Error(err, "Cannot put objects back as Git had them; Git keeps the push",
+			"gitTarget", pendingWrite.GitTargetNamespace+"/"+pendingWrite.GitTargetName)
+		return
+	}
+	if req := pendingWrite.origin.resync; req != nil {
+		l.noteBaseline(req) // as a settled snapshot that failed counts (barrierHold)
 	}
 	l.didNotReachGit(l.objectsOfWrite(&pendingWrite), pendingWrite.decision)
 	switch {

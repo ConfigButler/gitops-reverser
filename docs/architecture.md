@@ -344,6 +344,10 @@ the applier's. For Flux and Argo CD, the audit fact says so:
   one, loses the first edit: the worker logs and counts it, with a few exceptions
   ([a second edit before a `Repair`](facts/second-edit-before-a-repair.md)).
 
+**folder-apply writes over no edit, so it needs no `Repair`.** The worker keeps the version that the cluster has of each
+object, and the version that Git had too while an edit waits. With that, folder-apply merges a push into the live object
+([how it works](spec/merge-edits-by-field.md#in-a-folder-that-folder-apply-applies)).
+
 **folder-apply lists its writes.** Its answer names the uid and `resourceVersion` of every version an apply
 made, and the uid of every object it deleted, so nobody has to know who it writes as. The answer comes when
 the apply has ended, and the watch can be faster. So the worker holds the live events of that applier's
@@ -431,7 +435,11 @@ holds its applier (a `Kustomization` suspended, an `Application` with automated 
 needs no holding), and the branch worker asks it to apply. Only the worker can decide when, because only it
 holds the edits that are live and not yet in Git.
 
-**Flush, then ask, then hold.** When an apply comes due, the worker closes the windows the apply would
+**folder-apply goes first.** When somebody pushed, the worker asks folder-apply to apply that commit before it pushes
+anything, and holds its own pushes until the answer is in. An apply that failed does not hold them: the edits go to Git,
+and the push is tried again.
+
+**Flush, then ask, then hold.** For every other apply: when it comes due, the worker closes the windows the apply would
 overwrite, pushes every write decided so far, and asks every applier with an apply due to apply that
 tip, in one round. Then it pushes nothing to the branch until each reports its apply ended, for 5
 minutes at most. Windows still commit locally meanwhile. So an applier applies the commit it was
@@ -528,7 +536,7 @@ label. The instrument list, queries and alerts are in [interpreting-metrics.md](
   Git push reaches the cluster only through a manual sync or `flux resume`.
 - **Only Flux, Argo CD and folder-apply can be appliers.** The identity Flux or Argo CD writes as must be
   readable.
-- **An apply cannot reserve time.** An edit made during an apply is reverted on the cluster until the
+- **An apply by Flux or Argo CD cannot reserve time.** An edit made during one is reverted on the cluster until the
   `Repair` lands. A second edit to the same object before then loses the first when the object is written whole.
 - **The hold is branch-wide.** Every `GitTarget` and save on the branch waits for the slowest apply,
   up to 5 minutes, so the branch layout is also a performance choice.

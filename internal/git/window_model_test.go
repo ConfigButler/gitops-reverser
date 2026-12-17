@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
+	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
@@ -3614,5 +3615,419 @@ func TestWindowModel_TheWorkerFollowsTheReferenceModel(t *testing.T) {
 		for _, what := range reachFloors {
 			assert.Positive(t, reach[what], "the search never reached %s", what)
 		}
+	}
+}
+
+// folderApplyModel checks a worker whose folder folder-apply applies (applier_push.go) against what a person can see,
+// over random edits, pushes and applies, in any order, with events that come late and applies that fail halfway. The
+// cluster and folder-apply are those of folder_apply_cluster_test.go. It requires that:
+//
+//   - the applier never writes over an edit, or undoes one, before Git had it;
+//   - no commit of the worker makes a pair of values that the API server refuses, unless it was pushed as a pair;
+//   - once nothing is left to do, Git has what the cluster runs;
+//   - a push to a field that nobody edited is in the cluster then.
+type folderApplyModel struct {
+	*fakeCluster
+
+	rnd     *rand.Rand
+	nr      int
+	names   []string
+	authors []string
+	// waiting are the edits that no commit has, by object and key: the value that was set, "" for one that was taken
+	// away. The key "" is the object itself, with "" for one that was deleted.
+	waiting map[[2]string]string
+	// first are the values the fields had before the first edit that waits. Setting one again is no edit.
+	first map[[2]string]string
+	// setBack are the fields that were set back while the edit before it could be on its way to Git: a commit that takes
+	// it back follows.
+	setBack map[[2]string]bool
+	// pushed are the last values that were pushed since the last time everything settled, and edited the fields and
+	// objects that somebody touched since.
+	pushed map[[2]string]string
+	edited map[[2]string]bool
+	// checked is the last commit that was looked at.
+	checked string
+	// failing says the last apply failed, and afterFailure are the objects edited since its dry run: Git can get such an
+	// edit beside a push that was not applied, before any API server saw the two.
+	failing      bool
+	applying     bool
+	afterFailure map[string]bool
+	reach        map[string]int
+}
+
+var folderApplyFloors = []string{
+	"an edit waited while a push was applied", "an edit came between the dry run and the write", "a field was kept",
+	"an object was kept", "a pair was refused", "an apply failed halfway", "an event came after the answer",
+}
+
+// refusesPair is what the API server of the model does not take: one pair of a and b in five.
+func refusesPair(data values) bool {
+	number := func(value string) int {
+		n, _ := strconv.Atoi(strings.TrimPrefix(value, "v"))
+		return n
+	}
+	return data["a"] != "" && data["b"] != "" && (number(data["a"])+number(data["b"]))%5 == 0
+}
+
+func newFolderApplyModel(t *testing.T, seed int64) *folderApplyModel {
+	t.Helper()
+	names := []string{"one", "two", "three"}
+	m := &folderApplyModel{rnd: rand.New(rand.NewSource(seed)), names: names, authors: []string{alice, bob},
+		waiting: map[[2]string]string{}, first: map[[2]string]string{},
+		setBack: map[[2]string]bool{}, pushed: map[[2]string]string{}, edited: map[[2]string]bool{},
+		afterFailure: map[string]bool{}, reach: map[string]int{}, nr: 10}
+	m.fakeCluster = newFakeCluster(t, fmt.Sprintf("folder-apply-model-%d", seed), map[string]values{
+		"one": {"a": "v1", "b": "v2", "c": "v3"}, "two": {"a": "v1"}, "three": {"c": "v3"}, "idle": {"a": "v1"}})
+	m.refuses = refusesPair
+	m.writing = m.written
+	m.checked = gitIn(t, m.repoDir, "rev-parse", "main")
+	return m
+}
+
+func (m *folderApplyModel) value() string { m.nr++; return "v" + strconv.Itoa(m.nr) }
+
+func (m *folderApplyModel) pick(from []string) string { return from[m.rnd.Intn(len(from))] }
+
+// edit is a random change through the API. One the API server refuses does not happen.
+//
+//nolint:cyclop // one random step, with what the model has to note of it
+func (m *folderApplyModel) edit() {
+	name, author := m.pick(m.names), m.pick(m.authors)
+	o := m.objects[name]
+	m.afterFailure[name] = m.failing || m.applying
+	if o != nil && m.rnd.Intn(8) == 0 {
+		m.t.Logf("%s deletes %s", author, name)
+		m.deletes(author, name)
+		for key := range o.data {
+			delete(m.waiting, [2]string{name, key})
+		}
+		if m.waiting[[2]string{name, ""}] == "made" {
+			delete(m.waiting, [2]string{name, ""}) // it was never in Git, so there is nothing to take out of it
+		} else {
+			m.waiting[[2]string{name, ""}] = ""
+		}
+		m.edited[[2]string{name, ""}] = true
+		return
+	}
+	key, value := m.pick([]string{"a", "b", "c"}), m.value()
+	if o != nil && o.data[key] != "" && m.rnd.Intn(4) == 0 {
+		value = ""
+	}
+	var data values
+	if o != nil {
+		data = o.data
+	} else {
+		m.waiting[[2]string{name, ""}] = "made"
+		m.edited[[2]string{name, ""}] = true
+	}
+	if refusesPair(with(data, values{key: value})) {
+		if o == nil {
+			delete(m.waiting, [2]string{name, ""})
+		}
+		return
+	}
+	m.t.Logf("%s sets %s.%s to %q", author, name, key, value)
+	at := [2]string{name, key}
+	if _, waits := m.waiting[at]; !waits {
+		m.first[at] = data[key]
+	}
+	m.edits(author, name, values{key: value})
+	m.waiting[at] = value
+	if m.setBack[at] = value == m.first[at]; m.setBack[at] {
+		delete(m.waiting, at)
+	}
+	m.edited[[2]string{name, key}] = true
+}
+
+// push is a random change of one or two files by somebody else. Each file is one the API server takes by itself.
+func (m *folderApplyModel) push() {
+	docs := map[string]values{}
+	for range 1 + m.rnd.Intn(2) {
+		name := m.pick(m.names)
+		data, held := m.inGit(name)
+		if held && m.rnd.Intn(8) == 0 {
+			docs[name] = nil
+			m.edited[[2]string{name, ""}] = true // what becomes of it depends on who touched it
+			continue
+		}
+		key := m.pick([]string{"a", "b", "c"})
+		if refusesPair(data) {
+			key = "a" // an edit made the pair since: only a change of it is one the API server takes
+		}
+		next := with(data, values{key: m.value()})
+		for refusesPair(next) {
+			next = with(data, values{key: m.value()})
+		}
+		if !held {
+			m.edited[[2]string{name, ""}] = true
+		}
+		docs[name] = next
+	}
+	m.t.Logf("somebody pushes %v", docs)
+	m.pushes(docs)
+	for name, data := range docs {
+		for key, value := range data {
+			if value != "" {
+				m.pushed[[2]string{name, key}] = value
+			}
+		}
+	}
+	if m.rnd.Intn(3) > 0 {
+		m.look()
+	}
+	m.follow()
+}
+
+// written checks a write of the applier's: what it changes of an object is no edit that Git never had.
+func (m *folderApplyModel) written(name string, before, after *fakeObject) {
+	if before == nil {
+		_, waits := m.waiting[[2]string{name, ""}]
+		require.False(m.t, waits, "%s was deleted, and the applier made it again before Git knew", name)
+		return
+	}
+	for at, value := range m.waiting {
+		if at[0] != name || at[1] == "" {
+			continue
+		}
+		if before.data[at[1]] == value {
+			require.NotNil(m.t, after, "%s was deleted with the edit %s=%q", name, at[1], value)
+			require.Equal(m.t, value, after.data[at[1]], "the applier wrote over an edit of %s.%s", name, at[1])
+		}
+	}
+}
+
+// follow looks at every commit since the last time: the edits it has are in Git, and one of the worker makes no pair
+// that is refused.
+//
+//nolint:gocognit,cyclop // one random step, with what the model has to note of it
+func (m *folderApplyModel) follow() {
+	m.t.Helper()
+	dataAt := func(commit, name string) values {
+		listed := splitLines(gitIn(m.t, m.repoDir, "ls-tree", "--name-only", "-r", commit, "--", echoFile(name)))
+		if len(listed) == 0 {
+			return nil
+		}
+		content := gitIn(m.t, m.repoDir, "show", commit+":"+echoFile(name))
+		return documentsIn(m.t, map[string][]byte{name: []byte(content)})[name]
+	}
+	for _, commit := range splitLines(gitIn(m.t, m.repoDir, "rev-list", "--reverse", m.checked+"..main")) {
+		author := gitIn(m.t, m.repoDir, "log", "-1", "--format=%an", commit)
+		m.t.Logf("  commit %.7s by %s: one %v, two %v, three %v", commit, author, dataAt(commit, "one"),
+			dataAt(commit, "two"), dataAt(commit, "three"))
+		for _, name := range m.names {
+			data := dataAt(commit, name)
+			_, object := m.waiting[[2]string{name, ""}]
+			for at, value := range m.waiting {
+				switch {
+				case at[0] != name:
+				case at[1] == "" && (value == "") == (data == nil) &&
+					(value == "" || slices.Contains(m.authors, author)):
+					delete(m.waiting, at)
+				case at[1] != "" && data[at[1]] == value && (data != nil || value == ""):
+					delete(m.waiting, at)
+				}
+			}
+			_, a := m.waiting[[2]string{name, "a"}]
+			_, b := m.waiting[[2]string{name, "b"}]
+			if a || b || object || m.setBack[[2]string{name, "a"}] || m.setBack[[2]string{name, "b"}] {
+				continue // an edit of the pair follows in a commit of its own, over the value that was pushed
+			}
+			if author != "Outside" && refusesPair(data) && !refusesPair(dataAt(commit+"~1", name)) &&
+				(!m.failing || !m.afterFailure[name]) {
+				require.Fail(
+					m.t,
+					"a pair the API server refuses is in Git",
+					"%s: %v, in a commit by %s",
+					name,
+					data,
+					author,
+				)
+			}
+		}
+		m.checked = commit
+	}
+}
+
+// answerOne answers the request that is out, with whatever can happen in an apply.
+//
+//nolint:gocognit,cyclop // one random step, with what the model has to note of it
+func (m *folderApplyModel) answerOne(calm bool) bool {
+	m.t.Helper()
+	sent := m.requester.taken()
+	if len(sent) == 0 {
+		return false
+	}
+	require.Len(m.t, sent, 1)
+	if len(m.waiting) > 0 && sent[0].Reason == configv1alpha3.ApplyReasonForeignCommit {
+		m.reach["an edit waited while a push was applied"]++
+	}
+	m.forbidden = map[string]bool{}
+	if !calm && m.rnd.Intn(5) == 0 {
+		m.forbidden[m.pick(m.names)] = true
+	}
+	if !calm && m.rnd.Intn(2) == 0 {
+		m.between = func() {
+			m.between = nil
+			m.edit()
+			m.reach["an edit came between the dry run and the write"]++
+		}
+	}
+	m.applying, m.afterFailure = true, map[string]bool{}
+	res := m.applies(sent[0])
+	m.between, m.applying, m.failing = nil, false, res.Outcome == ApplyFailed
+	m.t.Logf("apply of %.7s (%s): %s, forbidden %v, kept %v, wrote %v", sent[0].Commit, sent[0].Reason, res.Outcome,
+		m.forbidden, res.Wrote.Kept, res.Wrote.Written)
+	for _, kept := range res.Wrote.Kept {
+		switch kept.Reason {
+		case protocol.KeptFieldsEdited:
+			m.reach["a field was kept"]++
+		case protocol.KeptRefused:
+			m.reach["a pair was refused"]++
+			for _, key := range []string{"a", "b", "c"} {
+				m.edited[[2]string{kept.Object.Name, key}] = true // the push to it is taken back
+			}
+		case protocol.KeptNotDeleted:
+			// A file of it that comes after this is a new one: what it holds is no change of a field that is gone.
+			for _, key := range []string{"a", "b", "c"} {
+				m.first[[2]string{kept.Object.Name, key}] = ""
+			}
+			for at, value := range m.waiting {
+				if at[0] == kept.Object.Name && at[1] != "" && value == "" {
+					delete(m.waiting, at)
+				}
+			}
+			m.reach["an object was kept"]++
+		case protocol.KeptDeleted, protocol.KeptRecreated:
+			m.reach["an object was kept"]++
+		}
+	}
+	if m.failing && len(res.Wrote.Written) > 0 {
+		m.reach["an apply failed halfway"]++
+	}
+	if calm || m.rnd.Intn(3) > 0 {
+		m.deliver()
+	} else if len(m.undelivered) > 0 {
+		m.reach["an event came after the answer"]++
+	}
+	sent[0].Report(res)
+	m.loop.endWake(0)
+	m.follow()
+	return true
+}
+
+func (m *folderApplyModel) step() {
+	m.t.Helper()
+	switch n := m.rnd.Intn(20); {
+	case n < 7:
+		m.edit()
+	case n < 10:
+		m.push()
+	case n < 14:
+		m.t.Logf("the worker sees %d events", len(m.undelivered))
+		m.deliver()
+	case n < 16:
+		m.t.Log("the windows close")
+		m.publishAny()
+		m.loop.endWake(0)
+	case n < 19:
+		m.answerOne(false)
+	default:
+		m.echoApplier().retryAt = time.Time{}
+		m.loop.endWake(0)
+	}
+	m.follow()
+}
+
+// correct has somebody push a value that fits, to each object whose file holds a pair the API server refuses. An apply
+// that failed can have put an edit beside a push, and nobody but a person can say which of the two goes.
+func (m *folderApplyModel) correct() {
+	m.t.Helper()
+	docs := map[string]values{}
+	for _, name := range m.names {
+		data, _ := m.inGit(name)
+		for ; refusesPair(data); docs[name] = data {
+			data = with(data, values{"a": m.value()})
+		}
+	}
+	if len(docs) > 0 {
+		m.t.Logf("somebody corrects %v", docs)
+		m.pushes(docs)
+		for name := range docs {
+			m.edited[[2]string{name, "a"}] = true
+		}
+	}
+}
+
+// settle lets everything that is left to do happen, without more trouble, and requires that it ends well.
+func (m *folderApplyModel) settle() {
+	m.t.Helper()
+	for quiet, round := 0, 0; quiet < 3; round++ {
+		require.Less(m.t, round, 60, "the worker and the applier never settle")
+		if round > 20 {
+			m.correct()
+		}
+		m.deliver()
+		if m.snapshotAsked {
+			m.t.Log("a fresh snapshot")
+			m.snapshot()
+			quiet = 0
+		}
+		m.look()
+		m.publishAny()
+		m.echoApplier().retryAt = time.Time{}
+		m.loop.endWake(0)
+		m.follow()
+		if m.answerOne(true) {
+			quiet = 0
+		} else {
+			quiet++
+		}
+	}
+	m.settled()
+	for at, value := range m.pushed {
+		if !m.edited[at] && !m.edited[[2]string{at[0], ""}] {
+			require.Equal(m.t, value, m.objects[at[0]].data[at[1]], "a push to %s.%s is lost", at[0], at[1])
+		}
+	}
+	m.pushed, m.edited = map[[2]string]string{}, map[[2]string]bool{}
+	m.waiting, m.setBack, m.afterFailure = map[[2]string]string{}, map[[2]string]bool{}, map[string]bool{}
+}
+
+// TestWindowModel_FolderApplyLosesNoEditAndNoPush runs random edits, pushes and applies through a worker.
+func TestWindowModel_FolderApplyLosesNoEditAndNoPush(t *testing.T) {
+	// An apply fails halfway in about one seed of twenty, and seed 28 is the first.
+	const defaultSeeds = 28
+	seeds, steps := envInt("WINDOW_MODEL_SEEDS", defaultSeeds), envInt("WINDOW_MODEL_STEPS", 60)
+	if testing.Short() {
+		seeds = 2
+	}
+	first := int64(1)
+	if seed := envInt("WINDOW_MODEL_SEED", 0); seed > 0 {
+		first, seeds = int64(seed), 1
+	}
+	reach := map[string]int{}
+	for seed := first; seed < first+int64(seeds); seed++ {
+		t.Run("seed-"+strconv.FormatInt(seed, 10), func(t *testing.T) {
+			m := newFolderApplyModel(t, seed)
+			for i := range steps {
+				m.step()
+				if i%15 == 14 {
+					m.settle()
+				}
+			}
+			m.settle()
+			for what, n := range m.reach {
+				reach[what] += n
+			}
+		})
+	}
+	for _, what := range folderApplyFloors {
+		t.Logf("reached %d times: %s", reach[what], what)
+	}
+	if t.Failed() || seeds < defaultSeeds || steps < 60 {
+		return
+	}
+	for _, what := range folderApplyFloors {
+		assert.Positive(t, reach[what], "the search never reached: %s", what)
 	}
 }

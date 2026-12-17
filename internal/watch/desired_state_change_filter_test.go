@@ -122,7 +122,7 @@ func TestDesiredStateChangeFilter_Contract(t *testing.T) {
 	t.Run("an accepted empty snapshot clears every baseline", func(t *testing.T) {
 		f := newDesiredStateChangeFilter()
 		require.True(t, offer(f, filterObject("a", "1", "X"), create))
-		f.adopt(snapshotFromList(configmapsGVR, &unstructured.UnstructuredList{}).baselines)
+		f.adopt(snapshotFromList(configmapsGVR, &unstructured.UnstructuredList{}, false).baselines)
 		assert.True(t, offer(f, filterObject("a", "2", "X"), update))
 		assert.False(t, offer(f, filterObject("a", "3", "X"), update), "and records again afterwards")
 	})

@@ -3,6 +3,7 @@
 package fieldmerge
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -487,6 +488,38 @@ func TestKept_NamesWhatTheClusterNeverHeld(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, Kept(fromYAML(t, tc.merged), fromYAML(t, tc.live), podDeclaration()))
+		})
+	}
+}
+
+// An edit is taken out of an object that somebody else changed since: what they added beside it stays, also in a map or
+// an item's map that was not there before the edit.
+func TestApply_WithTheVersionBeforeTakesAnEditOut(t *testing.T) {
+	keyed := &Declaration{Fields: map[string]*Declaration{"containers": {List: ListKeyed, Keys: []Key{{Name: "name"}}}}}
+	for name, tc := range map[string]struct{ before, edited, now, want string }{
+		"a field of a new map": {`{}`, `{"data":{"a":"2"}}`, `{"data":{"a":"2","b":"9"}}`, `{"data":{"b":"9"}}`},
+		"all of a new map":     {`{}`, `{"data":{"a":"2"}}`, `{"data":{"a":"2"},"x":1}`, `{"x":1}`},
+		"a changed field":      {`{"data":{"a":"1"}}`, `{"data":{"a":"2"}}`, `{"data":{"a":"2","b":"9"}}`, `{"data":{"a":"1","b":"9"}}`},
+		"a removed field":      {`{"data":{"a":"1"}}`, `{"data":{}}`, `{"data":{"b":"9"}}`, `{"data":{"a":"1","b":"9"}}`},
+		"a map in an item": {
+			`{"containers":[{"name":"web"}]}`,
+			`{"containers":[{"name":"web","resources":{"limits":"1"}}]}`,
+			`{"containers":[{"name":"web","resources":{"limits":"1","requests":"9"}},{"name":"new"}]}`,
+			`{"containers":[{"name":"web","resources":{"requests":"9"}},{"name":"new"}]}`,
+		},
+		"an added item": {
+			`{"containers":[{"name":"web"}]}`, `{"containers":[{"name":"web"},{"name":"mine"}]}`,
+			`{"containers":[{"name":"web","image":"9"},{"name":"mine"}]}`, `{"containers":[{"name":"web","image":"9"}]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			object := func(raw string) map[string]any {
+				out := map[string]any{}
+				require.NoError(t, json.Unmarshal([]byte(raw), &out))
+				return out
+			}
+			got := Diff(object(tc.before), object(tc.edited), keyed).Apply(object(tc.before), object(tc.now))
+			require.Equal(t, object(tc.want), got)
 		})
 	}
 }

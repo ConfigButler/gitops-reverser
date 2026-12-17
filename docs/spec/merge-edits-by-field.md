@@ -1,6 +1,8 @@
 # An edit writes the fields it changed, not the whole object
 
-> **spec**: current behavior. The code depends on this page; change one, change the other. Code: [`fieldmerge`](../../internal/fieldmerge/change.go),
+> **spec**: current behavior. The code depends on this page; change one, change the other. Code: [`fieldmerge`](../../internal/fieldmerge/change.go);
+> for folder-apply [`cluster_versions.go`](../../internal/git/cluster_versions.go) and
+> [`applier_push.go`](../../internal/git/applier_push.go); for Flux and Argo CD
 > [`object_versions.go`](../../internal/git/object_versions.go), [`object_edit.go`](../../internal/git/object_edit.go)
 > and [`merged_objects.go`](../../internal/git/merged_objects.go). Index: [`../INDEX.md`](../INDEX.md)
 
@@ -26,6 +28,57 @@ It holds when three things are true:
 
 Without the first two, the whole object is written, and a change can still be lost:
 [the full list](#when-the-whole-object-is-still-written).
+
+**folder-apply promises more:** an edit is never written over, and the merge with a push happens in the cluster instead
+of in Git. [Its part of this page](#in-a-folder-that-folder-apply-applies) comes first. What follows it is for Flux and
+Argo CD, but the rules for [maps](#fields-and-maps) and [lists](#lists), which are the same.
+
+## In a folder that folder-apply applies
+
+**Apply first, then push.** Somebody pushes `b9` while Alice's `a2` waits for its commit:
+
+1. GitOps Reverser asks folder-apply to apply the push, and pushes nothing until the answer is in.
+2. folder-apply puts `b9` in the live object, which holds `a2`, and the API server accepts the two together.
+3. Alice's commit follows, with `a2` alone. Git holds what the cluster runs.
+
+For this, the branch worker keeps two versions of each object: what the cluster has, whole, and, while an edit waits, what
+Git had too. **The difference between the two is what a commit writes, and what folder-apply takes for an edit.**
+
+| What happens | What Git had too is then |
+|---|---|
+| An edit | The same as before |
+| A write of folder-apply | The version it wrote, with the edits that still wait set back |
+| A push that lost a field to an edit | That version with the push in it: Git has the push, and the edit is the difference |
+| A commit of an edit is pushed | The same with the edit in it |
+
+So an edit that is set back before its commit is no edit, and gets no commit. And an apply that failed halfway loses
+nothing: a newer push wins from the older one, and an edit wins from both.
+
+When the cluster differs from Git and no edit is on its way to say so, the worker asks for a fresh snapshot of the
+`GitTarget`. That takes several pushes and edits of one object at the same time.
+
+### What folder-apply can still write over
+
+Git's version is written, over any edit that is not in Git:
+
+- **A type or namespace that no `WatchRule` watches,** and an object that only a label selector can pick and nobody saw
+  yet. No edit of those would reach Git.
+- **The file and the watch use another `apiVersion`.** The two versions cannot be compared.
+- **The folder did not build before the push,** so nobody can tell what the push changed.
+- **The `FolderApplier` gets another `targetNamespace` or `path`.** The waiting edits are pushed first. One that is made
+  during that apply can be lost: the log says `An edit may be lost`, and `apply_edits_possibly_lost_total` counts it.
+- **A refused edit, when `spec.onRefusal` is `Reapply`:** that is what it asks for. Every edit of the refused commit goes.
+
+### When Git holds what no API server saw together
+
+- **After an apply that failed,** edits go to Git beside a push that was not applied. The next apply is tried after 2
+  seconds, and then after longer.
+- **When two edits wait in two commits** and the push changed the field of the second: until that one is in, Git holds
+  the pushed value beside the first edit.
+- **When GitOps Reverser stops** while a push waits for its apply, the edits go out first.
+
+After a restart, GitOps Reverser does not know which commit was applied last. Edits stay all the same. An object of a type
+that is not watched, and whose file left Git meanwhile, is not deleted.
 
 ## Design choices and limits
 
@@ -299,7 +352,8 @@ to survive a restart. That belongs to the work on [restarts](../architecture.md#
   plain field is not put back.
 - **Setting the old value on purpose is not seen.** If Bob finds `a1` and saves `a1`, nothing changed for Kubernetes.
   Git keeps `a2`, and the `Repair` brings it back.
-- **An apply that keeps failing.** Snapshots wait for it for 5 minutes at most. Then one is used anyway, and
+- **An apply that keeps failing.** With every applier, snapshots wait for it for 5 minutes at most. Then one is used
+  anyway, and
   it writes whole objects. That undoes the pushes that were not applied, also the good ones.
 - **Memory.** The version before is kept for every object in a folder that is applied back. For 5,000 small
   `Deployment`s that is 3.5 MiB as JSON and 28 MiB as Go objects, so it is kept as JSON. An encrypted type is not kept.
@@ -318,17 +372,13 @@ to survive a restart. That belongs to the work on [restarts](../architecture.md#
   for each use case on this page, and check what Git holds and what each commit changed.
 - [`window_model_test.go`](../../internal/git/window_model_test.go) compares the worker with an independent model over
   random inputs.
-- [The folder-apply e2e](../../test/e2e/folder_apply_e2e_test.go) has a real API server refuse a merged
+- [`applier_push_test.go`](../../internal/git/applier_push_test.go) has a test for each use case with folder-apply, and
+  [`window_model_test.go`](../../internal/git/window_model_test.go) runs random edits, pushes and applies that fail, and
+  requires that no edit and no push is lost.
+- [The folder-apply e2e](../../test/e2e/folder_apply_e2e_test.go) has a real API server refuse a push and an edit of a
   `HorizontalPodAutoscaler`, and [the kcp e2e](../../test/e2e/source_cluster_e2e_test.go) pushes and edits one object with
   Flux applying.
 
 `structured-merge-diff` reads the declarations, and the merge itself is our own. As a merge the library does not follow
 the rules on this page: it does not see a new order, it puts every new item last, and one field that the schema does not
 know stops the merge of the whole object.
-
-## Considered: folder-apply skips an object that changed
-
-An earlier version of this page had folder-apply leave an object alone when it changed since the apply was asked for. It
-keeps an edit from disappearing for a moment in the cluster. But it works only with folder-apply, and a push to
-the same object is still lost. With the merge, the edit stays in Git and the `Repair` brings it back, so this is a
-possible refinement for later.

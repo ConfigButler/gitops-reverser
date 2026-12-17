@@ -20,7 +20,7 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 	state.folder = &requestFolder{path: echoTarget}
 
 	tip := f.worker.inbox.lastTip()
-	files := f.loop.requestFiles(state, tip)
+	files := f.loop.requestFiles(state, tip, nil)
 	require.NoError(t, files.Err)
 	assert.Equal(t, echoTarget, files.Path)
 	assert.Equal(t, echoDocument("x", "x1"), string(files.Files[echoFile("x")]))
@@ -30,7 +30,7 @@ func TestRequestFiles_AreTheFolderOfTheCommitTheRequestNames(t *testing.T) {
 	}
 
 	f.pushFromOutside("x", "x2")
-	assert.Equal(t, echoDocument("x", "x1"), string(f.loop.requestFiles(state, tip).Files[echoFile("x")]),
+	assert.Equal(t, echoDocument("x", "x1"), string(f.loop.requestFiles(state, tip, nil).Files[echoFile("x")]),
 		"the commit's content, whatever came after it")
 }
 
@@ -65,7 +65,7 @@ func TestRequestFiles_WaitForTheClaimToPublishItsFolder(t *testing.T) {
 	f, _ := reportFixture(t, "files-folder-unknown")
 	state := f.echoApplier()
 	state.folder = nil
-	files := f.loop.requestFiles(state, f.worker.inbox.lastTip())
+	files := f.loop.requestFiles(state, f.worker.inbox.lastTip(), nil)
 	require.ErrorIs(t, files.Err, errFolderNotPublished)
 }
 

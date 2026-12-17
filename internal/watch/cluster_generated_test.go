@@ -50,7 +50,7 @@ func TestSnapshotFromList_LeavesOutTheRootCAConfigMap(t *testing.T) {
 	rootCA.SetUID("root-ca-uid")
 	list := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*demo, *rootCA}}
 
-	snapshot := snapshotFromList(configmapsGVR, list)
+	snapshot := snapshotFromList(configmapsGVR, list, false)
 
 	require.Len(t, snapshot.desired, 1)
 	assert.Equal(t, "demo", snapshot.desired[0].Resource.Name)

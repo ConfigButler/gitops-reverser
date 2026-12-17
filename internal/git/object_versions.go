@@ -91,9 +91,9 @@ func (l *branchWorkerEventLoop) noteVersion(event *Event) {
 }
 
 // keepsVersions reports whether an event's object is written by field: an applier applies its folder, and its document
-// is not encrypted.
+// is not encrypted. folder-apply merges a push itself, so what is kept for it is something else (cluster_versions.go).
 func (l *branchWorkerEventLoop) keepsVersions(event Event) bool {
-	return l.appliedTarget(event) && !l.w.contentWriter.isSensitiveIdentifier(event.Identifier)
+	return l.appliedTarget(event) && !l.follows(event) && !l.w.contentWriter.isSensitiveIdentifier(event.Identifier)
 }
 
 func (l *branchWorkerEventLoop) recordVersion(

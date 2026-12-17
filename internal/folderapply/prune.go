@@ -105,8 +105,8 @@ func (r *run) gone(ctx context.Context, e InventoryEntry) (bool, error) {
 // pruneOne deletes one candidate if every check holds, and reports whether to keep it in the
 // inventory for another try. An object that was edited since the version that Git had is kept.
 func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry) (bool, error) {
-	if reason := neverPruned(e); reason != "" {
-		r.skipPrune(e, reason)
+	if left, reason := neverPruned(e); reason != "" {
+		r.skipPrune(e, left, reason)
 		return false, nil
 	}
 	c, _ := rec.push.removes(e)
@@ -124,8 +124,8 @@ func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry) (bo
 		case err != nil:
 			return true, fmt.Errorf("%s: read before prune: %w", e.ref(), err)
 		}
-		if reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
-			r.skipPrune(e, reason)
+		if left, reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
+			r.skipPrune(e, left, reason)
 			return false, nil
 		}
 		if c != nil {
@@ -133,7 +133,7 @@ func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry) (bo
 			case err != nil:
 				return true, fmt.Errorf("%s: compare before prune: %w", e.ref(), err)
 			case edited:
-				r.skipPrune(e, "edited since the version that Git had: not deleted")
+				r.logNotPruned(e, "edited since the version that Git had: not deleted") // counted once the run succeeds
 				rec.push.kept = append(rec.push.kept, protocol.Kept{Object: *e.ref(), Reason: protocol.KeptNotDeleted})
 				return true, nil
 			}
@@ -173,50 +173,58 @@ func (r *run) deleteAt(ctx context.Context, e InventoryEntry, live *unstructured
 		if isSecret(live) || r.cfg.Decryption != nil { // the inventory does not say what was decrypted
 			err = withhold(err)
 		}
+		r.metrics.left(notDeletedRefused)
 		return false, fmt.Errorf("%s: delete: %w", e.ref(), err)
 	}
 }
 
-func (r *run) skipPrune(e InventoryEntry, reason string) {
+// skipPrune counts and logs an object that left the folder for good and is not deleted.
+func (r *run) skipPrune(e InventoryEntry, left notDeletedReason, reason string) {
+	r.metrics.left(left)
+	r.logNotPruned(e, reason)
+}
+
+func (r *run) logNotPruned(e InventoryEntry, reason string) {
 	ctrl.Log.WithName("folder-apply").Info("not pruned", "folderApplier", r.cfg.Owner, "object", e.ref().String(),
 		"reason", reason)
 }
 
 // neverPruned says why an entry is not deleted whatever the cluster holds, or "".
-func neverPruned(e InventoryEntry) string {
+func neverPruned(e InventoryEntry) (notDeletedReason, string) {
 	if e.UID == "" {
-		return "never answered with a uid: not deleted"
+		return notDeletedOtherOwner, "never answered with a uid: not deleted"
 	}
 	gv, err := schema.ParseGroupVersion(e.APIVersion)
 	if err != nil {
-		return fmt.Sprintf("apiVersion: %v", err)
+		return notDeletedProtected, fmt.Sprintf("apiVersion: %v", err)
 	}
 	if (gv.Group == "" && e.Kind == "Namespace") ||
 		(gv.Group == "apiextensions.k8s.io" && e.Kind == "CustomResourceDefinition") {
-		return "a Namespace or a CustomResourceDefinition is never pruned: left behind"
+		return notDeletedProtected, "a Namespace or a CustomResourceDefinition is never pruned: left behind"
 	}
-	return ""
+	return "", ""
 }
 
 var errPruneUnsettled = errors.New("the object kept changing between the check and the delete")
 
 // refusePrune says why owner must not delete the live object, or "" when it may.
-func refusePrune(owner string, e InventoryEntry, live *unstructured.Unstructured) string {
+func refusePrune(owner string, e InventoryEntry, live *unstructured.Unstructured) (notDeletedReason,
+	string) {
 	switch {
 	case string(live.GetUID()) != e.UID:
-		return "recreated by someone else under the same name: not deleted"
+		return notDeletedOtherOwner, "recreated by someone else under the same name: not deleted"
 	case live.GetDeletionTimestamp() != nil:
-		return ""
+		return "", ""
 	case live.GetAnnotations()[protocol.OwnerAnnotation] != owner:
 		// Taken over, or let go by removing the annotation.
-		return fmt.Sprintf("no longer this FolderApplier's (%s: %q): not deleted",
+		return notDeletedOtherOwner, fmt.Sprintf("no longer this FolderApplier's (%s: %q): not deleted",
 			protocol.OwnerAnnotation, live.GetAnnotations()[protocol.OwnerAnnotation])
 	case live.GetAnnotations()[PruneDisabledAnnotation] == "disabled":
-		return "annotated " + PruneDisabledAnnotation + ": disabled"
+		return notDeletedProtected, "annotated " + PruneDisabledAnnotation + ": disabled"
 	case reconcileDisabled(live):
-		return "annotated " + ReconcileAnnotation + ": disabled"
+		return notDeletedProtected, "annotated " + ReconcileAnnotation + ": disabled"
 	case live.GetLabels()[fluxOwnerLabel] != "" || live.GetAnnotations()[argoTrackingIDKey] != "":
-		return "carries another applier's marks: not deleted"
+		return notDeletedOtherOwner, "carries another applier's marks: not deleted"
 	}
-	return ""
+	return "", ""
 }

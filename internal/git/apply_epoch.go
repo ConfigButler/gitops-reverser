@@ -97,6 +97,7 @@ func (l *branchWorkerEventLoop) publishApplyState() {
 // snapshot is stale (snapshotStale), in which case it is discarded and asked for again.
 func (l *branchWorkerEventLoop) handleResyncRequest(req *ResyncRequest) {
 	l.noteSnapshot(req)
+	l.noteFollowed(req)
 	if reason := l.snapshotStale(req); reason != "" {
 		l.discardSnapshot(req, reason)
 		return
@@ -124,11 +125,18 @@ func (l *branchWorkerEventLoop) snapshotStale(req *ResyncRequest) string {
 // not its collection's initial one, and the GitTarget's snapshots have not been held for
 // snapshotHoldLimit already. A snapshot let through by the limit is logged and counted as used.
 //
+// So is the first one of a collection since its GitTarget named a FolderApplyClaim: no apply is asked for before it is in
+// Git (barrierHold).
+//
 // The snapshot of a GitTarget whose folder the barrier waits for (missingFolders) is used too: the
 // branch holds nothing of that folder for an apply to put on the cluster first, and the apply held
 // for the folder would wait on the snapshot.
 func (l *branchWorkerEventLoop) snapshotsWait(req *ResyncRequest) bool {
 	if len(l.appliers) == 0 || req.Initial ||
+		l.lacksBaseline(
+			itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace),
+			req.refusalCollection(),
+		) ||
 		l.awaitingFolders[itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)] {
 		return false
 	}
@@ -230,7 +238,7 @@ func (l *branchWorkerEventLoop) initialSnapshotsPublished(ref itypes.ResourceRef
 		return false
 	}
 	for i := range l.pendingWrites {
-		if write := &l.pendingWrites[i]; write.Kind == PendingWriteResync &&
+		if write := &l.pendingWrites[i]; write.Kind == PendingWriteResync && !write.putsBack &&
 			write.GitTargetNamespace+"/"+write.GitTargetName == key {
 			return false
 		}

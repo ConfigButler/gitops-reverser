@@ -5,11 +5,13 @@ package applier
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -422,5 +424,66 @@ func TestFolderApply_AnAnswerNotInYetIsAnApplyThatRuns(t *testing.T) {
 	case <-started.answered():
 	case <-time.After(5 * time.Second):
 		t.Fatal("an abandoned answer is still read")
+	}
+}
+
+// What the worker says of a push goes to the applier as it is. Null is a request that does not say, and an empty object
+// is a push that changed nothing.
+func TestFolderApply_RequestSaysWhatThePushChanged(t *testing.T) {
+	for name, before := range map[string]map[string][]byte{
+		"a push": {"apps/web/a.yaml": []byte("old"), "apps/web/new.yaml": nil}, "nobody pushed": {}, "not said": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, stub := newApplierFixture(t)
+			files := webFiles()
+			files.Before = before
+			files.Known = []json.RawMessage{[]byte(`{"kind":"ConfigMap"}`)}
+			files.Reapply = []protocol.ObjectRef{{APIVersion: "v1", Kind: "ConfigMap", Name: "web"}}
+			_, err := w.Request(context.Background(), applierRef,
+				Ask{Want: want(), Commit: "c1", Token: "t", Files: files})
+			require.NoError(t, err)
+			require.Len(t, stub.applied, 1)
+			assert.Equal(t, before, stub.applied[0].Before)
+			assert.Equal(t, files.Known, stub.applied[0].Known)
+			assert.Equal(t, files.Reapply, stub.applied[0].Reapply)
+		})
+	}
+}
+
+// The files were read while the applier put its objects in another namespace: what they say of the push is then wrong.
+func TestFolderApply_RequestSendsNoFilesReadForAnotherTargetNamespace(t *testing.T) {
+	w, stub := newApplierFixture(t)
+	stub.set(func(s *stubApplier) { s.describe.TargetNamespace = "shop" })
+	_, err := w.Request(
+		context.Background(),
+		applierRef,
+		Ask{Want: want(), Commit: "c1", Token: "t", Files: webFiles()},
+	)
+	require.ErrorContains(t, err, "spec.targetNamespace changed")
+	assert.Empty(t, stub.applied)
+}
+
+// The applier would refuse it every time, so it is not sent. It ends as an apply that failed, which the claim shows.
+func TestFolderApply_ARequestThatIsTooLargeIsNotSentAndSaysSoAsAFailedApply(t *testing.T) {
+	large := webFiles()
+	large.Known = []json.RawMessage{[]byte(`"` + strings.Repeat("a", protocol.MaxRequestBytes) + `"`)}
+	for name, files := range map[string]*git.RequestFiles{
+		"the request": large,
+		"its files":   {Err: fmt.Errorf("%w: the files of the build hold more than 5 bytes", git.ErrRequestTooLarge)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, stub := newApplierFixture(t)
+			recorded := false
+			started, err := w.Request(context.Background(), applierRef, Ask{Want: want(), Commit: "c1", Token: "t",
+				Files: files, Record: func(context.Context) error { recorded = true; return nil }})
+			require.NoError(t, err)
+			assert.True(t, recorded, "the claim shows only an operation it holds")
+			progress := progressOf(t, w, &started)
+			assert.Equal(t, git.ApplyFailed, progress.Outcome)
+			assert.Equal(t, string(protocol.CauseTooLarge), progress.Cause)
+			assert.Contains(t, progress.Message, "the folder is too large")
+			assert.Contains(t, progress.Message, "Split the folder")
+			assert.Empty(t, stub.applied)
+		})
 	}
 }

@@ -161,7 +161,7 @@ func TestProcess_ServesAFolderApplierAndAppliesTheRequestsFiles(t *testing.T) {
 	require.Equal(t, string(cm.UID), da.Status.Inventory[0].UID)
 	require.NotNil(t, meta.FindStatusCondition(da.Status.Conditions, ConditionReady), "conditions kept")
 
-	require.Equal(t, []protocol.Write{{UID: string(cm.UID), Version: cm.ResourceVersion}}, run.Written)
+	require.Equal(t, []protocol.Write{writeOf("ConfigMap", &cm)}, run.Written)
 	resp, again := p.call(t, http.MethodGet, key, "/runs/run-1", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.JSONEq(t, string(body), string(again), "runs/{id} is the same answer")

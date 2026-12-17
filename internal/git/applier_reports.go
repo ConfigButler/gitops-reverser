@@ -4,6 +4,7 @@ package git
 
 import (
 	"slices"
+	"time"
 
 	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
@@ -20,11 +21,12 @@ import (
 // applier's, and every other one is an edit. Nothing is pushed while an apply runs (apply_hold.go), so an
 // edit that is held is mirrored no later than it would be anyway. Nothing is held after that.
 
-// AppliedWrites is what an apply wrote, as the applier says: the versions it made, and the uids of the objects
-// it deleted.
+// AppliedWrites is what an apply did, as the applier says: the versions it made, the uids of the objects it deleted,
+// and the objects where an edit won from the push.
 type AppliedWrites struct {
 	Written []protocol.Write
 	Deleted []string
+	Kept    []protocol.Kept
 }
 
 // reportedWrites is what one applier said it wrote, and the live events held while it applies. The loop's alone.
@@ -37,6 +39,35 @@ type reportedWrites struct {
 	// deleted are the listed deletions whose event has not arrived, by uid. Every version of such an object is
 	// the applier's: a finalizer that is removed makes another one.
 	deleted map[string]bool
+	// applied is the commit the cluster was made of last, nil when no apply succeeded (applier_push.go).
+	applied *appliedTree
+	// followed are the uids of those of written and deleted that GitOps Reverser follows, whose events will come, and
+	// awaitUntil is how long the next apply waits for them.
+	followed   map[string]bool
+	awaitUntil time.Time
+}
+
+// awaitWrites is how long an apply waits for the events of what the last one wrote. An event can wait for its audit
+// fact, and one that was lost with its watch never comes.
+const awaitWrites = 10 * time.Second
+
+// awaits reports whether an event of what the last apply wrote has not come. Until then that write would look like an
+// edit to the next apply, and win from a newer push.
+func (r *reportedWrites) awaits(now time.Time) bool {
+	if r == nil || !now.Before(r.awaitUntil) {
+		return false
+	}
+	for uid := range r.followed {
+		if r.deleted[uid] || len(r.written[uid]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// lists reports whether the applier listed the version an event carries.
+func (r *reportedWrites) lists(event Event) bool {
+	return r.deleted[event.UID] || r.written[event.UID][event.ResourceVersion]
 }
 
 // add takes what an apply wrote.
@@ -59,7 +90,7 @@ func (r *reportedWrites) add(wrote AppliedWrites) {
 func (r *reportedWrites) wrote(event Event) bool {
 	uid := event.UID
 	gone := event.Operation == string(itypes.OperationDelete)
-	listed := r.deleted[uid] || r.written[uid][event.ResourceVersion]
+	listed := r.lists(event)
 	switch {
 	case gone: // the last event of the object
 		delete(r.deleted, uid)
@@ -105,23 +136,31 @@ func (l *branchWorkerEventLoop) takeReported(event Event) bool {
 		state.reports.held = append(state.reports.held, event)
 		return true
 	case state.reports.wrote(event):
-		l.applierWrote(event, []*applierState{state})
+		l.notMirrored(event)
 		return true
 	}
 	return false
+}
+
+// notMirrored records a live event as the applier's write.
+func (l *branchWorkerEventLoop) notMirrored(event Event) {
+	l.w.Log.V(1).Info("Not mirrored: the applier wrote it", "branch", l.w.Branch,
+		"object", event.Identifier.String(), "author", event.UserInfo.Username)
+	l.applied(event)
 }
 
 // takeAnswer takes what an apply that ended wrote, and decides the events held meanwhile.
 func (l *branchWorkerEventLoop) takeAnswer(state *applierState, res ApplyResult) {
 	if state.reports != nil {
 		state.reports.add(res.Wrote)
+		state.reports.followed = l.followedOf(state, res.Wrote)
+		state.reports.awaitUntil = time.Now().Add(awaitWrites)
 		l.decideHeld(state)
 	}
 }
 
 // decideHeld ends the hold of an applier's events, and decides each, in the order they came: the applier's
-// write is not mirrored, and asks for a Repair when it wrote over an open edit; an edit reaches the commit
-// window, as it would have when it came.
+// write is not mirrored, and an edit reaches the commit window, as it would have when it came.
 func (l *branchWorkerEventLoop) decideHeld(state *applierState) {
 	if !state.holdsEvents() {
 		return
@@ -134,12 +173,26 @@ func (l *branchWorkerEventLoop) decideHeld(state *applierState) {
 	for _, event := range held {
 		switch {
 		case state.reports.wrote(event):
-			l.applierWrote(event, []*applierState{state})
-		case !l.decideAuthor(event, l.writersOf(event)):
+			l.notMirrored(event)
+		case !l.notAnEdit(event):
 			l.mirrorEdit(event)
 		}
 	}
 	l.registerWaitingSaves()
+}
+
+// notAnEdit records and drops an event of a folder that folder-apply applies that is no edit: another applier on the
+// branch wrote it, or it only changed what Git never holds.
+func (l *branchWorkerEventLoop) notAnEdit(event Event) bool {
+	switch {
+	case len(l.writersOf(event)) > 0:
+		l.notMirrored(event)
+	case event.VersionOnly:
+		l.edited(event)
+	default:
+		return false
+	}
+	return true
 }
 
 // mirrorEdit has a live event that is known to be an edit reach the commit window.

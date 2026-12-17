@@ -128,24 +128,6 @@ func TestAppliedWrites_AnUnlistedWriteOfWhatGitHoldsMakesNoCommit(t *testing.T) 
 	assert.Equal(t, before, gitIn(t, f.repoDir, "rev-parse", "main"))
 }
 
-// Somebody edits y during an apply, and the apply writes the older value over it. Git gets the edit and not the older
-// value, and a Repair asks for an apply of the commit that holds the edit.
-func TestAppliedWrites_AnEditTheApplyRevertedIsRepaired(t *testing.T) {
-	f, requester := reportFixture(t, "applied-repair")
-	req := startApply(t, f, requester)
-	f.writeWindow(reported("y", "edited", alice, "uid-y", "12"), reported("y", "y1", applierUser, "uid-y", "13"))
-	answered(f, req, ApplySucceeded, protocol.Write{UID: "uid-y", Version: "13"})
-	f.loop.endWake(0)
-	f.publishAny()
-	assert.Equal(t, echoDocument("y", "edited"), f.onMain(echoFile("y")))
-
-	f.loop.endWake(0)
-	sent := requester.taken()
-	require.Len(t, sent, 1)
-	assert.Equal(t, configv1alpha3.ApplyReasonRepair, sent[0].Reason)
-	assert.Equal(t, gitIn(t, f.repoDir, "rev-parse", "main"), sent[0].Commit)
-}
-
 // What the applier pruned is not deleted from Git a second time, nor is a version a finalizer's removal makes.
 func TestAppliedWrites_ADeletionTheAnswerListsIsNotMirrored(t *testing.T) {
 	f, requester := reportFixture(t, "applied-delete")

@@ -126,8 +126,9 @@ The files are as Git holds them: an encrypted file is sent encrypted, and the ap
 #### What the push changed
 
 Two more fields say what the push changed. folder-apply then puts only that in the objects as they are in the
-cluster, so an edit made through the Kubernetes API is never written over. **The operator does not send them yet**
-([the plan](merge-while-applying-plan.md)). A request without `before` writes every object as `files` has it.
+cluster, so an edit made through the Kubernetes API is never written over
+([how the operator makes them](../spec/merge-edits-by-field.md#in-a-folder-that-folder-apply-applies)). A request without
+`before` writes every object as `files` has it.
 
 ```json
 {
@@ -151,10 +152,15 @@ cluster, so an edit made through the Kubernetes API is never written over. **The
 | An object of the push | Its entry in `known` | What folder-apply does |
 | --- | --- | --- |
 | GitOps Reverser follows it, and Git had it | The whole version | Merges the push into the object |
-| GitOps Reverser follows it, and Git did not have it | `apiVersion`, `kind`, namespace and name | Creates it, or merges it into one that somebody made meanwhile |
+| GitOps Reverser follows it, and Git did not have it | `apiVersion`, `kind`, namespace and name, and the `uid` of one that it saw in the cluster | Creates it, or merges it into one that somebody made meanwhile. One it saw that is gone stays gone |
 | It is encrypted in Git, or a `Secret` | The same, with the `uid`. It may also be left out | Merges, with the decrypted file from `before` as the last version. An entry with the whole version goes before that |
 | Its file has another `apiVersion` than the watch | The whole version, which is not used | Writes it as `files` has it: the two versions cannot be compared |
 | GitOps Reverser does not follow it | None | Writes it as `files` has it: no edit of it would reach Git |
+
+A third field, `reapply`, lists objects by `apiVersion`, `kind`, `namespace` and `name` that are written as `files` has
+them, whatever the push did. They are edits that GitOps Reverser refused, in a `GitTarget` with
+[`onRefusal: Reapply`](../configuration.md#reverting-a-refused-edit-speconrefusal). `before` cannot say this: without the
+object's file, a folder with a kustomization does not build.
 
 **An object that the push did not change is not written,** whatever the cluster holds. The one exception is an object
 without the name of a `FolderApplier`, such as one that somebody made through the API. It gets that annotation and
@@ -177,7 +183,10 @@ the run has ended:
   "id": "2026-12-15T10:07:40.12Z",
   "commit": "c0ffee1",
   "phase": "Succeeded",
-  "written": [{"uid": "6d0c…", "version": "48230"}],
+  "written": [{
+    "object": {"apiVersion": "apps/v1", "kind": "Deployment", "namespace": "shop", "name": "web"},
+    "uid": "6d0c…", "version": "48230"
+  }],
   "deleted": ["91ab…"]
 }
 ```
@@ -187,7 +196,7 @@ the run has ended:
 | `phase` | `Succeeded` or `Failed`. `runs/{id}` also answers `Running`, and `Interrupted` for a run the applier stopped in |
 | `cause`, `reason` | Why it failed, [as a code](#why-a-run-failed) and in words: at most 4 KiB, with no decrypted value |
 | `ownedByAnother` | The objects another `FolderApplier` applies, each with its `owner` |
-| `written` | The versions the run made, each as the object's `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
+| `written` | The versions the run made, each as the object, its `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
 | `deleted` | The `uid` of each object it deleted |
 | `kept` | The objects where an edit won from the push, each with a `reason` and, for `FieldsEdited`, the `fields`. Only for a request with `before`. Each run of one push names them again |
 
@@ -197,6 +206,7 @@ the run has ended:
 | `Deleted` | The push changed an object that was deleted in the cluster. It stays deleted |
 | `Recreated` | The push changed an object that was deleted and made again. It stays as it is |
 | `NotDeleted` | The push deleted an object that was edited. It is still there, and stays in the inventory |
+| `Refused` | The API server, or an admission webhook, refused the push to an object that was edited. The run failed, and `fields` are those of the push. The operator takes the push to it back. The dry run asks about every object of a stage, so all of them are named |
 
 No value is in `kept`, and for an object that can hold a decrypted value no item of a list is named.
 

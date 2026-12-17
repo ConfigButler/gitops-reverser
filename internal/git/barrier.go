@@ -43,7 +43,39 @@ func (l *branchWorkerEventLoop) barrierHold(state *applierState) string {
 		if !l.initialSnapshotsPublished(target.ref) {
 			return fmt.Sprintf("a snapshot of GitTarget %s is not published yet", target.ref)
 		}
+		if why := l.missingBaseline(target.ref); why != "" {
+			return why
+		}
 	}
+	return ""
+}
+
+// missingBaseline says which collection of a GitTarget had no snapshot in Git since the GitTarget named its claim, or
+// "". folder-apply would take every object of it for one it may write over. A fresh snapshot is asked for once: a
+// GitTarget that named its claim later had its own long ago.
+func (l *branchWorkerEventLoop) missingBaseline(target itypes.ResourceReference) string {
+	if l.w.followedCollections == nil {
+		return ""
+	}
+	for _, collection := range l.w.followedCollections(target) {
+		if !l.lacksBaseline(target, collection) {
+			continue
+		}
+		if !l.baselineAsked[target] && l.w.resyncRecheck != nil {
+			if l.baselineAsked == nil {
+				l.baselineAsked = map[itypes.ResourceReference]bool{}
+			}
+			l.baselineAsked[target] = true
+			l.w.resyncRecheck(target)
+		}
+		return fmt.Sprintf(
+			"GitTarget %s has had no snapshot of %s in Git since it named its applier claim; a fresh one "+
+				"was asked for",
+			target,
+			collection,
+		)
+	}
+	delete(l.baselineAsked, target)
 	return ""
 }
 

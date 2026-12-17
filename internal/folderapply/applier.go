@@ -274,6 +274,11 @@ func (a *Applier) RunReserved(ctx context.Context, req protocol.Request, started
 	r.st.Operation = &op
 	a.saveEnd(ctx, r.st)
 	a.metrics.ended(op, time.Since(at), r.steps)
+	for _, kept := range r.out.Kept {
+		if err == nil && kept.Reason == protocol.KeptNotDeleted {
+			a.metrics.left(notDeletedEdited)
+		}
+	}
 	return r.out, nil
 }
 
@@ -474,6 +479,7 @@ func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byt
 	if err != nil {
 		return nil, err
 	}
+	p.reapply(r.req.Reapply)
 	p.declared = (&declarations{openAPI: r.cfg.OpenAPI}).of
 	return p, nil
 }

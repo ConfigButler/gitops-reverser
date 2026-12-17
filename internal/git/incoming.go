@@ -717,6 +717,10 @@ func (l *branchWorkerEventLoop) fetchPushNotice(provider *configv1alpha3.GitProv
 	}
 	w.recordRemoteObservation(hash.String(), ObservedByFetch)
 	w.checkoutLags.Store(true)
+	if len(l.followed) > 0 {
+		// What an edit changes is put on the document of the tip: one that is no change to an older tree can be one there.
+		l.commitAgain()
+	}
 }
 
 // fetchWithoutReset fetches the write branch's objects and returns where the remote has it, zero when

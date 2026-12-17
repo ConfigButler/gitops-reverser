@@ -68,6 +68,15 @@ func DeclaredIgnore(declaration string) string {
 	return nestedStr(obj, "spec", "sourceRef", "ignore")
 }
 
+// DeclaredTargetNamespace is the spec.targetNamespace of the FolderApplier that declaration draws, empty for none.
+func DeclaredTargetNamespace(declaration string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(declaration), &obj) != nil {
+		return ""
+	}
+	return nestedStr(obj, "spec", "targetNamespace")
+}
+
 // sourceFilterOf is the filter of a deployer that applies dir, with each .sourceignore at, above or below dir read
 // as an input: nil for a deployer whose source is a tool's own object. Only the declaration of a FolderApplier
 // (internal/applier) has spec.sourceRef.ignore.

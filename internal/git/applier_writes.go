@@ -217,11 +217,27 @@ func (l *branchWorkerEventLoop) sayOverwrittenEditMayBeLost(event Event) {
 }
 
 func (l *branchWorkerEventLoop) sayLost(lost openEdit, event Event) {
-	l.w.Log.Info("An edit may be lost: the applier wrote over it, and the object was edited again before a "+
-		"Repair put it back", "branch", l.w.Branch, "object", event.Identifier.String(),
-		"gitTarget", itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace).String(),
-		"lostAuthor", lost.author, "lostAuditID", lost.auditID, "lostResourceVersion", lost.version,
-		"author", event.UserInfo.Username, "auditID", lastAuditID(event), "resourceVersion", event.ResourceVersion)
+	l.w.Log.Info(
+		"An edit may be lost: the applier wrote over it before it was in Git",
+		"branch",
+		l.w.Branch,
+		"object",
+		event.Identifier.String(),
+		"gitTarget",
+		itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace).String(),
+		"lostAuthor",
+		lost.author,
+		"lostAuditID",
+		lost.auditID,
+		"lostResourceVersion",
+		lost.version,
+		"author",
+		event.UserInfo.Username,
+		"auditID",
+		lastAuditID(event),
+		"resourceVersion",
+		event.ResourceVersion,
+	)
 	if telemetry.EditsPossiblyLostTotal != nil {
 		telemetry.EditsPossiblyLostTotal.Add(context.WithoutCancel(l.w.ctx), 1,
 			metric.WithAttributes(l.w.gitBranchAttrs()...))

@@ -129,3 +129,20 @@ func (g *Graph) appliedFrom(o, a string) []Applied {
 	}
 	return out
 }
+
+// AppliedObjects are the objects an applier applies, each as it lands, without those the tree does not decide.
+func (g *Graph) AppliedObjects(a Applier) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, dep := range g.Bind(a).Deployers {
+		f := g.st.frags.at(fragInst + strings.TrimPrefix(dep, string(KindDeployer)+":"))
+		if f == nil {
+			continue
+		}
+		for _, p := range f.pieces {
+			if strings.HasPrefix(p.key, dep+"|") && p.t.eff != nil && p.t.ok {
+				out = append(out, p.t.eff)
+			}
+		}
+	}
+	return out
+}

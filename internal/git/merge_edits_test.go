@@ -12,7 +12,6 @@ import (
 
 	configv1alpha3 "github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/fieldmerge"
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
 
 // In a folder that is applied back, an edit changes in Git only the fields it changed in the cluster
@@ -70,29 +69,6 @@ func TestMergeEdits_OnePersonAroundAnApplyInOneWindow(t *testing.T) {
 	assert.Equal(t, settings("a2", "b2"), f.file(settingsFile))
 	assert.Len(t, f.commitsOf(settingsFile), 1)
 	f.assertNothingHeld()
-}
-
-// folder-apply says after the apply what it wrote, so the events of its folder wait for that.
-func TestMergeEdits_TwoPeopleAroundAnApplyOfFolderApply(t *testing.T) {
-	f, requester := reportFixture(t, "merge-folder-apply")
-	f.writeWindow(versioned("a1", "b1", alice, "100"))
-	f.publishAny()
-	req := startApply(t, f, requester)
-	f.writeWindow(
-		versioned(
-			"a2",
-			"b1",
-			alice,
-			"101",
-		),
-		versioned("a1", "b1", applierUser, "102"),
-		versioned("a1", "b2", bob, "103"),
-	)
-	answered(f, req, ApplySucceeded, protocol.Write{UID: "uid-x", Version: "102"})
-	f.publishAny()
-
-	assert.Contains(t, f.onMain(echoFile("x")), "a: a2")
-	assert.Contains(t, f.onMain(echoFile("x")), "b: b2")
 }
 
 // Somebody pushed b9, and the worker knows: it asked for the apply that brings b9 to the cluster.

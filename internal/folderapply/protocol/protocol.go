@@ -69,6 +69,9 @@ type Request struct {
 	// Reverser does not keep, such as a Secret, is there with its apiVersion, kind, namespace and name, and its uid
 	// when it was in the cluster. One that is missing here is not followed, and is written as Files has it.
 	Known []json.RawMessage `json:"known,omitempty"`
+	// Reapply are objects to write as Files has them, over any edit and also when the push did not change them: edits
+	// that GitOps Reverser refused, in a GitTarget that asks for that (spec.onRefusal: Reapply). Only with Before.
+	Reapply []ObjectRef `json:"reapply,omitempty"`
 }
 
 // OwnedObject is an object a run refused, since another FolderApplier applies it.
@@ -146,7 +149,9 @@ type Operation struct {
 
 // Write is one write: the version of an object it made.
 type Write struct {
-	UID string `json:"uid"`
+	// Object is the object as it is in the cluster: without a namespace when its kind has none.
+	Object ObjectRef `json:"object"`
+	UID    string    `json:"uid"`
 	// Version is the resourceVersion the API server answered the write with.
 	Version string `json:"version"`
 }
@@ -163,14 +168,18 @@ const (
 	KeptRecreated KeptReason = "Recreated"
 	// KeptNotDeleted says the push deleted an object that was edited, and it is still there.
 	KeptNotDeleted KeptReason = "NotDeleted"
+	// KeptRefused says the API server refused the push to an edited object. Nothing of the push was written to it, and
+	// the run failed. Whoever asked takes the push to it back.
+	KeptRefused KeptReason = "Refused"
 )
 
 // Kept is an object where an edit in the cluster won from the push.
 type Kept struct {
 	Object ObjectRef  `json:"object"`
 	Reason KeptReason `json:"reason"`
-	// Fields are those of a KeptFieldsEdited, by path, such as spec.template.spec.containers[web].image. No value
-	// is named, and neither is an item of a list in an object that can hold a decrypted value.
+	// Fields are those of a KeptFieldsEdited, and those that the push changed of a KeptRefused, by path, such as
+	// spec.template.spec.containers[web].image. No value is named, and neither is an item of a list in an object that
+	// can hold a decrypted value.
 	Fields []string `json:"fields,omitempty"`
 }
 

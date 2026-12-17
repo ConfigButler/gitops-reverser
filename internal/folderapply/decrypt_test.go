@@ -327,7 +327,7 @@ func TestScenario_AnEncryptedSecretIsAppliedAndItsWriteIsListed(t *testing.T) {
 	var live corev1.Secret
 	require.NoError(t, fx.env.client.Get(context.Background(), client.ObjectKey{Namespace: fx.ns, Name: "db"}, &live))
 	require.Equal(t, map[string][]byte{"password": []byte(plaintext)}, live.Data)
-	require.Contains(t, run.Written, protocol.Write{UID: string(live.UID), Version: live.ResourceVersion})
+	require.Contains(t, run.Written, writeOf("Secret", &live))
 	require.NotContains(t, fx.says(run), plaintext)
 	require.NotContains(t, fx.says(run), base64.StdEncoding.EncodeToString([]byte(plaintext)))
 

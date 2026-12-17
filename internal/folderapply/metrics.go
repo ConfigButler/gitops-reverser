@@ -17,7 +17,9 @@ type Metrics struct {
 	runs     *prometheus.CounterVec
 	duration *prometheus.HistogramVec
 	objects  *prometheus.CounterVec
-	steps    *prometheus.HistogramVec
+	// notDeleted counts the objects that left the folder and are still there.
+	notDeleted *prometheus.CounterVec
+	steps      *prometheus.HistogramVec
 }
 
 // action is what a run did with an object.
@@ -30,6 +32,21 @@ const (
 	// actionUnchanged is an object that is as the folder has it.
 	actionUnchanged action = "unchanged"
 	actionDeleted   action = "deleted"
+)
+
+// notDeletedReason is why an object that left the folder is still there.
+type notDeletedReason string
+
+const (
+	// notDeletedEdited is an object somebody edited since the version that Git had. It is counted by the run that
+	// succeeds, so once for each push.
+	notDeletedEdited notDeletedReason = "edited"
+	// notDeletedRefused is a deletion the API server refused. The run fails, and every attempt counts.
+	notDeletedRefused notDeletedReason = "refused"
+	// notDeletedProtected is a Namespace or a CustomResourceDefinition, or an object whose annotation says so.
+	notDeletedProtected notDeletedReason = "protected"
+	// notDeletedOtherOwner is an object that is not this FolderApplier's, or not any more.
+	notDeletedOtherOwner notDeletedReason = "other_owner"
 )
 
 // step is a part of a run. The stages of an apply go through stepRead to stepWait one after the other.
@@ -71,6 +88,10 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Name: "folder_apply_objects_total",
 			Help: "Objects the runs created, updated, found unchanged or deleted, each once per run, by FolderApplier.",
 		}, []string{"applier_namespace", "applier_name", "action"}),
+		notDeleted: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "folder_apply_not_deleted_total",
+			Help: "Objects that left the folder and were not deleted, by FolderApplier and reason.",
+		}, []string{"applier_namespace", "applier_name", "reason"}),
 		// Without the FolderApplier, which would multiply the series: the duration of a run says which folder is slow.
 		steps: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "folder_apply_step_duration_seconds",
@@ -78,7 +99,7 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Buckets: stepBuckets(),
 		}, []string{"step"}),
 	}
-	for _, c := range []prometheus.Collector{m.runs, m.duration, m.objects, m.steps} {
+	for _, c := range []prometheus.Collector{m.runs, m.duration, m.objects, m.notDeleted, m.steps} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
 		}
@@ -103,6 +124,7 @@ func (m *Metrics) forget(key types.NamespacedName) {
 	m.runs.DeletePartialMatch(labels)
 	m.duration.DeletePartialMatch(labels)
 	m.objects.DeletePartialMatch(labels)
+	m.notDeleted.DeletePartialMatch(labels)
 }
 
 // applierMetrics counts the runs of one FolderApplier. Nil counts nothing.
@@ -130,6 +152,14 @@ func (a *applierMetrics) object(did action) {
 		return
 	}
 	a.metrics.objects.WithLabelValues(a.key.Namespace, a.key.Name, string(did)).Inc()
+}
+
+// left counts an object that left the folder and is still there.
+func (a *applierMetrics) left(reason notDeletedReason) {
+	if a == nil {
+		return
+	}
+	a.metrics.notDeleted.WithLabelValues(a.key.Namespace, a.key.Name, string(reason)).Inc()
 }
 
 // interrupted counts a run the process before this one did not end. How long it took is not known.

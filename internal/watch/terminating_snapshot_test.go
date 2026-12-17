@@ -71,7 +71,7 @@ func TestDesiredFromList_ExcludesTerminatingItems(t *testing.T) {
 
 	list := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*live, *terminating}}
 
-	desired := snapshotFromList(configmapsGVR, list).desired
+	desired := snapshotFromList(configmapsGVR, list, false).desired
 
 	require.Len(t, desired, 1, "only the live object belongs in the desired set")
 	assert.Equal(t, "still-here", desired[0].Resource.Name)

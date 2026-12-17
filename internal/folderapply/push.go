@@ -185,6 +185,20 @@ func (p *push) changeTo(key objectKey) *change {
 	return p.changes[key]
 }
 
+// reapply has objects written as the folder has them, whatever the push did.
+func (p *push) reapply(objects []protocol.ObjectRef) {
+	for _, ref := range objects {
+		gvk := schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind)
+		for key := range p.changes {
+			// kustomize can put a namespace on a custom resource that has none.
+			if key.group == gvk.Group && key.kind == gvk.Kind && key.name == ref.Name &&
+				(ref.Namespace == "" || key.namespace == ref.Namespace) {
+				delete(p.changes, key)
+			}
+		}
+	}
+}
+
 // removes reports whether the push took an object out of the folder that is no longer in it, and what is known of the
 // object. One that left in another way, such as a new spec.targetNamespace, is for a request that does not say what its
 // push changed: that one removes all of them.
@@ -215,9 +229,8 @@ func (c *change) leaves(s objectState, owner string) (bool, protocol.KeptReason)
 	return false, ""
 }
 
-// merge puts c in live, the object as it was read, and returns the result with the paths of the fields where live won.
-// after is the object as the folder has it.
-func (c *change) merge(after, live map[string]any, d *fieldmerge.Declaration) (map[string]any, []string, error) {
+// draft is the last version that Git had too, and that version with c in it. after is the object as the folder has it.
+func (c *change) draft(after map[string]any, d *fieldmerge.Declaration) (map[string]any, map[string]any, error) {
 	before, err := contentOfJSON(c.before)
 	if err != nil {
 		return nil, nil, err
@@ -226,7 +239,16 @@ func (c *change) merge(after, live map[string]any, d *fieldmerge.Declaration) (m
 	if err != nil {
 		return nil, nil, err
 	}
-	draft := fieldmerge.Diff(before, after, d).Apply(after, base)
+	return base, fieldmerge.Diff(before, after, d).Apply(after, base), nil
+}
+
+// merge puts c in live, the object as it was read, and returns the result with the paths of the fields where live won.
+// after is the object as the folder has it.
+func (c *change) merge(after, live map[string]any, d *fieldmerge.Declaration) (map[string]any, []string, error) {
+	base, draft, err := c.draft(after, d)
+	if err != nil {
+		return nil, nil, err
+	}
 	merged, lost := fieldmerge.Merge(base, draft, live, d)
 	paths := make([]string, len(lost))
 	for i := range lost {
@@ -477,6 +499,50 @@ func (r *recorder) settled(u *unstructured.Unstructured) {
 			Object: *refOf(u), Reason: protocol.KeptFieldsEdited, Fields: fields,
 		})
 	}
+}
+
+// refusedPush notes that the API server refused the push to u with err, when somebody edited u. What could not be found
+// out is no edit: the push is then refused as one to an object that nobody edited.
+func (r *recorder) refusedPush(ctx context.Context, u *unstructured.Unstructured, err error) {
+	key := keyOf(u)
+	c, s := r.push.changeTo(key), r.state(key)
+	if c == nil || c.unchanged || s.live == nil || !refusesContent(err) {
+		return
+	}
+	live := &unstructured.Unstructured{}
+	if live.UnmarshalJSON(s.live) != nil {
+		return
+	}
+	if edited, err := r.push.edited(ctx, c, live); err != nil || !edited {
+		return
+	}
+	after, err := contentOfJSON(r.manifests[u])
+	if err != nil {
+		return
+	}
+	d, err := r.push.declared(ctx, u)
+	if err != nil {
+		return
+	}
+	base, draft, err := c.draft(after, d)
+	if err != nil {
+		return
+	}
+	fields := fieldmerge.Kept(draft, base, d)
+	if r.confidential(u) {
+		fields = withoutItems(fields)
+	}
+	r.push.mu.Lock()
+	defer r.push.mu.Unlock()
+	r.push.kept = append(r.push.kept, protocol.Kept{Object: *refOf(u), Reason: protocol.KeptRefused, Fields: fields})
+}
+
+// refusesContent reports whether err is the API server, or an admission webhook, refusing what an object holds. A quota
+// that is full, or a right that is missing, says nothing about it.
+func refusesContent(err error) bool {
+	var status apierrors.APIStatus
+	return apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) ||
+		errors.As(err, &status) && strings.Contains(status.Status().Message, "denied the request")
 }
 
 // withoutItems cuts each path at the first item of a list, which is named by its value.

@@ -161,7 +161,11 @@ apply runs, and an edit made meanwhile is never in the commit the applier applie
 until its apply ends, and the pushes resume. A `CommitRequest` made during an apply is reported
 `Committed` after it, once its commit is pushed.
 
-An edit decided after the mark does not hold the apply back. It stays open, so the applier's write
+folder-apply is asked before any of this when somebody pushed, and needs no flush: it writes over no edit
+([the promise of each applier](#what-each-applier-does-with-an-edit)). With Flux or Argo CD on the same branch, the order
+is folder-apply, the flush, and then the others.
+
+With Flux and Argo CD, an edit decided after the mark does not hold the apply back. It stays open, so the applier's write
 over it is not mirrored, and asks for a `Repair` ([the life of an apply](#the-life-of-an-apply)). A
 user who keeps editing therefore never holds a Git-side change back for as long as they type.
 
@@ -217,17 +221,30 @@ sequenceDiagram
     Note over API: W's objects already hold W's values,<br/>so only Bob's change lands
 ```
 
+## What each applier does with an edit
+
+| | folder-apply | Flux and Argo CD |
+| --- | --- | --- |
+| Somebody pushes while an edit waits for its commit | The push is applied first, merged with the edit in the cluster. Then the edit goes to Git | The edit goes to Git first, merged with the push there. Then the commit is applied |
+| An edit is made during an apply | It stays, also for a moment | The apply can write the older value over it, until the `Repair` |
+| The API server refuses a push and an edit together | Git never holds the two together: the push to that object is taken back, and the edit follows | Git holds the two together until the apply fails, and then the object goes back to the version in the cluster |
+| A push deletes an object with an edit that is not in Git | The object stays and its file comes back ([why](future/merge-while-applying-plan.md#a-push-deletes-an-object-that-somebody-edited)) | The object is deleted |
+| A `Secret` | The same as any other object | Written whole, so an edit or a push can be lost |
+
+The exceptions for folder-apply are [in the spec](spec/merge-edits-by-field.md#what-folder-apply-can-still-write-over).
+
 ## When GitOps Reverser asks for an apply
 
 | Reason | When | Which applier |
 | --- | --- | --- |
 | `ForeignCommit` | The branch gained a commit GitOps Reverser did not push | The appliers whose deployers the commit reaches; every applier when the commit cannot be followed |
 | `Refusal` | An edit was refused and the target has `onRefusal: Reapply` | The refusing target's applier |
-| `Repair` | An apply reverted an API edit made after the flush; Git kept the edit | That applier |
+| `Repair` | An apply by Flux or Argo CD reverted an API edit made after the flush; Git kept the edit | That applier |
 | `CatchUp` | To **adopt**: the API created an object in a folder the applier applies, or a resync added an object to Git. To **converge**: once when the operator starts, once when a `GitTarget` first names the applier claim, and, only when the applier claim sets `spec.catchUpAfter`, that long after a push of GitOps Reverser's own | To adopt, that folder's applier; to converge, every applier on the branch at start, the newly named one, or the one left behind |
 
 The same rule holds for a Flux `Kustomization` and an Argo CD `Application`. The two differ only in
-how an apply is carried out, never in when one is asked for.
+how an apply is carried out, never in when one is asked for. folder-apply needs no `Repair`. It adopts an object once
+that is in Git, where the others are asked when its creation is seen.
 
 **An API edit asks for no apply.** The cluster already runs the edit, and the object keeps the owner
 labels or tracking annotation an earlier apply stamped on it. GitOps Reverser's own pushes leave
@@ -335,7 +352,7 @@ nothing else.
   revert a Git-side push. A fact found any other way (by version alone, by name, or by a
   collection's scope) names the author of the commit, and the write is mirrored. So is a write whose
   fact did not arrive within the attribution grace.
-- **An edit the apply writes over is repaired.** An edit made while an apply runs is not in the
+- **An edit the apply writes over is repaired, with Flux and Argo CD.** An edit made while an apply runs is not in the
   commit it applies, so the applier writes the older value over it on the cluster. GitOps Reverser
   sees the order: an edit, then a write by the applier, in that object's watch. Git keeps the edit,
   and a `Repair` applies the tip that holds it, once the hold ends. An edit stays open until an
@@ -500,6 +517,8 @@ returns to `Ready=True` only after a resync covering the refused scope. The elig
 [reverting a refused edit](configuration.md#reverting-a-refused-edit-speconrefusal).
 
 ## What is still exposed, and what it costs
+
+Nothing of this section holds for folder-apply, which has [its own list](spec/merge-edits-by-field.md#what-folder-apply-can-still-write-over).
 
 - **An edit made after the flush, while a requested apply runs,** is reverted on the cluster until
   the `Repair`. It keeps its value in Git. It can happen only during an apply GitOps Reverser asked

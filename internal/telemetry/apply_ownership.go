@@ -49,3 +49,13 @@ var EditsPossiblyLostTotal metric.Int64Counter
 //
 // Registered in registerCounters (exporter.go) with every other counter.
 var ApplyMergedObjectsTotal metric.Int64Counter
+
+// ApplyPushDroppedTotal counts what a push did not get because of an edit, in a folder that folder-apply applies: each
+// object once for each push. Labelled by {gitbranch_*, provider_*, what}. what is a frozen enum:
+//
+//	field   - the push and an edit changed the same fields, and the edit stayed.
+//	object  - the push changed an object that was deleted in the cluster.
+//	refused - the API server refused the push and an edit together, and the push to the object was taken back.
+//
+// Registered in registerCounters (exporter.go) with every other counter.
+var ApplyPushDroppedTotal metric.Int64Counter

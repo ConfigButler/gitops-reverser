@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os/exec"
@@ -23,11 +25,12 @@ import (
 //   - a commit pushed to Git is applied, and the object the applier creates is not taken for an
 //     object created through the API (which would ask for one more apply, to adopt it);
 //   - an edit made through the API is mirrored to Git, as a commit by the person who made it;
-//   - an edit made while an apply writes the older value over it reaches Git, and the cluster ends with it;
+//   - an edit made during an apply is never written over, not even for a moment, and reaches Git;
 //   - a commit the API server refuses fails the apply and says why, writes nothing of it, and the next good commit is
 //     applied;
 //   - a push and an edit of one container, made at the same time, are both kept;
-//   - a push and an edit that the API server refuses together leave the edit, and the push is dropped, logged and counted;
+//   - a push and an edit that the API server refuses together are never together in Git: the push is taken back, and the
+//     edit follows;
 //   - an object whose file leaves Git leaves the cluster;
 //   - a folder somebody removes from Git is made again from what the cluster runs, and nothing is deleted; one whose
 //     objects leave Git has them deleted, and only its README.md stays;
@@ -64,6 +67,16 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply", "audit
 		out, err := gitRun(repo.CheckoutDir, "show", "origin/main:"+path)
 		g.Expect(err).NotTo(HaveOccurred(), out)
 		return out
+	}
+	// applied waits until a commit that holds pushed is applied. The edits that waited for it can be in Git since.
+	applied := func(pushed string) {
+		GinkgoHelper()
+		Eventually(func(g Gomega) {
+			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
+			g.Expect(op.Phase).To(Equal("Succeeded"))
+			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
+		}, 3*time.Minute, time.Second).Should(Succeed())
 	}
 	// show prints what Git and the cluster hold of the ConfigMap that was pushed, and the last commits and apply.
 	show := func() {
@@ -234,7 +247,7 @@ data:
 	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
 	// are ServiceAccounts, which are applied before the ConfigMap that is edited. The commit changes that ConfigMap too:
 	// an apply writes no object its commit leaves as it is.
-	It("keeps an edit made while an apply writes the older value over it", func() {
+	It("never writes over an edit made during an apply, not even for a moment", func() {
 		By("pushing a commit that changes the ConfigMap, and adds many more objects")
 		var many []string
 		for i := range 100 {
@@ -248,6 +261,7 @@ data:
 		}, "e2e: another writer changes the ConfigMap and adds many objects")
 		applyConfigMap(testNs, "folder-apply-third-edit")
 
+		seen := watchField(testNs, "configmap", pushedName, "{.data.color}")
 		By("editing the ConfigMap with kubectl while that commit is applied")
 		Eventually(func(g Gomega) {
 			parts := strings.Split(readFolderApplierOperation(g, testNs), "|")
@@ -259,22 +273,22 @@ data:
 		Expect(readFolderApplierOperation(Default, testNs)).To(HaveSuffix("|Running"),
 			"the edit was made during the apply")
 
-		By("the apply writes the older value over the edit")
-		Eventually(color, time.Minute, 100*time.Millisecond).Should(Equal("yellow"))
-
-		By("Git gets the edit, and a Repair puts it back on the cluster")
+		By("the apply ends, with the edit in the cluster, and Git gets it")
+		applied(pushed)
 		Eventually(func(g Gomega) {
 			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
 			g.Expect(lastAuthor(g, gitPath+"/pushed.yaml")).To(Equal(alice.user))
-			g.Expect(color(g)).To(Equal("red"))
-			op := readClaimOperation(g, testNs, folderApplyClaimResource, claimName)
-			g.Expect(op.Reason).To(Equal("Repair"))
-			g.Expect(op.Phase).To(Equal("Succeeded"))
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
 			g.Expect(color(g)).To(Equal("red"))
 		}, 10*time.Second, 2*time.Second).Should(Succeed())
+
+		By("nobody saw the older value after the edit")
+		_, after, edited := strings.Cut(strings.Join(seen(), " "), "red")
+		Expect(edited).To(BeTrue(), "the watch saw the edit")
+		Expect(after).NotTo(ContainSubstring("yellow"))
+		Expect(readClaimOperation(Default, testNs, folderApplyClaimResource, claimName).Reason).NotTo(Equal("Repair"))
 		show()
 	})
 
@@ -350,17 +364,16 @@ data:
 			g.Expect(op.Commit).To(Equal(remoteHead(g, repo.CheckoutDir)))
 		}, 3*time.Minute, time.Second).Should(Succeed())
 	}
-	mergedObjects := func(outcome string) float64 {
+	pushesTakenBack := func() float64 {
 		GinkgoHelper()
 		value, err := queryPrometheus(fmt.Sprintf(
-			`sum(gitopsreverser_apply_merged_objects_total{gitbranch_namespace=%q,outcome=%q})`, testNs, outcome))
+			`sum(gitopsreverser_apply_push_dropped_total{gitbranch_namespace=%q,what="refused"})`, testNs))
 		Expect(err).NotTo(HaveOccurred())
 		return value
 	}
 
 	It("keeps a push and an edit of one container", func() {
 		const name, file = "merged", gitPath + "/merged.yaml"
-		ensurePrometheusClient()
 		deployment := func(image, level string) string {
 			return fmt.Sprintf(`apiVersion: apps/v1
 kind: Deployment
@@ -405,10 +418,9 @@ spec:
 				To(Equal("merged:1"))
 		}, 3*time.Minute, time.Second).Should(Succeed())
 		appliedAll()
-		written := mergedObjects("written")
 
 		By("pushing another image, and then changing an environment variable of the container through the API")
-		pushFileFromOutside(repo, file, deployment("merged:2", "info"), "e2e: another writer sets the image")
+		pushed := pushFileFromOutside(repo, file, deployment("merged:2", "info"), "e2e: another writer sets the image")
 		alice.kubectl(testNs, "", "patch", "deployment", name, "--type=strategic", "-p",
 			`{"spec":{"template":{"spec":{"containers":[{"name":"app","env":[{"name":"LEVEL","value":"debug"}]}]}}}}`)
 
@@ -432,17 +444,14 @@ spec:
 		Expect(diff).To(ContainSubstring("+              value: debug"))
 		Expect(diff).NotTo(ContainSubstring("image:"))
 
-		By("the apply brings the image to the cluster, and keeps the variable")
-		appliedAll()
+		By("the cluster has both as well")
+		applied(pushed)
 		Expect(liveField(Default, "deployment", name, "{.spec.template.spec.containers[0].image}|"+
 			"{.spec.template.spec.containers[0].env[0].value}")).To(Equal("merged:2|debug"))
 		Expect(inGit(Default, file)).To(Equal(deployment("merged:2", "debug")))
-		waitForMetric(fmt.Sprintf(
-			`sum(gitopsreverser_apply_merged_objects_total{gitbranch_namespace=%q,outcome="written"})`, testNs),
-			func(v float64) bool { return v > written }, "the merged object is counted")
 	})
 
-	It("goes back to the cluster's version when the API server refuses a push and an edit together", func() {
+	It("takes a push back that the API server refuses together with an edit, and never has the two in Git", func() {
 		const name, file = "unfit", gitPath + "/unfit.yaml"
 		scaler := func(lowest, highest int) string {
 			return fmt.Sprintf(`apiVersion: autoscaling/v2
@@ -474,33 +483,43 @@ spec:
 		applyConfigMap(testNs, "folder-apply-before-unfit")
 		Eventually(limits, 3*time.Minute, time.Second).Should(Equal("1/10"))
 		appliedAll()
-		fellBack := mergedObjects("fell_back")
+		refused := pushesTakenBack()
 
 		By("pushing a minimum of 5, and then setting a maximum of 3 through the API")
 		pushFileFromOutside(repo, file, scaler(5, 10), "e2e: another writer sets the minimum")
 		alice.kubectl(testNs, "", "patch", "horizontalpodautoscaler", name, "--type=merge", "-p",
 			`{"spec":{"maxReplicas":3}}`)
 
-		By("the API server refuses 5 and 3 together, so Git gets what the cluster runs: alice's edit, without the push")
+		By("the API server refuses 5 and 3 together, so the push is taken back, and alice's edit follows")
 		Eventually(func(g Gomega) {
 			content := inGit(g, file)
 			g.Expect(content).To(ContainSubstring("minReplicas: 1"))
 			g.Expect(content).To(ContainSubstring("maxReplicas: 3"))
-			message, err := gitRun(repo.CheckoutDir, "log", "-1", "--format=%B", "origin/main", "--", file)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(message).To(ContainSubstring("to the version in the cluster"))
-			g.Expect(message).To(ContainSubstring("spec.minReplicas"))
 		}, 3*time.Minute, time.Second).Should(Succeed())
-		before, err := gitRun(repo.CheckoutDir, "log", "-1", "--skip=1", "--format=%an", "origin/main", "--", file)
+		Expect(lastAuthor(Default, file)).To(Equal(alice.user))
+		message, err := gitRun(repo.CheckoutDir, "log", "-1", "--skip=1", "--format=%B", "origin/main", "--", file)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.TrimSpace(before)).To(Equal(alice.user), "her commit is in the history")
+		Expect(
+			message,
+		).To(HavePrefix("Take back the push to autoscaling/v2/HorizontalPodAutoscaler/" + testNs + "/" + name))
+		Expect(message).To(ContainSubstring("spec.minReplicas"))
+
+		By("no commit has the two together")
+		commits, err := gitRun(repo.CheckoutDir, "log", "--format=%H", "origin/main", "--", file)
+		Expect(err).NotTo(HaveOccurred())
+		for _, commit := range strings.Fields(commits) {
+			content, err := gitRun(repo.CheckoutDir, "show", commit+":"+file)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strings.Contains(content, "minReplicas: 5") && strings.Contains(content, "maxReplicas: 3")).
+				To(BeFalse(), "commit %s:\n%s", commit, content)
+		}
 
 		By("the folder applies again, with nobody doing anything")
 		appliedAll()
 		Expect(limits(Default)).To(Equal("1/3"))
 		waitForMetric(fmt.Sprintf(
-			`sum(gitopsreverser_apply_merged_objects_total{gitbranch_namespace=%q,outcome="fell_back"})`, testNs),
-			func(v float64) bool { return v > fellBack }, "the fallback is counted")
+			`sum(gitopsreverser_apply_push_dropped_total{gitbranch_namespace=%q,what="refused"})`, testNs),
+			func(v float64) bool { return v > refused }, "the push that was taken back is counted")
 	})
 
 	It("deletes an object whose file leaves Git", func() {
@@ -1158,4 +1177,21 @@ func readConfiguredReason(g Gomega, namespace, name string) string {
 // isAncestor reports whether commit ancestor is in the history of commit descendant.
 func isAncestor(checkoutDir, ancestor, descendant string) bool {
 	return exec.Command("git", "-C", checkoutDir, "merge-base", "--is-ancestor", ancestor, descendant).Run() == nil
+}
+
+// watchField records each value a field of an object has from now on, and returns a function that stops and returns them.
+func watchField(namespace, resource, name, jsonPath string) func() []string {
+	GinkgoHelper()
+	ctx, cancel := context.WithCancel(context.Background())
+	DeferCleanup(cancel)
+	var seen bytes.Buffer
+	cmd := exec.CommandContext(ctx, "kubectl", kubectlArgs("-n", namespace, "get", resource, name, "--watch",
+		"-o", "jsonpath="+jsonPath+`{"\n"}`)...)
+	cmd.Stdout = &seen
+	Expect(cmd.Start()).To(Succeed())
+	return func() []string {
+		cancel()
+		_ = cmd.Wait() // it was stopped
+		return strings.Fields(seen.String())
+	}
 }

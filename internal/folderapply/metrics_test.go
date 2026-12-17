@@ -175,3 +175,38 @@ func TestMetrics_ForgetsTheObjectsOfAFolderApplierThatIsGone(t *testing.T) {
 	require.Equal(t, 1, testutil.CollectAndCount(c.metrics.objects))
 	require.Equal(t, 5, testutil.CollectAndCount(c.metrics.steps))
 }
+
+// Every object that left the folder and is still there is counted, by why.
+func TestMetrics_CountTheObjectsThatLeftTheFolderAndWereNotDeleted(t *testing.T) {
+	names := []string{"a-refused", "edited", "kept", "taken"} // the last one is deleted first
+	folder := map[string]string{}
+	for _, name := range names {
+		folder[name] = configMapOf(name, "a: '1'")
+	}
+	p := inSync(t, folder)
+	counts := p.counts()
+	p.edits(folder["edited"], "2", "data", "a")
+	p.edits(folder["kept"], "disabled", "metadata", "annotations", PruneDisabledAnnotation)
+	p.edits(folder["taken"], "test/other", "metadata", "annotations", protocol.OwnerAnnotation)
+	p.gitHasTheClusters("kept", folder["kept"])
+	p.gitHasTheClusters("taken", folder["taken"])
+	git := p.git
+
+	p.faults.addDelete("a-refused", forbidden)
+	require.Equal(t, protocol.CausePruneFailed, p.push(nil).Cause)
+	left := func(reason notDeletedReason) float64 {
+		return testutil.ToFloat64(counts.metrics.notDeleted.WithLabelValues("test", "web", string(reason)))
+	}
+	require.Equal(t, []float64{0, 1, 1, 1}, []float64{
+		left(notDeletedEdited), left(notDeletedRefused), left(notDeletedProtected), left(notDeletedOtherOwner)},
+		"the push is asked for again, which names the edited object again")
+
+	p.git = git
+	run := p.push(nil)
+	require.Equal(t, protocol.PhaseSucceeded, run.Phase, run.Reason)
+	require.Equal(t, []float64{1, 1, 1, 1}, []float64{
+		left(notDeletedEdited), left(notDeletedRefused), left(notDeletedProtected), left(notDeletedOtherOwner)})
+
+	counts.metrics.forget(types.NamespacedName{Namespace: "test", Name: "web"})
+	require.Zero(t, testutil.CollectAndCount(counts.metrics.notDeleted))
+}

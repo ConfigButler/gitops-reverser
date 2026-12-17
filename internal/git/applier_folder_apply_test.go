@@ -198,7 +198,7 @@ func TestRequestFiles_HoldWhatASubfoldersBuildReadsFromOutside(t *testing.T) {
 		"base/cm.yaml":                              echoDocument("shared", "s1"),
 		"elsewhere/cm.yaml":                         echoDocument("q", "q1"),
 	})
-	files := f.loop.requestFiles(f.stateOf(echoTarget), f.worker.inbox.lastTip())
+	files := f.loop.requestFiles(f.stateOf(echoTarget), f.worker.inbox.lastTip(), nil)
 	require.NoError(t, files.Err)
 	assert.Contains(t, files.Files, "base/kustomization.yaml")
 	assert.Contains(t, files.Files, "base/cm.yaml")
@@ -221,10 +221,10 @@ func TestFolderApply_ASopsConfigInThePlainFolderLeavesOtherFoldersWindowsOpen(t 
 	require.NoError(t, err)
 	assert.Empty(t, f.worker.flushScopeOf(claim, f.worker.inbox.lastTip(), "", view).all)
 
-	files := f.loop.requestFiles(f.stateOf(echoTarget), f.worker.inbox.lastTip())
+	files := f.loop.requestFiles(f.stateOf(echoTarget), f.worker.inbox.lastTip(), nil)
 	require.NoError(t, files.Err)
 	assert.Equal(t, []string{echoTarget + "/cm.yaml"}, sortedKeys(files.Files), "only what is applied is sent")
-	files = f.loop.requestFiles(f.stateOf(secondFolder), f.worker.inbox.lastTip())
+	files = f.loop.requestFiles(f.stateOf(secondFolder), f.worker.inbox.lastTip(), nil)
 	require.NoError(t, files.Err)
 	assert.Equal(t, []string{secondFolder + "/cm.yaml"}, sortedKeys(files.Files))
 }

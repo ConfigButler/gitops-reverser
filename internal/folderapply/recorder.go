@@ -319,7 +319,9 @@ func (r *recorder) answered(u *unstructured.Unstructured, answer client.Object, 
 	}
 	r.see(keyOf(u), s)
 	if s.version != at {
-		r.wrote(protocol.Write{UID: string(answer.GetUID()), Version: s.version})
+		ref := *refOf(u)
+		ref.Namespace = answer.GetNamespace() // none for a custom resource that kustomize gave one by mistake
+		r.wrote(protocol.Write{Object: ref, UID: string(answer.GetUID()), Version: s.version})
 	}
 	return nil
 }

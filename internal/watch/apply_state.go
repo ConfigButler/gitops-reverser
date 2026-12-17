@@ -6,6 +6,10 @@ import (
 	"context"
 	"maps"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ConfigButler/gitops-reverser/api/v1alpha3"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 	"github.com/ConfigButler/gitops-reverser/internal/types"
 )
@@ -43,6 +47,40 @@ func (m *Manager) InitialSnapshotsSettled(gitDest types.ResourceReference) bool 
 	}
 	collections := collectionsForWatchKeys(targetWatchKeys(table))
 	return len(collections) > 0 && m.snapshotsSettled(gitDest, collections)
+}
+
+// FollowedCollections is what the GitTarget's current plan watches: GitOps Reverser mirrors an edit of an object in
+// one of them, and of no other object.
+func (m *Manager) FollowedCollections(gitDest types.ResourceReference) []types.CollectionKey {
+	table, ok := m.watchedTypeTableForGitDest(gitDest)
+	if !ok {
+		return nil
+	}
+	return collectionsForWatchKeys(targetWatchKeys(table))
+}
+
+// followsWholeObjects reports whether the branch worker needs the whole objects of a GitTarget: folder-apply applies its
+// folder (git.Event.Whole). The read is from the cache. A GitTarget that cannot be read says no: the worker asks for a
+// fresh snapshot once it finds the claim.
+func (m *Manager) followsWholeObjects(ctx context.Context, gitDest types.ResourceReference) bool {
+	if m.Client == nil || gitDest.Name == "" {
+		return false
+	}
+	var target v1alpha3.GitTarget
+	if m.Client.Get(ctx, client.ObjectKey{Namespace: gitDest.Namespace, Name: gitDest.Name}, &target) != nil {
+		return false
+	}
+	ref := target.Spec.ApplierClaimRef
+	return ref != nil && ref.Kind == v1alpha3.ApplierClaimKindFolderApply
+}
+
+// wholeObject is what an event of u carries of the whole object: nil for a deletion, and when the worker does not need it.
+func (m *Manager) wholeObject(ctx context.Context, gitDest types.ResourceReference, op string,
+	u *unstructured.Unstructured) []byte {
+	if op == string(types.OperationDelete) || !m.followsWholeObjects(ctx, gitDest) {
+		return nil
+	}
+	return git.WholeObject(u)
 }
 
 // UnsettledSnapshots is the collections the GitTarget's current plan watches that have no settled
