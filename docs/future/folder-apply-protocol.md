@@ -233,7 +233,8 @@ server, so nobody else can say this as exactly. A run that failed says it of the
 | `wanted` | The same before the API server filled in its defaults. Left out when that is `content` |
 
 Of an encrypted object, folder-apply keeps `content` and `wanted` in memory until a run succeeds. When it restarts before
-that, reverting a half-applied push to a `Secret` does not take out what was written.
+that, reverting a half-applied push to a `Secret` does not take out what was written. The run succeeds, and the log names
+the object ([how to fix that](../TODO.md)).
 
 No value is in `kept`, and for an object that can hold a decrypted value no item of a list is named.
 

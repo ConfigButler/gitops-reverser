@@ -30,9 +30,11 @@ only what the push changed. Nothing has to be set. What you can notice:
 - **An object that the push did not change is not written,** also when the cluster has something else in it. So a value
   that GitOps Reverser cannot mirror, in a type that no `WatchRule` watches, stays until somebody pushes to that object.
 - **`spec.onRefusal: Reapply` puts back the refused edits alone,** and no longer the whole folder.
-
 - **Fields the API server fills in no longer come to Git with every edit,** and a push to another field of an edited object
   is kept.
+- **A push stays in Git for as long as its apply fails.** It is no longer undone after 5 minutes, and
+  `gitopsreverser_apply_stale_snapshots_total{outcome="used"}` no longer counts for these folders. Alert on
+  `gitopsreverser_apply_failures_total` instead.
 
 Lists merge by the keys that their type declares, which both read from the source cluster at `/openapi/v3`. Every
 authenticated user may read that by default (`system:discovery`). Without it, a list is one field. See

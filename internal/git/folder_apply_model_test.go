@@ -89,6 +89,7 @@ var folderApplyFloors = []string{
 	"an edit waited while a push was applied", "an edit came between the dry run and the write", "a field was kept",
 	"an object was kept", "a pair was refused", "an apply failed halfway", "an event came after the answer",
 	"a push went back to what was there before", "the worker saw a part of the events",
+	"a snapshot was held for the limit",
 }
 
 func scenarioObjects() []string { return []string{"one", "two", "three"} }
@@ -163,6 +164,8 @@ func (m *folderApplyModel) play(step scenarioStep) {
 		if !m.snapshotHides() {
 			m.snapshot()
 		}
+	case opWait:
+		m.waitsForTheLimit()
 	case opSettle:
 		m.settle()
 	}
@@ -480,6 +483,15 @@ func (m *folderApplyModel) noteKept(res ApplyResult) {
 	}
 }
 
+// waitsForTheLimit lets the time pass after which the worker asks for a snapshot although Git is ahead of the cluster.
+func (m *folderApplyModel) waitsForTheLimit() {
+	for key, since := range m.loop.snapshotHeldSince {
+		m.loop.snapshotHeldSince[key] = since.Add(-snapshotHoldLimit)
+		m.reach["a snapshot was held for the limit"]++
+	}
+	m.loop.endWake(0)
+}
+
 // snapshotHides reports whether a snapshot taken now would not tell of something that happened, which the docs list: with
 // PruneOnEvent, a deletion leaves the file in Git.
 func (m *folderApplyModel) snapshotHides() bool {
@@ -573,7 +585,7 @@ func (m *folderApplyModel) endsWell() {
 // draw makes up the next step.
 func (m *folderApplyModel) draw(rnd *rand.Rand) scenarioStep {
 	pick := func(from ...string) string { return from[rnd.Intn(len(from))] }
-	switch n := rnd.Intn(22); {
+	switch n := rnd.Intn(24); {
 	case n < 7:
 		return m.drawChange(rnd)
 	case n < 10:
@@ -598,6 +610,9 @@ func (m *folderApplyModel) draw(rnd *rand.Rand) scenarioStep {
 		return step
 	case n < 21:
 		return scenarioStep{op: opRetry}
+	}
+	if rnd.Intn(3) == 0 {
+		return scenarioStep{op: opWait}
 	}
 	return scenarioStep{op: opSnapshot}
 }

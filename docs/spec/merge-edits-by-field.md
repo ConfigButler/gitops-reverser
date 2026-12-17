@@ -61,7 +61,8 @@ from the older one.
 
 **An edit that no event told of has no author.** It happens when the watch starts again and a snapshot shows a change.
 That change gets a commit by [an unknown author](attribution.md), and not a place in the commit of whoever edits the
-object next.
+object next. A snapshot is not written over Git while a push waits for its apply, however long that fails. So the push
+stays, and edits that the events did tell of keep their authors.
 
 An edit that is set back before its commit is no edit, and gets no commit.
 
@@ -81,12 +82,19 @@ Git's version is written, over any edit that is not in Git:
 
 - **After an apply that failed,** edits go to Git beside a push that was not applied. The next apply is tried after 2
   seconds, and then after longer.
+- **When two edits cancel each other out in two commits,** Git can hold the first one beside a push for a moment. The
+  second commit corrects it.
 - **When two edits wait in two commits** and the push changed the field of the second: until that one is in, Git holds
   the pushed value beside the first edit.
 - **When GitOps Reverser stops** while a push waits for its apply, the edits go out first.
 
 After a restart, GitOps Reverser does not know which commit was applied last. Edits stay all the same. An object of a type
 that is not watched, and whose file left Git meanwhile, is not deleted.
+
+**When folder-apply restarts after an apply that failed halfway,** it no longer knows what it wrote to an encrypted
+object. Reverting that push leaves the pushed value in the cluster, although the apply succeeds. folder-apply logs
+`What a failed run wrote to an encrypted object cannot be taken out`, with the object. Set the value in the cluster to
+correct it: a new push to that field loses, since the old value looks like an edit ([how to fix that](../TODO.md)).
 
 ## Design choices
 

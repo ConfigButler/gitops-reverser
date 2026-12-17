@@ -358,14 +358,11 @@ nothing else.
   and a `Repair` applies the tip that holds it, once the hold ends. An edit stays open until an
   apply of a commit that holds it has ended, so a write by the applier that the watch delivers late
   still asks for a `Repair`: it costs one apply too many at most, never an edit.
-- **A second edit to the same object before the `Repair` keeps the first.** Somebody edits field
-  `a` while an apply runs, the applier writes the old `a` back, and somebody edits field `b` before
-  the `Repair` has written the object. That event carries the old `a`, and only `b` changed in it, so Git
-  gets `b` beside the new `a`, and the `Repair` applies both. Two edits of one field are another matter: the
-  second wins, and a list that does not merge by item, such as `args`, is one field. An object that is
-  written whole, such as an encrypted `Secret`, loses the first edit: the log line `An edit may be lost`
-  names the object and both authors, and `apply_edits_possibly_lost_total` counts it
-  ([why audit cannot save it](facts/second-edit-before-a-repair.md)).
+- **A second edit to the same object before the `Repair` loses the first, with Flux and Argo CD.** Somebody edits
+  field `a` while an apply runs, the applier writes the old `a` back, and somebody edits field `b` before the `Repair`
+  has written the object. That write carries the old `a`, and it is mirrored as it came: Git and the cluster end with
+  the old `a`. The log line `An edit may be lost` names the object and both authors, and
+  `apply_edits_possibly_lost_total` counts it ([why audit cannot save it](facts/second-edit-before-a-repair.md)).
 - **A failed operation is decided again from scratch**, after that applier's own backoff (2 seconds
   doubling to 5 minutes), after a flush, at the tip as it is then.
 - **An operation still in flight after 5 minutes is `Unresolved`.** It is still followed, nothing
@@ -451,8 +448,9 @@ change rather than which files:
 In a kustomize layout, the edit is projected back through the build first, and only the fields that
 document is responsible for are touched. An edit the projection cannot place is refused.
 
-**An example.** Alice changes `replicas` through the API while Bob changes `image` in Git on the same object. Git gets
-Alice's `replicas` beside Bob's `image`, and the apply of that commit brings both to the cluster.
+**An example.** Alice changes `replicas` through the API while Bob changes `image` in Git on the same object. With
+folder-apply, Bob's `image` is applied beside Alice's `replicas`, and then her `replicas` goes to Git. With Flux or Argo
+CD, her whole object goes to Git, with the old `image` in it.
 
 ### The split-ownership alternative
 

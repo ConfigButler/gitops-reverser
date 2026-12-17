@@ -146,6 +146,35 @@ func TestApplyEpoch_SnapshotsAreHeldNoLongerThanTheLimit(t *testing.T) {
 	assert.Empty(t, loop.snapshotStale(alphaSnapshot(nil)), "held for the limit: used anyway")
 }
 
+// An apply that folder-apply keeps failing does not make a snapshot one that is written over Git. One is asked for at the
+// limit, for what no event told of, and the next one a whole limit later.
+func TestApplyEpoch_WithFolderApplyTheLimitAsksAgainAndWritesNothingOverGit(t *testing.T) {
+	c := newFakeCluster(t, "limit", map[string]values{"web": {"a": "a1"}, "app": {"a": "a1", "b": "b1"}})
+	now := time.Now()
+	c.worker.clock = func() time.Time { return now }
+	c.forbidden["app"] = true
+	c.pushes(map[string]values{"app": {"a": "a9", "b": "b1"}})
+	c.look()
+	c.answers(c.asked())
+	c.snapshot()
+	c.loop.endWake(0)
+	require.False(t, c.snapshotAsked, "Git is ahead")
+
+	now = now.Add(snapshotHoldLimit)
+	c.loop.rerequestSnapshots()
+	require.True(t, c.snapshotAsked)
+	c.edits(alice, "web", values{"a": "a2"})
+	c.undelivered = nil // the snapshot is the first to tell of it
+	c.snapshot()
+	assert.False(t, c.snapshotAsked, "not at once again")
+	assert.Equal(t, now.Add(snapshotHoldLimit), c.loop.snapshotHoldDeadline())
+	c.publishAny()
+	app, _ := c.inGit("app")
+	assert.Equal(t, values{"a": "a9", "b": "b1"}, app, "the push stays")
+	web, _ := c.inGit("web")
+	assert.Equal(t, values{"a": "a2"}, web, "and the edit is mirrored although the apply keeps failing")
+}
+
 // TestApplyEpoch_InitialSnapshotsWaitForTheWorkersResyncs: settled for every collection, as the watch
 // side says, is not enough; the worker must not hold a resync of the GitTarget, queued or pending.
 func TestApplyEpoch_InitialSnapshotsWaitForTheWorkersResyncs(t *testing.T) {

@@ -531,7 +531,7 @@ label. The instrument list, queries and alerts are in [interpreting-metrics.md](
 - **Only Flux, Argo CD and folder-apply can be appliers.** The identity Flux or Argo CD writes as must be
   readable.
 - **An apply by Flux or Argo CD cannot reserve time.** An edit made during one is reverted on the cluster until the
-  `Repair` lands. A second edit to the same object before then loses the first when the object is written whole.
+  `Repair` lands. A second edit to the same object before then loses the first.
 - **The hold is branch-wide.** Every `GitTarget` and save on the branch waits for the slowest apply,
   up to 5 minutes, so the branch layout is also a performance choice.
 - **No pull requests;** the operator writes directly to branches.

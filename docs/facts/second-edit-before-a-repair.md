@@ -52,8 +52,8 @@ Reverser would have to work out each patch format and merge the result into Git 
 people's edits, and no longer a question of who wrote.
 
 The request is not even needed for that merge. The watch delivered all three versions, and comparing step 3 with step
-2 shows that only `b` changed. GitOps Reverser does that for every edit it can: it writes the fields that changed, and
-leaves the rest as Git has it. It cannot read Git's version of an encrypted file, so such an object is written whole.
+2 shows that only `b` changed. GitOps Reverser does that in a folder that folder-apply applies. With Flux and Argo CD it
+writes the whole object ([why](#what-would-prevent-it)).
 
 ## Why nobody is stopped by a 409
 
@@ -109,7 +109,7 @@ to notice.
 ## What GitOps Reverser does: it says so
 
 At step 3 the branch worker knows that the applier wrote over the object's last edit, and that no `Repair` has
-written the object since. When it writes Bob's version as the whole object, it then:
+written the object since. When it writes Bob's version, it then:
 
 - **logs** `An edit may be lost`, with the object, both authors, both audit IDs and both `resourceVersion`s. The
   fields that start with `lost` are of the first edit;
@@ -120,8 +120,6 @@ A deletion counts for every object: the applier makes a deleted object again, an
 It says *may*. Bob can have set `a2` again himself, and nothing compares the values. It also stays silent in a
 few cases where an edit can be lost:
 
-- both edits changed one field, and the last one wins. A list that does not merge by item, such as `args`, is one field,
-  so this holds for two edits of different items in it;
 - the operator restarted between the two edits, because open edits live in memory;
 - the second edit was seen in a snapshot, after a watch had to start over, and not as an event;
 - Flux reported the end of the `Repair` before the second edit's event was handled;

@@ -32,7 +32,12 @@ import (
 //     so holding it for an apply would wait on itself.
 //   - A GitTarget whose snapshots were held for snapshotHoldLimit uses the next one anyway: an
 //     apply that keeps failing must not leave drift unmirrored for as long as it fails. The C2
-//     policy, API wins, then applies to whatever the push changed.
+//     policy, API wins, then applies to whatever the push changed. That is for Flux and Argo CD.
+//
+// In a folder that folder-apply applies, a snapshot that is discarded has its drift mirrored all the same: the worker
+// knows what Git and the cluster are apart by, and noteFollowed makes an edit of what no event told of. Written over Git,
+// the snapshot would only undo the push, and put several people's edits in one commit. So the limit has it asked for
+// again there, and it is discarded again for as long as Git is ahead.
 
 // snapshotHoldLimit is how long F3 may hold off a GitTarget's resyncs, from the first snapshot asked
 // for again: applierRetryMax, so an applier at full backoff gets at least one more attempt first.
@@ -128,7 +133,8 @@ func (l *branchWorkerEventLoop) snapshotStale(req *ResyncRequest) string {
 
 // snapshotsWait reports whether F3 applies to a resync: the branch has an applier, the snapshot is
 // not its collection's initial one, and the GitTarget's snapshots have not been held for
-// snapshotHoldLimit already. A snapshot let through by the limit is logged and counted as used.
+// snapshotHoldLimit already. A snapshot let through by the limit is logged and counted as used. With folder-apply the
+// limit lets none through.
 //
 // So is the first one of a collection since its GitTarget named a FolderApplyClaim: no apply is asked for before it is in
 // Git (barrierHold).
@@ -145,6 +151,9 @@ func (l *branchWorkerEventLoop) snapshotsWait(req *ResyncRequest) bool {
 		l.awaitingFolders[itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace)] {
 		return false
 	}
+	if state := l.applierOf(req.GitTargetName, req.GitTargetNamespace); state != nil && state.reports != nil {
+		return true
+	}
 	since, held := l.snapshotHeldSince[resyncTargetKey(req)]
 	if !held || l.w.now().Sub(since) < snapshotHoldLimit {
 		return true
@@ -159,13 +168,17 @@ func (l *branchWorkerEventLoop) snapshotsWait(req *ResyncRequest) bool {
 }
 
 // discardSnapshot answers a resync whose snapshot is stale, and asks for a fresh one of its GitTarget
-// once Git is no longer ahead.
+// once Git is no longer ahead. One that was asked for at the limit starts a new hold, or the next one would be asked for
+// at once.
 func (l *branchWorkerEventLoop) discardSnapshot(req *ResyncRequest, reason string) {
 	key := resyncTargetKey(req)
 	l.w.Log.Info("Discarding a resync snapshot; a fresh one is asked for once the apply is done",
 		"gitTarget", key, "scope", req.Scope.String(), "reason", reason)
 	req.reply(ResyncResult{Err: fmt.Errorf("%w: %s", ErrResyncDiscarded, reason)})
 	l.recordStaleSnapshot(staleSnapshotDiscarded)
+	if l.heldForTheLimit(key) {
+		delete(l.snapshotHeldSince, key)
+	}
 	l.rerequestSnapshot(itypes.NewResourceReference(req.GitTargetName, req.GitTargetNamespace))
 }
 
@@ -187,7 +200,7 @@ func (l *branchWorkerEventLoop) rerequestSnapshot(target itypes.ResourceReferenc
 }
 
 // heldForTheLimit reports whether a GitTarget's snapshots have been held for snapshotHoldLimit: its
-// next one is asked for, and used, whatever is ahead.
+// next one is asked for whatever is ahead, and used unless folder-apply applies the folder.
 func (l *branchWorkerEventLoop) heldForTheLimit(key string) bool {
 	since, held := l.snapshotHeldSince[key]
 	return held && l.w.now().Sub(since) >= snapshotHoldLimit

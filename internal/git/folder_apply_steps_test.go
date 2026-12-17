@@ -40,6 +40,7 @@ import (
 //	apply during=edit:bob:one:a=v13   bob edits one between its dry run and its write; also during=delete:bob:one
 //	retry                             the next try of an apply that failed is due
 //	snapshot                          the watch starts again, with a snapshot
+//	wait                              so long that the worker looks again although an apply keeps failing (snapshotHoldLimit)
 //	settle                            everything that is left to do happens, and the rules for the end are checked
 //
 // The API server refuses an object when the numbers of a and b add up to a multiple of five, and it fills in a default: d
@@ -67,6 +68,7 @@ const (
 	opApply    = "apply"
 	opRetry    = "retry"
 	opSnapshot = "snapshot"
+	opWait     = "wait"
 	opSettle   = "settle"
 )
 
@@ -198,7 +200,7 @@ func parseStep(line string) (scenarioStep, error) {
 			count, err := strconv.Atoi(words[1])
 			return scenarioStep{op: opSee, count: count}, err
 		}
-	case opClose, opRetry, opSnapshot, opSettle:
+	case opClose, opRetry, opSnapshot, opWait, opSettle:
 		if len(words) == 1 {
 			return scenarioStep{op: words[0]}, nil
 		}
