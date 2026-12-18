@@ -3,6 +3,7 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -930,4 +931,69 @@ func TestFolderApply_ReapplyNamesOnlyTheRefusedObject(t *testing.T) {
 	assert.Equal(t, "a1", c.objects["web"].data["a"])
 	assert.Equal(t, "a2", c.objects["busy"].data["a"])
 	c.settled()
+}
+
+// A push breaks the folder, and the next push mends it. Somebody takes a key away while it is broken, which waits, since
+// the folder cannot be read; somebody else takes another one away right after the mending push. Both stay taken away,
+// in the cluster and in Git: what the mending push changed is told from the commit that was applied last, which built,
+// and not from the broken one.
+func TestFolderApply_APushThatMendsABrokenFolderKeepsEveryEdit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("it starts an API server")
+	}
+	c := newFakeClusterOn(t, "mends", map[string]values{"web": {"a": "a1", "b": "b1", "c": "c1", "d": "auto"}}, true,
+		newRealCluster(t))
+	c.remote.push(map[string]*string{echoFile("broken"): new("kind: [\n")}, "outside: a file that does not build")
+	c.look()
+	broken := c.answers(c.asked())
+	require.Equal(t, ApplyFailed, broken.Outcome)
+	require.Equal(t, string(protocol.CauseBuildFailed), broken.Cause, broken.Err)
+
+	c.edits(alice, "web", values{"b": ""})
+	c.deliver()
+	c.publishAny()
+	c.loop.endWake(0)
+	c.requester.taken()
+
+	c.remote.push(map[string]*string{echoFile("broken"): nil, echoFile("web"): new(dataDocument("web",
+		values{"a": "a9", "c": "c1", "d": "auto"}))}, "outside: the fix, which changes a")
+	c.edits(bob, "web", values{"c": ""})
+	c.deliver()
+	c.look()
+	c.answersAll()
+
+	assert.Equal(t, values{"a": "a9", "d": "auto"}, c.objects["web"].data)
+	c.settled()
+	git, _ := c.inGit("web")
+	assert.Equal(t, values{"a": "a9", "d": "auto"}, git)
+}
+
+// folder-apply cannot build the folder of the commit that was applied last: its key is gone, say. It writes nothing,
+// the edit that waits is pushed, and then the whole folder is written, with the edit in it. Once that succeeds, the
+// next push is told from it again.
+func TestFolderApply_WhenTheFolderAppliedLastNoLongerBuildsTheEditGoesFirst(t *testing.T) {
+	c := newFakeCluster(t, "before-not-built", map[string]values{"web": {"a": "a1", "b": "b1"}})
+	c.pushes(map[string]values{"web": {"a": "a9", "b": "b1"}})
+	c.edits(alice, "web", values{"b": "b2"})
+	c.deliver()
+	c.look()
+	req := c.asked()
+	require.NotNil(t, req.Files.Before)
+	req.Report(ApplyResult{ID: req.ID, Outcome: ApplyFailed, Cause: string(protocol.CauseBeforeNotBuilt),
+		Err: errors.New("the folder builds, and not as it was before the push")})
+	c.loop.endWake(0)
+	assert.Equal(t, values{"a": "a1", "b": "b2"}, c.objects["web"].data, "nothing was written")
+
+	whole := c.retries()
+	require.NoError(t, whole.Files.Err)
+	assert.Nil(t, whole.Files.Before, "the whole folder")
+	git, _ := c.inGit("web")
+	assert.Equal(t, values{"a": "a9", "b": "b2"}, git, "the edit is in what is written")
+	c.answers(whole)
+	assert.Equal(t, values{"a": "a9", "b": "b2"}, c.objects["web"].data)
+	c.settled()
+
+	c.pushes(map[string]values{"web": {"a": "a10", "b": "b2"}})
+	c.look()
+	assert.NotNil(t, c.asked().Files.Before, "the commit applied last says what a push changed again")
 }

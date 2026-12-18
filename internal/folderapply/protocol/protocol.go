@@ -128,6 +128,10 @@ const (
 	CauseKubeConfigInvalid Cause = "KubeConfigInvalid"
 	// CauseBuildFailed says the folder does not build, or a file of it cannot be decrypted.
 	CauseBuildFailed Cause = "BuildFailed"
+	// CauseBeforeNotBuilt says the folder builds, and the files of Request.Before do not: they no longer decrypt, say.
+	// Nothing tells then what the push changed. Nothing was written: ask again without Before, which writes the whole
+	// folder, once the edits that wait are in Git.
+	CauseBeforeNotBuilt Cause = "BeforeNotBuilt"
 	// CauseTooLarge says the run's inventory does not fit the FolderApplier's status.
 	CauseTooLarge Cause = "TooLarge"
 	// CauseOwnedByAnother says objects name another FolderApplier: the end lists them.

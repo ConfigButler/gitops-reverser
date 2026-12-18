@@ -725,13 +725,21 @@ func TestPush_AfterOneThatFailedHalfway(t *testing.T) {
 	require.Equal(t, map[string]any{"b": "9"}, dataOf(p.get(b)))
 }
 
-// The folder did not build, and the push mends it. Nobody can tell what it changed, so it is written as Git has it.
-func TestPush_ToAFolderThatDidNotBuildIsWrittenAsGitHasIt(t *testing.T) {
+// The folder as it was before the push no longer builds: its key is gone, say. Nobody can tell what the push changed, so
+// the run writes nothing and says why. Asked again for the whole folder, it writes it as Git has it.
+func TestPush_WhenTheFolderBeforeItDoesNotBuildNothingIsWritten(t *testing.T) {
 	a := configMapOf("a", "a: '1'")
 	p := inSync(t, map[string]string{"a": a})
+	p.edits(a, "2", "data", "b")
 	p.git["apps/web/a.yaml"] = "kind: ["
-	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9'")}))
-	require.Equal(t, map[string]any{"a": "9"}, dataOf(p.get(a)))
+	run := p.push(map[string]string{"a": configMapOf("a", "a: '9', b: '2'")})
+	require.Equal(t, protocol.PhaseFailed, run.Phase)
+	require.Equal(t, protocol.CauseBeforeNotBuilt, run.Cause, run.Reason)
+	require.Empty(t, run.Written)
+	require.Equal(t, map[string]any{"a": "1", "b": "2"}, dataOf(p.get(a)), "the edit is still there")
+
+	p.succeeds(p.run(p.git))
+	require.Equal(t, map[string]any{"a": "9", "b": "2"}, dataOf(p.get(a)))
 }
 
 // The folder goes to another namespace, and the request says that the push changed nothing: what was applied stays. A

@@ -304,10 +304,12 @@ func (r *realCluster) applies(c *fakeCluster, ask ApplyRequest) ApplyResult {
 	if run.Phase != protocol.PhaseSucceeded {
 		require.Contains(
 			r.t,
-			[]protocol.Cause{protocol.CauseWriteRefused, protocol.CausePruneFailed},
+			[]protocol.Cause{protocol.CauseWriteRefused, protocol.CausePruneFailed, protocol.CauseBuildFailed,
+				protocol.CauseBeforeNotBuilt},
 			run.Cause,
 			run.Reason,
 		)
+		res.Cause = string(run.Cause)
 		res.Outcome, res.Err = ApplyFailed, errors.New(run.Reason)
 	}
 	return res

@@ -267,7 +267,7 @@ Alert on `edited` and `refused` deletions: somebody thinks that an object is gon
 | `spec.onRefusal: Reapply`, and the refused commit held more than one edit | All of its edits are put back |
 | The file and the watch use another `apiVersion` | No merge: Git's version is written, as today |
 | An encrypted custom resource gets a value for a field that had its default until now | The default wins: it looks like an edit, since the file did not hold it, and GitOps Reverser keeps no other version of an encrypted object. `kept` names the field |
-| The folder did not build before the push, or its files cannot be decrypted any more | Nobody can tell what the push changed. Git's version is written, as today |
+| The folder of the commit applied last no longer builds: its files cannot be decrypted any more, say | Nobody can tell what the push changed. folder-apply writes nothing (`BeforeNotBuilt`); the edits are pushed, and then the whole folder is written |
 | GitOps Reverser does not follow a type that is in the folder | Git's version is written, as today: no edit of it would reach Git |
 | Somebody edits an object faster than folder-apply can write | The apply fails after three retries, and is asked again. A status update does not count: [the write tests the content](idea-content-version.md#what-we-do-the-write-says-what-it-depends-on), and not the version |
 | An object that the push deletes changes faster than folder-apply can delete, also only in its status | The same. A deletion can only test the version |

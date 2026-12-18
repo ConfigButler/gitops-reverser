@@ -447,6 +447,7 @@ GitOps Reverser asks again after a backoff, of 5 minutes at most, so a fix needs
 | --- | --- |
 | `KubeConfigInvalid` | Check the `Secret` of `spec.kubeConfig`, its key, and folder-apply's `get` on it. The kubeconfig must hold its credentials itself |
 | `BuildFailed` | Build the folder with `kustomize build`. For an encrypted file, check the key in `spec.decryption`'s `Secret` and folder-apply's `get` on it |
+| `BeforeNotBuilt` | Nothing. The folder of the commit applied last no longer builds, for instance after a new decryption key. GitOps Reverser pushes the edits that wait and has the whole folder written ([why](spec/merge-edits-by-field.md#what-a-push-is-compared-with)) |
 | `WriteRefused` | Read the reason: an invalid object, a kind the cluster does not serve, a missing permission of the ServiceAccount, or an object still being deleted. When it says `dry run`, nothing of that object's stage was written |
 | `OwnedByAnother` | [Move the object](#move-an-object-to-another-folder), or drop it from one of the two folders |
 | `PruneFailed` | Every write succeeded. Look at what refuses the delete |

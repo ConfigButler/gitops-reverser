@@ -389,6 +389,9 @@ spec:
                         read or used.
                       - "BuildFailed": the folder does not build, or a file of it cannot be
                         decrypted.
+                      - "BeforeNotBuilt": the folder builds, and not as it was at the commit
+                        applied last, so nothing tells what the push changed. Nothing was
+                        written; GitOps Reverser asks again for the whole folder.
                       - "TooLarge": the folder holds more objects than this status can.
                       - "OwnedByAnother": objects name another FolderApplier; ownedByAnother
                         lists them.

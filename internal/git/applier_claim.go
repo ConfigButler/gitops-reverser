@@ -397,6 +397,9 @@ type applierState struct {
 	// folder is the folder an applier that builds from the request applies, as its claim last read it,
 	// nil while it has not (applier_files.go).
 	folder *requestFolder
+	// beforeNotBuilt says folder-apply could not build the folder of the commit applied last, so nothing tells what a
+	// push changed: until an apply succeeds, the whole folder is written, after the edits that wait (writesWhole).
+	beforeNotBuilt bool
 }
 
 // restoreLag sets lag for the converge an attempt gives back, before it is merged: it is only
@@ -910,7 +913,7 @@ func (l *branchWorkerEventLoop) closeWindowsForApply(
 	due []*applierState, among map[*openWindow]bool,
 ) map[*openWindow]bool {
 	due = slices.DeleteFunc(slices.Clone(due), func(state *applierState) bool {
-		return state.reports != nil && !state.movesObjects() // folder-apply writes over no edit
+		return state.reports != nil && !state.writesWhole() // folder-apply writes over no edit
 	})
 	var open []*openWindow
 	for _, window := range l.windows.all() {

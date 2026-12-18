@@ -480,8 +480,9 @@ func (r *run) filesBefore() map[string][]byte {
 }
 
 // pushOf is what the push changed, from the files before it and the objects after it. It is nil for a request that does
-// not say, and for a folder that did not build before the push: nobody can tell then what the push changed, and that
-// push may be the one that mends the folder.
+// not say. When the files before it do not build, nobody can tell what the push changed, and the run fails before it
+// writes anything: written whole, the folder would go over every edit that is not in Git yet
+// (protocol.CauseBeforeNotBuilt).
 func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byte,
 	objects []*unstructured.Unstructured, manifests map[*unstructured.Unstructured][]byte) (*push, error) {
 	if files == nil {
@@ -498,10 +499,8 @@ func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byt
 	before, err := buildFolder(ctx, files, r.cfg.Path, r.cfg.TargetNamespace, dec)
 	r.req.Before, r.req.Known, r.req.Unfinished = nil, nil, nil
 	if err != nil {
-		ctrl.Log.WithName("folder-apply").
-			Info("the folder did not build before the push, so it is written over any edit",
-				"folderApplier", r.cfg.Owner, "commit", r.req.Commit, "error", err.Error())
-		return nil, nil //nolint:nilnil // as above
+		return nil, failed(protocol.CauseBeforeNotBuilt, fmt.Errorf(
+			"the folder builds, and not as it was before the push, so nothing tells what the push changed: %w", err))
 	}
 	for _, obj := range before {
 		own(obj, r.cfg.Owner)
