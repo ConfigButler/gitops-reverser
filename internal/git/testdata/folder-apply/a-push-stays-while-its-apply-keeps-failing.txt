@@ -1,0 +1,9 @@
+# An apply keeps failing for so long that the worker asks for a snapshot all the same. That tells what the cluster has,
+# and not that the push has to go.
+#
+# breaks: then a push that nobody edited is in the cluster
+push heard two:a=v1,b=v21
+apply forbid=two
+snapshot
+wait
+snapshot

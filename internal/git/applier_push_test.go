@@ -513,9 +513,16 @@ func TestFolderApply_ARevertOfAnEditBesideAPushThatIsNotAppliedReachesTheCluster
 }
 
 // Alice and Bob both edit an object while an apply runs, and the watch starts again before the answer is in. The snapshot
-// holds both edits, and the events say whose each is.
+// holds both edits, and the events say whose each is. That is so as well after applies that failed for longer than
+// snapshotHoldLimit.
 func TestFolderApply_ASnapshotDuringAnApplyDoesNotPutOnePersonsEditInAnothersCommit(t *testing.T) {
-	for name, lost := range map[string]bool{"both events came": false, "Bob's event was lost with the watch": true} {
+	for name, tt := range map[string]struct{ lost, waited bool }{
+		"both events came":                      {},
+		"Bob's event was lost with the watch":   {lost: true},
+		"after the limit, both events came":     {waited: true},
+		"after the limit, Bob's event was lost": {lost: true, waited: true},
+	} {
+		lost := tt.lost
 		t.Run(name, func(t *testing.T) {
 			c := newFakeCluster(t, "two-authors", map[string]values{"web": {"a": "a1", "b": "b1"}, "app": {"a": "a1"}})
 			c.pushes(map[string]values{"app": {"a": "a9"}})
@@ -527,6 +534,10 @@ func TestFolderApply_ASnapshotDuringAnApplyDoesNotPutOnePersonsEditInAnothersCom
 			c.edits(bob, "web", values{"b": "b2"})
 			if !lost {
 				c.deliver()
+			}
+			if tt.waited {
+				key := itypes.NewResourceReference(echoTarget, "default").String()
+				c.loop.snapshotHeldSince = map[string]time.Time{key: time.Now().Add(-snapshotHoldLimit)}
 			}
 			c.snapshot()
 			req.Report(res)

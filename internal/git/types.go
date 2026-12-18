@@ -451,17 +451,6 @@ type PendingWrite struct {
 	// event it left unchanged are not retained in that commit's message (unchangedNotRetained). Nil
 	// when every event changed it, or before the first execution. Loop-goroutine only.
 	changedBy []bool
-	// keptFromGit names, by objectKey, the fields in which Git held another value than the cluster when the latest
-	// execution put an edit on the object (merged_objects.go). Loop-goroutine only.
-	keptFromGit map[string][]string
-	// fallBack says which objects the write puts back to the cluster's version, because an applier could not apply
-	// what Git held of them (merged_objects.go). Empty for every other write.
-	fallBack []mergedObject
-	// replacedByFallBack is what Git held of those objects when the write was first planned, by objectKey. A replay onto
-	// a tree that holds something else writes none of them.
-	replacedByFallBack map[string]string
-	// unwrittenSeq is the loop's unwrittenSeq when a snapshot was decided (snapshotWritten).
-	unwrittenSeq uint64
 	// refilled says that the write is of objects that folder-apply applies: the loop has its events hold what they write
 	// each time that changes (cluster_versions.go).
 	refilled bool
@@ -868,9 +857,9 @@ type Event struct {
 	// it; a refused write reports the refusal for it (PathRefusalReporter). See source_collection.go.
 	SourceCollection types.CollectionKey
 
-	// edits are what the event's edits changed, for an object that is written by field; empty for one that is
-	// written whole. Object is the last version either way. Stamped by the branch worker (object_edit.go).
-	edits []objectEdit
+	// edit is what the event changes of its object, for one that is written by field; nil for one that is written
+	// whole. Object is the last version either way. Stamped by the branch worker (cluster_versions.go).
+	edit *objectEdit
 	// overtaken says that folder-apply deleted the object since, for a push that took its file away: there is nothing
 	// left to write. Stamped by the branch worker (cluster_versions.go).
 	overtaken bool

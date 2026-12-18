@@ -515,6 +515,12 @@ func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byt
 	if err != nil {
 		return nil, err
 	}
+	if forgotten := p.forgotten(); len(forgotten) > 0 {
+		ctrl.Log.WithName("folder-apply").
+			Info("What a failed run wrote to an encrypted object cannot be taken out: folder-apply restarted since, and "+
+				"takes it for an edit. Check the value in the cluster",
+				"folderApplier", r.cfg.Owner, "commit", r.req.Commit, "objects", forgotten)
+	}
 	p.reapply(r.req.Reapply)
 	p.declared = (&declarations{openAPI: r.cfg.OpenAPI}).of
 	return p, nil

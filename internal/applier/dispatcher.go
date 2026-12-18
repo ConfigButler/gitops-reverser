@@ -688,7 +688,6 @@ func (d *Dispatcher) completed(
 	result := git.ApplyResult{
 		ID: req.ID, Outcome: progress.Outcome, SuspendToken: progress.SuspendToken,
 		AppliedRevision: progress.AppliedRevision, Cause: progress.Cause, Wrote: progress.Wrote,
-		Refused: progress.Refused,
 	}
 	if progress.Outcome != git.ApplyFailed {
 		if progress.Message != "" {

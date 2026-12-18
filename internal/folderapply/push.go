@@ -79,6 +79,9 @@ type change struct {
 	// version is start, and wanted is what that run wanted of the object, nil for base.
 	unfinished    bool
 	start, wanted []byte
+	// forgotten says that a run that failed wrote a part of a push, and that this process does not know what: it started
+	// since, and the content of an encrypted object is in no request. What that run wrote then looks like an edit.
+	forgotten bool
 }
 
 // knownObject is an entry of protocol.Request.Known.
@@ -168,7 +171,9 @@ func (l lastKnown) changeOf(obj *unstructured.Unstructured, was []byte) *change 
 		}
 		// The request does not say what the last run made of it, so this process remembers that.
 		last, remembered := l.opened[named]
-		if c.unfinished = c.unfinished && remembered && last.UID == k.uid; c.unfinished {
+		remembered = remembered && last.UID == k.uid
+		c.forgotten = c.unfinished && !remembered
+		if c.unfinished = c.unfinished && remembered; c.unfinished {
 			c.start, c.base, c.wanted, c.fromFile = c.base, last.Content, last.Wanted, false
 		}
 	case !followed, k.apiVersion != obj.GetAPIVersion():
@@ -246,6 +251,18 @@ func inFolder(key objectKey, objects []*unstructured.Unstructured) bool {
 		k := keyOf(obj)
 		return k == key || (key.namespace == "" && k.group == key.group && k.kind == key.kind && k.name == key.name)
 	})
+}
+
+// forgotten are the objects of which nobody knows what a run that failed wrote to them, sorted.
+func (p *push) forgotten() []string {
+	var out []string
+	for key, c := range p.changes {
+		if c.forgotten {
+			out = append(out, strings.Trim(key.kind+"/"+key.namespace+"/"+key.name, "/"))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // isUnfinished reports whether a run that failed wrote a part of a push to an object.

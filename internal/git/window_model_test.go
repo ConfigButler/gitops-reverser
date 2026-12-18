@@ -4,7 +4,6 @@ package git
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -332,59 +331,13 @@ type modelEdit struct {
 	op    string
 	// bare is what keeping the edit's event costs without its request records.
 	bare int64
-	// merges says the edit is written by field: the model's folder is applied back, and the watch delivered a
-	// version of the object before it. same says it changed nothing in that version, so a commit writes it only
-	// where Git has no document of the object. An edit that does not merge writes its value whatever Git holds.
-	merges, same bool
-	// from and to number the object's versions before and after the edit, size is what keeping its version
-	// costs, and earlier is that of the versions kept beside it: those the applier wrote over since.
-	from, to      int
-	size, earlier int64
 	// requests are the records the edit's state carries: those of the edits of the same object it
 	// replaced in its window, no longer retained, then its own, without repeating an association.
 	requests []ObservedRequest
 }
 
 // charge is what keeping the edit costs: its event, and every record it carries.
-func (e modelEdit) charge() int64 { return e.bare + e.earlier + observedRequestsCharge(e.requests) }
-
-// changes reports whether a commit of the edit on tree changes the object's document.
-func (e modelEdit) changes(tree *modelTree) bool {
-	held, there := tree.values[e.obj]
-	if e.merges && e.same && there {
-		return false
-	}
-	return e.value != held
-}
-
-// over is the edit in the place of old, an edit of the same object in the same window: what a commit of each would
-// have left. It writes whole when either does, or when old deleted the object. One that changed nothing leaves what
-// old wrote.
-func (e modelEdit) over(old modelEdit) modelEdit {
-	e.merges = e.merges && old.value != ""
-	if !e.merges {
-		return e
-	}
-	if e.same {
-		e.value, e.same = old.value, old.same
-	}
-	e.merges = old.merges
-	if e.merges {
-		e.earlier = old.earlier
-		if old.to != e.from {
-			e.earlier += old.size
-		}
-	}
-	return e
-}
-
-// write is what a commit of the edit does to the tree: see set.
-func (t *modelTree) write(e modelEdit) []string {
-	if !e.changes(t) {
-		return nil
-	}
-	return t.set(e.obj, e.value)
-}
+func (e modelEdit) charge() int64 { return e.bare + observedRequestsCharge(e.requests) }
 
 // modelKeepRequests is the records an edit carries once it replaces an edit holding held: held, none
 // retained, then each of own that is not already there by UID, version and audit ID, which instead
@@ -458,7 +411,7 @@ func (w *modelWindow) edits(edit *modelEdit) []modelEdit {
 	replaced := false
 	for _, obj := range w.objs {
 		if edit != nil && obj == edit.obj {
-			out = append(out, edit.over(w.latest[obj]))
+			out = append(out, *edit)
 			replaced = true
 			continue
 		}
@@ -538,16 +491,12 @@ type modelCommit struct {
 }
 
 type windowModel struct {
-	// versions is the last version the watch delivered of each object of a folder the applier applies, numbered by
-	// versionSeq.
-	versions   map[string]modelVersion
-	versionSeq int
-	now        time.Time
-	windows    []*modelWindow
-	seq        int
-	saves      map[string]*modelSave
-	saveSeq    int
-	editSeq    int
+	now     time.Time
+	windows []*modelWindow
+	seq     int
+	saves   map[string]*modelSave
+	saveSeq int
+	editSeq int
 
 	// remote is Git, known what the worker's checkout holds of it, cluster the live objects.
 	remote, known modelTree
@@ -822,7 +771,7 @@ func (m *windowModel) plan(target string, edits []modelEdit) *modelTouch {
 // of documents, the kustomization among them.
 func (t *modelTouch) plan(tree *modelTree, edit modelEdit) bool {
 	before := tree.loc(edit.obj)
-	paths := tree.write(edit)
+	paths := tree.set(edit.obj, edit.value)
 	if len(paths) == 0 {
 		return false
 	}
@@ -841,19 +790,19 @@ func (t *modelTouch) plan(tree *modelTree, edit modelEdit) bool {
 	return true
 }
 
-// admit closes the windows the write edit by author cannot sit beside, and returns what its
+// admit closes the windows a write of obj with value by author cannot sit beside, and returns what its
 // window then touches: nil while it has no company. Every plan is made first, while the checkout
 // holds every decided write: the write alone, and with the window it joins. Then the windows planned
 // against an older revision are planned again, and those that depend on each other close; then the
 // window of another key; then every window that depends on the write's.
-func (m *windowModel) admit(author, key string, edit modelEdit) *modelTouch {
-	obj := edit.obj
+func (m *windowModel) admit(author, key, obj, value string) *modelTouch {
 	own := m.windowForWrite(author, obj)
 	if len(m.others(own)) == 0 {
 		m.closeForKey(own, key)
 		return nil
 	}
 	target := modelTargetOf(obj)
+	edit := modelEdit{obj: obj, value: value}
 	write := m.plan(target, []modelEdit{edit})
 	var joined *modelTouch
 	if own != nil {
@@ -909,40 +858,6 @@ func (m *windowModel) takeTouch(w *modelWindow, touch *modelTouch) {
 	}
 }
 
-// modelVersion is the last version the watch delivered of an object, whoever wrote it.
-type modelVersion struct {
-	value string
-	seq   int
-}
-
-// sawVersion records that the watch delivered obj at value, "" for a deletion. It is recorded only for a folder the
-// applier applies: the others are mirrored.
-func (m *windowModel) sawVersion(obj, value string) {
-	if !m.applies(modelTargetOf(obj)) {
-		return
-	}
-	if value == "" {
-		delete(m.versions, obj)
-		return
-	}
-	if m.versions == nil {
-		m.versions = map[string]modelVersion{}
-	}
-	m.versionSeq++
-	m.versions[obj] = modelVersion{value: value, seq: m.versionSeq}
-}
-
-// seen is the write edit, compared with the version before it, which it replaces.
-func (m *windowModel) seen(edit modelEdit) modelEdit {
-	before, known := m.versions[edit.obj]
-	m.sawVersion(edit.obj, edit.value)
-	if known && edit.value != "" {
-		edit.merges, edit.same = true, edit.value == before.value
-		edit.from, edit.to = before.seq, m.versions[edit.obj].seq
-	}
-	return edit
-}
-
 // write is appendLiveEvent's rules for one accepted write.
 func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 	m.editSeq++
@@ -951,8 +866,7 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 	if edit.value != "" {
 		m.history[edit.obj] = append(m.history[edit.obj], edit.value)
 	}
-	edit = m.seen(edit)
-	touch := m.admit(author, key, edit)
+	touch := m.admit(author, key, edit.obj, edit.value)
 	w := m.windowForWrite(author, edit.obj)
 	opened := w == nil
 	m.noteKeyed(author, key, w)
@@ -973,7 +887,6 @@ func (m *windowModel) write(author, key string, edit modelEdit, pressure bool) {
 	m.takeTouch(w, touch)
 	if old, ok := w.latest[edit.obj]; ok {
 		w.charge -= old.charge()
-		edit = edit.over(old)
 		edit.requests = modelKeepRequests(old.requests, edit.requests)
 	} else {
 		w.objs = append(w.objs, edit.obj)
@@ -1166,11 +1079,11 @@ func (m *windowModel) close(w *modelWindow, reason windowFinalizeReason) {
 	unchanged := map[string]bool{}
 	for _, obj := range w.objs {
 		edit := w.latest[obj]
-		changed := edit.changes(&m.known)
+		changed := edit.value != m.known.values[obj]
 		if changed || w.save != nil {
 			changes = append(changes, edit)
 			changesTree = changesTree || changed
-			m.known.write(edit)
+			m.known.set(obj, edit.value)
 		}
 		if !changed {
 			unchanged[obj] = true
@@ -1442,7 +1355,7 @@ func (m *windowModel) rebase(p *modelPending) {
 	var kept []modelEdit
 	p.changesTree = false
 	for _, edit := range p.changes {
-		changed := edit.changes(&m.known)
+		changed := edit.value != m.known.values[edit.obj]
 		if !p.committed && changed && p.unchanged[edit.obj] {
 			p.recordOnly[edit.obj] = true
 		}
@@ -1454,7 +1367,7 @@ func (m *windowModel) rebase(p *modelPending) {
 			kept = append(kept, edit)
 			p.changesTree = p.changesTree || changed
 		}
-		m.known.write(edit)
+		m.known.set(edit.obj, edit.value)
 	}
 	p.changes = kept
 	switch {
@@ -1557,7 +1470,7 @@ func (m *windowModel) publish() {
 		commit.checked = p.checked && !m.foreignUnseen && !m.fetchedAhead
 		var paths []string
 		for _, edit := range p.written() {
-			changed := m.remote.write(edit)
+			changed := m.remote.set(edit.obj, edit.value)
 			if len(changed) == 0 {
 				continue
 			}
@@ -1834,7 +1747,6 @@ func (m *windowModel) resync(charge int64) {
 	p := modelPending{target: echoTarget, author: DefaultCommitterName, resync: true, charge: charge}
 	for _, obj := range modelObjects {
 		value := m.cluster[obj]
-		m.sawVersion(obj, value)
 		if value == "" || value == m.known.values[obj] {
 			continue
 		}
@@ -1883,7 +1795,6 @@ func (m *windowModel) closeBeforeResync(target string) {
 // no window, save, pending write or schedule. Window numbers start again.
 func (m *windowModel) restart() {
 	m.pending, m.saves, m.given = nil, map[string]*modelSave{}, map[string]bool{}
-	m.versions = nil
 	m.known, m.bootstrapLocal, m.appliedTree = m.remote.clone(), maps.Clone(m.bootstrapped), m.remote.clone()
 	m.appliedUnreadable, m.pushedSinceApply = false, false
 	m.reset()
@@ -2467,11 +2378,6 @@ func (r *windowModelRun) writeEvent(author, key, obj, value, kind string, pressu
 	r.notef("%s %s %s=%q pressure=%v audit=%q tier=%s rv=%s", modelWho(author, key), kind, obj, value, pressure,
 		record.AuditID, record.Match, record.ResourceVersion)
 	edit := modelEdit{obj: obj, value: value, op: event.Operation, bare: bare, requests: event.Requests}
-	if event.Object != nil {
-		raw, err := json.Marshal(event.Object.Object)
-		require.NoError(r.t, err)
-		edit.size = int64(len(raw))
-	}
 	item := WorkItem{Request: &WriteRequest{Events: []Event{event}}}
 	if pressure {
 		limit := r.f.worker.branchBufferMaxBytes
@@ -2761,7 +2667,6 @@ func (r *windowModelRun) staleApply() {
 	r.wake(&WorkItem{Request: &WriteRequest{Events: []Event{event}}}, func() {
 		r.m.reached(reachStaleApply)
 		r.m.applyDue = true
-		r.m.sawVersion(obj, stale)
 	})
 }
 

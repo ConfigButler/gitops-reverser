@@ -385,7 +385,6 @@ func syncProgress(app *unstructured.Unstructured, token string) (Progress, bool)
 				Outcome:         git.ApplyFailed,
 				Message:         fmt.Sprintf("the sync ended %s: %s", phase, message),
 				AppliedRevision: applied,
-				Refused:         refusedByArgoCD(state),
 			}, true
 		default:
 			return Progress{Outcome: git.ApplyRunning}, true

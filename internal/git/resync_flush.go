@@ -67,7 +67,7 @@ func (l *branchWorkerEventLoop) applyResync(req *ResyncRequest) {
 	l.relistReports(req)
 	pendingWrite.Desired, pendingWrite.ownedElsewhere = l.withoutOwnedElsewhere(req)
 	pendingWrite.Committed = new(bool)
-	pendingWrite.origin.resync, pendingWrite.unwrittenSeq = req, l.unwrittenSeq
+	pendingWrite.origin.resync = req
 	l.decide(*pendingWrite)
 }
 
@@ -237,7 +237,7 @@ func commitResync(
 		return err
 	}
 	if pendingWrite.CommitMessage != "" {
-		// It says what was put back in Git, which no template knows of (applier_push.go, merged_objects.go).
+		// It says what was put back in Git, which no template knows of (applier_push.go).
 		rendered = pendingWrite.CommitMessage
 	}
 	committed := *pendingWrite
@@ -431,9 +431,6 @@ func (w *BranchWorker) applyResyncActionsToWorktree(
 	}
 	batch, scoped, err := w.resyncBatch(ctx, worktree, base, target)
 	if err != nil {
-		return ResyncStats{}, false, err
-	}
-	if err := batch.checkFallBack(pendingWrite); err != nil {
 		return ResyncStats{}, false, err
 	}
 	sweeps := target.PruneMode

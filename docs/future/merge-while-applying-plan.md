@@ -1,7 +1,8 @@
 # Plan: folder-apply merges a push into the live object
 
-> **Status: steps 1 and 2 of [three](#steps) are built:** folder-apply merges, and GitOps Reverser asks it first. How it
-> works is in [the spec](../spec/merge-edits-by-field.md#in-a-folder-that-folder-apply-applies).
+> **Status: all [three steps](#steps) are built:** folder-apply merges, GitOps Reverser asks it first, and the merge
+> in Git for Flux and Argo CD is gone. How it works is in [the
+> spec](../spec/merge-edits-by-field.md#how-a-push-and-an-edit-meet).
 
 **The Kubernetes API is the source of truth, so an apply must never take an edit away.** Today it does: folder-apply
 writes Git's version over the edit, and a `Repair` brings the edit back later. And when a push and an edit meet, Git
@@ -350,8 +351,8 @@ Three pull requests, each merged before the next one starts:
    fields there any
    more. `spec.onRefusal: Reapply` still puts a refused edit back, and then only for that object. With Flux on the same
    branch, folder-apply goes first, then the push, then Flux.
-3. **B: edits under Flux and Argo CD go to Git as whole objects again.** The merge in Git and its fallback go. The log
-   line and the metric for a lost edit stay.
+3. **B: edits under Flux and Argo CD go to Git as whole objects again: built.** The merge in Git and its fallback are
+   gone. The log line and the metric for a lost edit stay.
 
 Each one updates [architecture.md](../architecture.md), [the spec](../spec/merge-edits-by-field.md),
 [the guide](../bi-directional-folder-apply.md) and the [upgrade notes](../UPGRADING.md) for what it changes.

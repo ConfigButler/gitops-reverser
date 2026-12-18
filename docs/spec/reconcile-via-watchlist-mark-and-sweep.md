@@ -363,6 +363,11 @@ Three rules keep this from holding a resync forever:
   logged and counted. An apply that keeps
   failing must not leave drift unmirrored for as long as it fails; whatever the
   unapplied commit changed in those objects is then reverted, by the API-wins rule.
+  **With folder-apply the snapshot is asked for too, and never written over Git.** The
+  worker keeps the versions of each object there, so it takes every change that no
+  event told of from the discarded snapshot, as an edit, and the push stays. While Git
+  is ahead, it asks again every 5 minutes. A deletion that no event told of waits for the
+  first snapshot after the apply succeeded.
 
 Only the worker's own appliers count: other `GitProvider`s writing the same
 repository and branch are not consulted. Both outcomes are counted in

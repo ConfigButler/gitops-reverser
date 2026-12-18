@@ -183,35 +183,21 @@ func asJSON(t testing.TB, value any) string {
 	return string(raw)
 }
 
-// A commit window keeps its edits as one, and each edit may also have had a commit of its own. Git holds the same either
-// way. Only the place of an item can differ, when Git has items or an order of its own: with no such push, that is the
-// same as well.
-func TestProperty_EditsAsOneGiveWhatTheyGiveOneByOne(t *testing.T) {
+// Each commit puts its own edit on Git. Where Git was the cluster before the first of them, it is again after the last.
+func TestProperty_EditsOneByOneLeaveGitAsTheCluster(t *testing.T) {
 	d := deploymentDeclaration(t)
 	for seed := range uint64(4000) {
 		r := deploymentChanges{Rand: rand.New(rand.NewPCG(seed, 1))}
 		start := r.deployment(t)
-		git, pushed := start, r.IntN(3) > 0
-		if pushed {
-			git = r.changed(start)
-		}
-
-		oneByOne, version := git, start
-		var all *Change
+		git, version := start, start
 		for range 2 + r.IntN(4) {
 			next := r.changed(version)
 			if r.IntN(4) == 0 {
 				next = runtime.DeepCopyJSON(start) // set back
 			}
-			edit := Diff(version, next, d)
-			oneByOne, all, version = edit.Apply(next, oneByOne), Compose(all, edit), next
+			git, version = Diff(version, next, d).Apply(next, git), next
 		}
-		asOne := all.Apply(version, git)
-
-		require.Equal(t, asJSON(t, unordered(oneByOne)), asJSON(t, unordered(asOne)), "seed %d", seed)
-		if !pushed {
-			require.Equal(t, asJSON(t, version), asJSON(t, asOne), "seed %d: Git was the cluster, and is again", seed)
-		}
+		require.Equal(t, asJSON(t, version), asJSON(t, git), "seed %d", seed)
 	}
 }
 

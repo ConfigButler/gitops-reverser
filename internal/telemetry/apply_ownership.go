@@ -23,32 +23,20 @@ var ApplyOwnershipConflictsTotal metric.Int64Counter
 //	used      — the GitTarget's snapshots had been held for the limit (five minutes) while an apply
 //	            kept failing, so this one was decided anyway. Whatever the unapplied commit changed
 //	            in the objects it holds is reverted, as the API-wins rule says. A non-zero rate means
-//	            an applier is failing for minutes at a time.
+//	            an applier is failing for minutes at a time. Never in a folder that folder-apply applies.
 //
 // Registered in registerCounters (exporter.go) with every other counter.
 var StaleSnapshotsTotal metric.Int64Counter
 
 // EditsPossiblyLostTotal counts the edits an applier wrote over during an apply whose object was edited again before a
-// Repair put them back, and was then written as a whole object: one that is encrypted, or whose version before the edit
-// was not known. That object carries the applier's older value, so the first edit may be gone from Git and the cluster
-// alike (docs/facts/second-edit-before-a-repair.md). An edit that is written by field leaves the first one in Git, and
-// does not count. Labelled by {gitbranch_*, provider_*}. It counts what can be lost, not what was: a second edit that
-// sets the same value again loses nothing, and counts. The worker's log line names the object, both authors and both
-// audit IDs.
+// Repair put them back. That object carries the applier's older value, so the first edit may be gone from Git and the
+// cluster alike (docs/facts/second-edit-before-a-repair.md). It is for Flux and Argo CD: folder-apply writes over an edit
+// in a few cases only (docs/spec/merge-edits-by-field.md), and those count too. Labelled by {gitbranch_*, provider_*}.
+// It counts what can be lost, not what was: a second edit that sets the same value again loses nothing, and counts. The
+// worker's log line names the object, both authors and both audit IDs.
 //
 // Registered in registerCounters (exporter.go) with every other counter.
 var EditsPossiblyLostTotal metric.Int64Counter
-
-// ApplyMergedObjectsTotal counts the merged objects: an edit written beside other values that Git held, so the cluster
-// never ran the two together. Labelled by {gitbranch_*, provider_*, outcome}. outcome is a frozen enum:
-//
-//	written   - the merged object was pushed.
-//	applied   - an apply of a commit that held it succeeded: the two fit together.
-//	fell_back - the API server refused it, and the worker put it back to the version the cluster runs. What was pushed
-//	            to the object is gone from Git; the log line and the commit name the fields.
-//
-// Registered in registerCounters (exporter.go) with every other counter.
-var ApplyMergedObjectsTotal metric.Int64Counter
 
 // ApplyPushDroppedTotal counts what a push did not get because of an edit, in a folder that folder-apply applies: each
 // object once for each push. Labelled by {gitbranch_*, provider_*, what}. what is a frozen enum:

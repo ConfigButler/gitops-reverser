@@ -28,6 +28,20 @@ import (
 //
 // This file says which events, snapshots and commits move those versions.
 
+// versionKey is one object as one GitTarget watches it. Two GitTargets can watch one object, each over a stream of its
+// own, and one stream can be behind the other.
+type versionKey struct {
+	target itypes.ResourceReference
+	object clusterObject
+}
+
+func versionKeyOf(event Event) versionKey {
+	return versionKey{
+		target: itypes.NewResourceReference(event.GitTargetName, event.GitTargetNamespace),
+		object: clusterObjectOf(event),
+	}
+}
+
 // followedObject is an object of a folder that folder-apply applies.
 type followedObject struct {
 	versionLine
@@ -321,7 +335,7 @@ func (l *branchWorkerEventLoop) fill(events []Event, write uint64) bool {
 		old := *event
 		event.overtaken = is.is(was)
 		if is == nil {
-			event.Operation, event.Object, event.edits = string(itypes.OperationDelete), nil, nil
+			event.Operation, event.Object, event.edit = string(itypes.OperationDelete), nil, nil
 		} else if object := is.desired(); object != nil {
 			event.writes(was, is.uid, object, o.declared)
 		}
@@ -336,25 +350,21 @@ func (e *Event) writes(was *clusterVersion, uid string, after map[string]any, d 
 	if e.Operation == string(itypes.OperationDelete) {
 		e.Operation = string(itypes.OperationUpdate) // a push brought the object back since
 	}
-	e.Object, e.edits, e.sized = &unstructured.Unstructured{Object: after}, nil, false
+	e.Object, e.edit, e.sized = &unstructured.Unstructured{Object: after}, nil, false
 	before := was.desired()
 	if before == nil || was.uid != uid || before["apiVersion"] != after["apiVersion"] {
 		return
 	}
 	change := fieldmerge.Diff(before, after, d)
-	e.edits = []objectEdit{{after: e.Object, change: change, declared: d}}
+	e.edit = &objectEdit{after: e.Object, change: change}
 	e.overtaken = change == nil
 }
 
 // writesLike reports whether two events write the same.
 func (e *Event) writesLike(o *Event) bool {
-	if e.Operation != o.Operation || (e.Object == nil) != (o.Object == nil) || len(e.edits) != len(o.edits) {
+	if e.Operation != o.Operation || (e.Object == nil) != (o.Object == nil) || (e.edit == nil) != (o.edit == nil) ||
+		(e.edit != nil && !reflect.DeepEqual(e.edit.change, o.edit.change)) {
 		return false
-	}
-	for i := range e.edits {
-		if !reflect.DeepEqual(e.edits[i].change, o.edits[i].change) {
-			return false
-		}
 	}
 	return e.Object == nil || equality.Semantic.DeepEqual(e.Object.Object, o.Object.Object)
 }
@@ -570,6 +580,18 @@ func (l *branchWorkerEventLoop) closeWindowsOf(key versionKey) {
 			}
 		}
 	}
+}
+
+// clusterOf is the source cluster a GitTarget an applier applies watches, empty for any other.
+func (l *branchWorkerEventLoop) clusterOf(target itypes.ResourceReference) string {
+	for _, state := range l.appliers {
+		for _, listed := range state.targets {
+			if listed.ref == target {
+				return listed.cluster
+			}
+		}
+	}
+	return ""
 }
 
 // noteBaseline records that Git holds what a collection of a GitTarget held: from here on every edit in it is seen.

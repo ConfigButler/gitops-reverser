@@ -79,8 +79,8 @@ migration inventory must be taken BEFORE the upgrade); and a previously-defaulte
 removed by `kubectl apply`, which makes refusing one an upgrade nobody can complete.
 
 **Before you promise that an edit is never lost:**
-[`spec/merge-edits-by-field.md`](spec/merge-edits-by-field.md) says what an edit writes in a folder that is applied
-back, and where the whole object is still written. [`facts/second-edit-before-a-repair.md`](facts/second-edit-before-a-repair.md)
+[`spec/merge-edits-by-field.md`](spec/merge-edits-by-field.md) says what folder-apply promises, and what Flux
+and Argo CD do not. [`facts/second-edit-before-a-repair.md`](facts/second-edit-before-a-repair.md)
 covers the case that loses an edit then, why audit does not save it, and how it is logged and counted.
 [`facts/krm-stream-and-fieldmerge.md`](facts/krm-stream-and-fieldmerge.md) compares our merge with the one in krm-stream,
 which runs in the browser: the same results, and what each can take from the other.

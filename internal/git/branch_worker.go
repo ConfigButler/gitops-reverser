@@ -1264,16 +1264,6 @@ type branchWorkerEventLoop struct {
 	// openEdits are the edits, by object, that no apply of a commit holding them has ended for yet,
 	// each by its number from editSeq (applier_writes.go).
 	openEdits map[clusterObject]openEdit
-	// versions is the last version seen of each object of a folder an applier applies, and versionSeq numbers them
-	// (object_versions.go).
-	versions   map[versionKey]objectVersion
-	versionSeq uint64
-	// unwrittenSeq numbers the times that edits did not reach Git (didNotReachGit).
-	unwrittenSeq uint64
-	// mergedObjects are the objects Git holds with fields of an edit and other values than the cluster's beside them,
-	// until an apply of them succeeds or fails (merged_objects.go).
-	mergedObjects map[versionKey]mergedObject
-	mergedSeq     uint64
 	// followed is what the cluster has, and what Git had of it too, of each object of a folder that folder-apply
 	// applies (cluster_versions.go). baselines are the collections whose objects had a snapshot in Git since their
 	// GitTarget named its claim, and baselineAsked the GitTargets that were asked for one.
@@ -1476,7 +1466,6 @@ func (l *branchWorkerEventLoop) dispatch(item WorkItem) int64 {
 // finalizing it as identity, the byte cap or a zero window require.
 func (l *branchWorkerEventLoop) handleLiveEvents(request *WriteRequest) {
 	for _, event := range request.Events {
-		l.noteVersion(&event)
 		if !l.mirrors(&event) {
 			continue
 		}
@@ -1497,7 +1486,6 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 			l.edited(event)
 			event.Whole, event.sized = nil, false // the window keeps what Git gets
 		}
-		l.bringWhatIsMissing(&event)
 		opened, named := false, false
 		if window == nil {
 			window = l.windows.open(event, l.w.contentWriter, l.w.now())
@@ -1846,9 +1834,6 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 		l.dropWindow(window, pendingCR, fmt.Errorf("build pending write: %w", err))
 		return
 	}
-	if pendingWrite.Target().Suspend {
-		defer l.didNotReachGit(objectsOf(events), l.decisions)
-	}
 	pendingWrite.CommitMessage = effectiveMessage
 	pendingWrite.ChangeKey = window.ChangeKey
 	pendingWrite.WindowAuthor = window.authorInfo
@@ -1950,7 +1935,6 @@ func (l *branchWorkerEventLoop) gateBuiltWindow(
 // attached CommitRequest as Failed so the controller does not poll forever.
 func (l *branchWorkerEventLoop) dropWindow(window *openWindow, pendingCR *commitRequestID, cause error) {
 	l.windows.remove(window)
-	l.didNotReachGit(objectsOf(window.orderedEvents()), l.decisions)
 	l.recordWindowEnded(window.ref(), configv1alpha3.CommitWindowOutcomeDropped, cause.Error())
 	if pendingCR != nil {
 		l.resolveCommitRequest(*pendingCR, FinalizeResult{Branch: l.w.Branch, Err: cause})
@@ -2073,7 +2057,6 @@ func (l *branchWorkerEventLoop) pushPending() {
 	// the pushed commit's own SHA (§6.5) — "Committed" means "on the remote".
 	l.resolvePushedCommitRequests()
 	l.recordPushedWindows()
-	l.notePublishedMerges()
 	for i := range l.pendingWrites {
 		l.reachedGit(&l.pendingWrites[i])
 	}
@@ -2870,7 +2853,7 @@ func (w *BranchWorker) tightenPendingPruneModes(ctx context.Context, pendingWrit
 func (w *BranchWorker) estimateEventsSize(events []Event) int64 {
 	var total int64
 	for i := range events {
-		total += eventPayloadSize(&events[i]) + editsCharge(&events[i]) + observedRequestsCharge(events[i].Requests)
+		total += eventPayloadSize(&events[i]) + observedRequestsCharge(events[i].Requests)
 	}
 	return total
 }

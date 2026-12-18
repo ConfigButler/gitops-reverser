@@ -104,9 +104,8 @@ made is no conflict.
 Another policy would have to stop an edit that the API server already accepted, or leave Git and the cluster apart until
 somebody decides. A fixed rule keeps edits fast, and it can be explained in one sentence.
 
-The rule is for an edit that is [merged by field](spec/merge-edits-by-field.md). Where
-[the whole object is written](spec/merge-edits-by-field.md#when-the-whole-object-is-still-written), the API wins for all
-of it.
+The rule is for [folder-apply](spec/merge-edits-by-field.md). With Flux and Argo CD, and in a folder that is only mirrored,
+the API wins for the whole object.
 
 **Instead:** agree which side people edit for a given field, or
 [hand the field to one side](bi-directional.md#the-split-ownership-alternative).

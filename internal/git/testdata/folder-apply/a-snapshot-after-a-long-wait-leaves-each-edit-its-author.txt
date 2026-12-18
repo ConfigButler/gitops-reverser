@@ -1,0 +1,14 @@
+# Two people edit one object while an apply runs, after applies that failed for so long that the worker asks for a
+# snapshot all the same. The events of both wait for the answer, and the snapshot may not be written before them.
+#
+# breaks: no commit of the worker takes out what the cluster runs, unless somebody edited it
+push heard two:a=v1,b=v21
+apply forbid=two
+snapshot
+wait
+retry
+edit alice one a=v11
+edit bob one c=v13
+see all
+snapshot
+apply

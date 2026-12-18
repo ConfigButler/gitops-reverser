@@ -58,8 +58,3 @@ not take out what the cluster runs, or hold what somebody else edited.
 - **Some orders have no right answer.** When a push takes a file away, somebody deletes the object, and a new file
   comes, the object is made again.
 - **An edit whose event was lost has no author.** It gets a commit by an unknown author.
-
-## What is next
-
-Flux and Argo CD still use [the merge in Git](merge-while-applying-plan.md#flux-and-argo-cd), about 1,000 lines. Removing
-it is step 3 of the plan, and does not have to wait for anything here.

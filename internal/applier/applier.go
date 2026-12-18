@@ -133,8 +133,6 @@ type Progress struct {
 	// FolderApplier says either.
 	Cause string
 	Wrote git.AppliedWrites
-	// Refused are the objects a Failed operation could not write, since the API server refused them (refused.go).
-	Refused []git.RefusedObject
 }
 
 var (

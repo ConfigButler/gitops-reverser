@@ -794,64 +794,6 @@ spec:
 			expectNoCommitByKcpFlux(r.repo.CheckoutDir, r.cmFile("during"))
 		})
 
-		// Somebody pushes one field of an object and a person edits another, again and again and close together, so the
-		// edit comes before, during and after the apply of the push. Git and the workspace end with both every time.
-		It("keeps a push and an edit of two fields of one object", func() {
-			const name = "two-fields"
-			document := func(value, note string) string {
-				return fmt.Sprintf(
-					"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: %s\n  labels:\n"+
-						"    %s: \"true\"\ndata:\n  note: %s\n  value: %s\n",
-					name,
-					testNs,
-					timingLabelKey,
-					note,
-					value,
-				)
-			}
-			both := func(g Gomega) string {
-				out, err := r.liveKubectl(
-					"get",
-					"configmap",
-					name,
-					"--ignore-not-found",
-					"-o",
-					"jsonpath={.data.value}/{.data.note}",
-				)
-				g.Expect(err).NotTo(HaveOccurred())
-				return strings.TrimSpace(out)
-			}
-			inGit := func(g Gomega) string {
-				g.Expect(runGitIn(r.repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
-				out, err := gitRun(r.repo.CheckoutDir, "show", "origin/main:"+r.cmFile(name))
-				g.Expect(err).NotTo(HaveOccurred(), out)
-				return out
-			}
-			pushFileFromOutside(r.repo, r.cmFile(name), document("v0", "n0"), "e2e: another writer adds an object")
-			Eventually(both, echoApplyBudget, time.Second).Should(Equal("v0/n0"))
-
-			for i := 1; i <= 4; i++ {
-				value, note := fmt.Sprintf("v%d", i), fmt.Sprintf("n%d", i)
-				By("pushing " + value + " and setting " + note)
-				pushFileFromOutside(r.repo, r.cmFile(name), document(value, fmt.Sprintf("n%d", i-1)), "e2e: "+value)
-				time.Sleep(time.Duration(i-1) * time.Second)
-				_, err := r.liveKubectl(
-					"patch",
-					"configmap",
-					name,
-					"--type=merge",
-					"-p",
-					fmt.Sprintf(`{"data":{"note":%q}}`, note),
-				)
-				Expect(err).NotTo(HaveOccurred())
-				Eventually(func(g Gomega) {
-					g.Expect(inGit(g)).To(Equal(document(value, note)))
-					g.Expect(both(g)).To(Equal(value + "/" + note))
-				}, echoApplyBudget, time.Second).Should(Succeed())
-			}
-			expectNoCommitByKcpFlux(r.repo.CheckoutDir, r.cmFile(name))
-		})
-
 		// A save made in the workspace itself, next to the edit: a CommitRequest created there, served
 		// once the workspace's KubeProvider reconciles them and the CRD is installed. Before that, a
 		// request on this cluster for the GitTarget is refused, since the GitTarget mirrors the workspace.

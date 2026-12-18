@@ -35,6 +35,13 @@ green in CI on PR #476.
   applies the fetched artifact at once (`internal/applier/flux.go`, `Request`).
 - [ ] **F-h: small leaks and races.** The 5-minute hold can restart; the `Initial` flag races
   settlement; `snapshotHeldSince` and `applierState.named` leak.
+- [ ] **folder-apply: revert a half-applied push to a `Secret` after folder-apply restarted.** Today the pushed value
+  stays, the run succeeds, and only folder-apply's log says so ([the spec](spec/merge-edits-by-field.md)). The idea: the
+  operator sends the `version` of `agreed` back in `unfinished`. When the `Secret` is still at that version, nobody edited
+  it since, so folder-apply can take what it finds for what the failed run wrote. When it is not, the edit stays, and the
+  answer has to name the object in `kept`. No value has to be stored. Done when
+  `TestPush_ThatRevertsOneThatFailedHalfwayAfterARestartNamesTheSecretItLeaves` (`internal/folderapply/push_test.go`)
+  can expect the reverted value.
 - [ ] **Check Argo CD sync windows in `Configured`.** The guide says a sync window must not block
   GitOps Reverser's syncs; nothing checks it.
 - [ ] **Refuse or flag overrides that are not in Git** (Argo `spec.source.kustomize`; Flux
@@ -66,8 +73,8 @@ green in CI on PR #476.
   With the hold, the applier applies the commit it was asked for; what is left is an edit made during the
   apply, which a `Repair` puts back, unless the object is edited again first
   ([facts](facts/second-edit-before-a-repair.md)). `apply_edits_possibly_lost_total` says how often that
-  happens. An edit now writes only [the fields it changed](spec/merge-edits-by-field.md), so that is
-  left for objects that are written whole, such as a `Secret`. Decide whether it is still worth it.
+  happens. folder-apply [does not need it](spec/merge-edits-by-field.md): this is for Flux and Argo CD. Decide whether
+  it is still worth it.
 - [x] **#64: an edit lost to a second edit before its `Repair` is logged and counted.**
 - [x] **A no-op write's fact took over a person's version.** The exact `(uid, resourceVersion)` tier of
   the fact index keeps the first fact of a version, which is usually the maker's. Not always: a no-op

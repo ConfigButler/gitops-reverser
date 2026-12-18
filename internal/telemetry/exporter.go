@@ -639,7 +639,6 @@ func registerCounters() error {
 		{"gitopsreverser_apply_claimed_resource_reconciled_total", &ClaimedResourceReconciledTotal},
 		{"gitopsreverser_apply_stale_snapshots_total", &StaleSnapshotsTotal},
 		{"gitopsreverser_apply_ownership_conflicts_total", &ApplyOwnershipConflictsTotal},
-		{"gitopsreverser_apply_merged_objects_total", &ApplyMergedObjectsTotal},
 		{"gitopsreverser_apply_push_dropped_total", &ApplyPushDroppedTotal},
 		{"gitopsreverser_apply_edits_possibly_lost_total", &EditsPossiblyLostTotal},
 		{"gitopsreverser_receiver_deliveries_total", &ReceiverDeliveriesTotal},

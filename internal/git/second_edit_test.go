@@ -3,6 +3,7 @@
 package git
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,10 +14,9 @@ import (
 	itypes "github.com/ConfigButler/gitops-reverser/internal/types"
 )
 
-// These tests are docs/facts/second-edit-before-a-repair.md: an object edited twice before a Repair. An edit that is
-// written by field leaves the first one in Git (merge_edits_test.go). One that is written as the whole object does not,
-// though every write is credited to the right author: an encrypted object, which the ConfigMap x is here. That is said in
-// the log and counted.
+// These tests are docs/facts/second-edit-before-a-repair.md: an object edited twice before a Repair, in a folder that Flux
+// or Argo CD applies. An edit is written as the whole object there, so the second one takes the first away, though every
+// write is credited to the right author. That is said in the log and counted.
 
 const bob = "bob@example.com"
 
@@ -44,21 +44,6 @@ func secondEditFixture(t *testing.T, slug string) (
 	return f, requester, captureInfo(f.worker), reader
 }
 
-// encryptedEditFixture is secondEditFixture where ConfigMaps are written encrypted. The worker has no key, so it writes
-// none of them: these tests are about what it would write, and what it says.
-func encryptedEditFixture(
-	t *testing.T,
-	slug string,
-) (*echoFixture, *recordingRequester, *infoLines, *sdkmetric.ManualReader) {
-	t.Helper()
-	f, requester, logged, reader := secondEditFixture(t, slug)
-	policy, err := itypes.ParseSensitiveResourcePolicy("configmaps")
-	require.NoError(t, err)
-	f.worker.contentWriter.sensitiveResources = policy
-	f.loop.versions = nil
-	return f, requester, logged, reader
-}
-
 // possiblyLost is how many edits were counted as possibly lost.
 func possiblyLost(reader *sdkmetric.ManualReader) int64 {
 	got, _ := telemetry.CollectInt64Sum(reader, "gitopsreverser_apply_edits_possibly_lost_total", nil)
@@ -66,10 +51,9 @@ func possiblyLost(reader *sdkmetric.ManualReader) int64 {
 }
 
 // Alice changes a while an apply runs, Flux writes the older a over it, and Bob changes b before the Repair. Audit names
-// all three right. Bob's version still holds the older a, and an encrypted file can only be replaced by the whole object,
-// so alice's value goes.
-func TestSecondEdit_OfAnEncryptedObjectLosesTheFirstAndIsSaid(t *testing.T) {
-	f, requester, logged, reader := encryptedEditFixture(t, "second-edit-encrypted")
+// all three right. Bob's version still holds the older a, so alice's value goes.
+func TestSecondEdit_LosesTheFirstAndIsSaid(t *testing.T) {
+	f, requester, logged, reader := secondEditFixture(t, "second-edit")
 	startApply(t, f, requester)
 	f.writeWindow(
 		versioned("a2", "b1", alice, "101"),
@@ -80,9 +64,7 @@ func TestSecondEdit_OfAnEncryptedObjectLosesTheFirstAndIsSaid(t *testing.T) {
 	window := f.loop.windows.only()
 	require.NotNil(t, window, "bob's window; alice's is closed, since both write one object")
 	written := window.orderedEvents()[0]
-	assert.Empty(t, written.edits, "it is written as the whole object")
 	assert.Equal(t, map[string]any{"a": "a1", "b": "b2"}, written.Object.Object["data"])
-	assert.Empty(t, f.loop.versions, "and no version of it is kept in memory")
 
 	assert.Equal(t, int64(1), possiblyLost(reader))
 	lines := logged.matching("An edit may be lost")
@@ -93,16 +75,6 @@ func TestSecondEdit_OfAnEncryptedObjectLosesTheFirstAndIsSaid(t *testing.T) {
 	} {
 		assert.Contains(t, lines[0], want)
 	}
-}
-
-// The same edits of an object that is written by field lose nothing, and nothing is said.
-func TestSecondEdit_ThatIsWrittenByFieldIsNotCounted(t *testing.T) {
-	f, requester, logged, reader := secondEditFixture(t, "second-edit-by-field")
-	startApply(t, f, requester)
-	f.writeWindow(
-		versioned("a2", "b1", alice, "101"), versioned("a1", "b1", fluxUser, "102"), versioned("a1", "b2", bob, "103"))
-	assert.Zero(t, possiblyLost(reader))
-	assert.Empty(t, logged.matching("An edit may be lost"))
 }
 
 // Once the Repair wrote the object, the next edit is made on top of the first one. Both are kept, also while the Repair
@@ -131,7 +103,7 @@ func TestSecondEdit_AfterTheRepairWroteTheObjectKeepsBoth(t *testing.T) {
 // Alice watches the object, sees her value go back, and sets it again before the Repair. The new version holds it, so
 // nothing is lost. It is counted all the same: the count says "may", and compares no values.
 func TestSecondEdit_SettingTheLostValueAgainIsCountedAllTheSame(t *testing.T) {
-	f, requester, _, reader := encryptedEditFixture(t, "second-edit-set-again")
+	f, requester, _, reader := secondEditFixture(t, "second-edit-set-again")
 	startApply(t, f, requester)
 	f.writeWindow(
 		versioned("a2", "b1", alice, "101"),
@@ -145,7 +117,7 @@ func TestSecondEdit_SettingTheLostValueAgainIsCountedAllTheSame(t *testing.T) {
 // A Repair that was asked for and did not write the object yet changes nothing: the cluster still runs the older value,
 // and so does the edit made now.
 func TestSecondEdit_WhileTheRepairIsOnItsWayIsSaid(t *testing.T) {
-	f, requester, _, reader := encryptedEditFixture(t, "second-edit-during-repair")
+	f, requester, _, reader := secondEditFixture(t, "second-edit-during-repair")
 	req := startApply(t, f, requester)
 	f.writeWindow(versioned("a2", "b1", alice, "101"), versioned("a1", "b1", fluxUser, "102"))
 	endApply(f, req)
@@ -160,7 +132,7 @@ func TestSecondEdit_WhileTheRepairIsOnItsWayIsSaid(t *testing.T) {
 // An overwrite counts once, at the first edit after it: the third edit loses nothing more. Two edits with no write of the
 // applier's between them lose nothing.
 func TestSecondEdit_EachOverwriteCountsOnce(t *testing.T) {
-	f, requester, _, reader := encryptedEditFixture(t, "second-edit-once")
+	f, requester, _, reader := secondEditFixture(t, "second-edit-once")
 	startApply(t, f, requester)
 	f.writeWindow(versioned("a2", "b1", alice, "101"), versioned("a3", "b1", alice, "102"))
 	assert.Zero(t, possiblyLost(reader), "nothing was written over")
@@ -176,7 +148,7 @@ func TestSecondEdit_EachOverwriteCountsOnce(t *testing.T) {
 // Two GitTargets on the branch can watch one object, so one write can arrive twice, the second time after the applier wrote
 // over it. That is no second edit. The one that follows still is.
 func TestSecondEdit_TheSameWriteSeenAgainIsNoSecondEdit(t *testing.T) {
-	f, requester, _, reader := encryptedEditFixture(t, "second-edit-seen-again")
+	f, requester, _, reader := secondEditFixture(t, "second-edit-seen-again")
 	startApply(t, f, requester)
 	edit := versioned("a2", "b1", alice, "101")
 	f.writeWindow(edit, versioned("a1", "b1", fluxUser, "102"), edit)
@@ -186,8 +158,7 @@ func TestSecondEdit_TheSameWriteSeenAgainIsNoSecondEdit(t *testing.T) {
 }
 
 // A deletion carries no older value, so deleting the object after its edit was written over is not a loss. The other way
-// round is: the applier makes a deleted object again, and an edit of it brings the object back to Git, also when that
-// edit is written by field.
+// round is: the applier makes a deleted object again, and an edit of it brings the object back to Git.
 func TestSecondEdit_ADeletionAsTheSecondOrTheFirstEdit(t *testing.T) {
 	deleted := func(author, version string) Event {
 		event := versioned("a1", "b1", author, version)
@@ -196,7 +167,7 @@ func TestSecondEdit_ADeletionAsTheSecondOrTheFirstEdit(t *testing.T) {
 		return event
 	}
 	t.Run("the object is deleted after its edit was written over", func(t *testing.T) {
-		f, requester, _, reader := encryptedEditFixture(t, "second-edit-then-delete")
+		f, requester, _, reader := secondEditFixture(t, "second-edit-then-delete")
 		startApply(t, f, requester)
 		f.writeWindow(
 			versioned("a2", "b1", alice, "101"), versioned("a1", "b1", fluxUser, "102"), deleted(bob, "103"))
@@ -213,4 +184,18 @@ func TestSecondEdit_ADeletionAsTheSecondOrTheFirstEdit(t *testing.T) {
 		assert.Contains(t, f.onMain(echoFile("x")), "b: b2", "the object alice deleted is in Git")
 		assert.Equal(t, int64(1), possiblyLost(reader))
 	})
+}
+
+// Somebody pushes b9, and alice edits a before Flux applies that. Her version holds the older b, and the push is undone:
+// only folder-apply merges the two (docs/spec/merge-edits-by-field.md).
+func TestSecondEdit_AnEditUndoesAPushThatFluxDidNotApplyYet(t *testing.T) {
+	f, _, _, _ := secondEditFixture(t, "edit-undoes-push")
+	f.pullOutside()
+	f.commitOutside(echoFile("x"), strings.Replace(f.onMain(echoFile("x")), "b: b1", "b: b9", 1), "outside: b9")
+	gitIn(t, f.clone, "push", "--quiet", "origin", "HEAD:main")
+	f.writeWindow(versioned("a2", "b1", alice, "101"))
+	f.publishAny()
+	document := f.onMain(echoFile("x"))
+	assert.Contains(t, document, "a: a2")
+	assert.Contains(t, document, "b: b1")
 }

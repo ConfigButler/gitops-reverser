@@ -186,10 +186,10 @@ func (p *pushed) follows(name, content string) {
 
 // failsHalfway pushes manifests, which are written but for the object b. As GitOps Reverser does, the next request then says
 // what Git and the cluster agree on, as the answer has it, beside what they agreed on at the last commit that was applied.
-func (p *pushed) failsHalfway(resource string, manifests map[string]string) {
+func (p *pushed) failsHalfway(manifests map[string]string) {
 	p.t.Helper()
 	git := p.git
-	p.faults.add(resource, "b", forbidden)
+	p.faults.add("configmaps", "b", forbidden)
 	run := p.push(manifests)
 	require.Equal(p.t, protocol.CauseWriteRefused, run.Cause, run.Reason)
 	p.git, p.unfinished = git, map[string]protocol.Unfinished{}
@@ -717,10 +717,7 @@ func TestPush_ToAnotherObjectLeavesTheOneOfAnotherFolderApplier(t *testing.T) {
 func TestPush_AfterOneThatFailedHalfway(t *testing.T) {
 	a, b := configMapOf("a", "a: '1', c: '1'"), configMapOf("b", "b: '1'")
 	p := inSync(t, map[string]string{"a": a, "b": b})
-	p.failsHalfway(
-		"configmaps",
-		map[string]string{"a": configMapOf("a", "a: '8', c: '1'"), "b": configMapOf("b", "b: '8'")},
-	)
+	p.failsHalfway(map[string]string{"a": configMapOf("a", "a: '8', c: '1'"), "b": configMapOf("b", "b: '8'")})
 	p.edits(a, "2", "data", "c") // and an edit that is not in Git
 	p.succeeds(p.push(map[string]string{"a": configMapOf("a", "a: '9', c: '9'"), "b": configMapOf("b", "b: '9'")}),
 		keptFields("v1", "ConfigMap", "a", "data.c"))
@@ -1057,7 +1054,7 @@ func TestPush_ThatRevertsOneThatFailedHalfway(t *testing.T) {
 			}
 			p := inSync(t, before)
 			p.follows(tc.object, tc.push)
-			p.failsHalfway("configmaps", map[string]string{tc.object: tc.push, "b": pushedB})
+			p.failsHalfway(map[string]string{tc.object: tc.push, "b": pushedB})
 			if tc.edit != nil {
 				tc.edit(p)
 			}
@@ -1065,6 +1062,39 @@ func TestPush_ThatRevertsOneThatFailedHalfway(t *testing.T) {
 			tc.want(t, p)
 		})
 	}
+}
+
+// After a restart nobody knows what the failed run wrote to a Secret, since its content is in no request and no answer.
+// So reverting the push leaves it, which folder-apply has to say (docs/spec/merge-edits-by-field.md). A correct revert
+// makes this test fail: it describes a limit.
+func TestPush_ThatRevertsOneThatFailedHalfwayAfterARestartNamesTheSecretItLeaves(t *testing.T) {
+	before := map[string]string{"b": configMapOf("b", "b: '1'"), "db": secret("a: '1'")}
+	p := inSync(t, before)
+	p.follows("db", before["db"])
+	p.failsHalfway(map[string]string{"db": secret("a: '9'"), "b": configMapOf("b", "b: '8'")})
+	p.restart(true)
+	p.succeeds(p.push(before))
+	require.Equal(t, map[string]any{"a": base64Of("9")}, dataOf(p.get(secret(""))))
+}
+
+func TestPush_ForgetsWhatAFailedRunWroteToASecretOnlyWhenItRestarted(t *testing.T) {
+	db := &unstructured.Unstructured{Object: fromYAML(t, secret("a: '1'"))}
+	key := keyOf(db)
+	known := lastKnown{encrypted: isSecret,
+		objects:    map[objectKey]knownObject{key: {apiVersion: "v1", uid: "u1"}},
+		unfinished: map[objectKey]unfinished{key: {}}}
+	folder := []*unstructured.Unstructured{db}
+	packed, err := pack(folder)
+	require.NoError(t, err)
+
+	p, err := newPush(folder, folder, packed, known)
+	require.NoError(t, err)
+	require.Equal(t, []string{"Secret//db"}, p.forgotten())
+
+	known.opened = map[objectKey]protocol.Agreed{key: {UID: "u1"}}
+	p, err = newPush(folder, folder, packed, known)
+	require.NoError(t, err)
+	require.Empty(t, p.forgotten())
 }
 
 // The push whose apply failed is tried again with something added. What the API server filled in the first time is no part
@@ -1077,7 +1107,7 @@ func TestPush_ThatIsTriedAgainKeepsWhatTheAPIServerFilledIn(t *testing.T) {
 	b := configMapOf("b", "b: '1'")
 	p := inSync(t, map[string]string{"b": b})
 	p.follows("a", service("80"))
-	p.failsHalfway("configmaps", map[string]string{"a": service("80"), "b": configMapOf("b", "b: '8'")})
+	p.failsHalfway(map[string]string{"a": service("80"), "b": configMapOf("b", "b: '8'")})
 	first := p.get(service("80"))
 	require.NotNil(t, first)
 	address, _, _ := unstructured.NestedString(first.Object, "spec", "clusterIP")

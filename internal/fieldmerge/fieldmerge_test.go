@@ -344,7 +344,7 @@ func TestMerge_WithoutADeclaration(t *testing.T) {
 	)
 }
 
-func TestCompose_IsTheTwoEditsOneAfterTheOther(t *testing.T) {
+func TestApply_TwoEditsOneAfterTheOther(t *testing.T) {
 	cases := []struct{ name, start, first, second, git, want string }{
 		{
 			name:  "a value set and set back is an edit of it",
@@ -395,26 +395,9 @@ func TestCompose_IsTheTwoEditsOneAfterTheOther(t *testing.T) {
 				tc.git,
 			)
 			one, two := Diff(start, first, d), Diff(first, second, d)
-			assert.Equal(t, fromYAML(t, tc.want), two.Apply(second, one.Apply(first, git)), "one after the other")
-			assert.Equal(t, fromYAML(t, tc.want), Compose(one, two).Apply(second, git), "as one")
+			assert.Equal(t, fromYAML(t, tc.want), two.Apply(second, one.Apply(first, git)))
 		})
 	}
-}
-
-// Where an item only Git has goes follows from its neighbors, so it can depend on whether two edits are put on Git as one:
-// here the first edit moves the item it stood behind, and the second removes that one. The API's own items are in the
-// API's order either way. It takes a push that is not applied yet, a new order and a removal in one commit window.
-func TestCompose_WhereAPushedItemGoesCanDependOnTheWindow(t *testing.T) {
-	d := podDeclaration()
-	start := fromYAML(t, `{spec: {initContainers: [{name: a}, {name: b}]}}`)
-	reordered := fromYAML(t, `{spec: {initContainers: [{name: b}, {name: a}]}}`)
-	removed := fromYAML(t, `{spec: {initContainers: [{name: b}]}}`)
-	git := fromYAML(t, `{spec: {initContainers: [{name: a}, {name: pushed}, {name: b}]}}`)
-	one, two := Diff(start, reordered, d), Diff(reordered, removed, d)
-	assert.Equal(t, fromYAML(t, `{spec: {initContainers: [{name: b}, {name: pushed}]}}`),
-		two.Apply(removed, one.Apply(reordered, git)), "a commit for each")
-	assert.Equal(t, fromYAML(t, `{spec: {initContainers: [{name: pushed}, {name: b}]}}`),
-		Compose(one, two).Apply(removed, git), "one commit for both")
 }
 
 func TestKept_NamesWhatTheClusterNeverHeld(t *testing.T) {

@@ -37,13 +37,12 @@ import (
 // holds the edit is still out: it is then that apply's own write, or one it writes over in turn. A late
 // write of the applier's costs at most one apply too many, never an edit.
 //
-// A second edit to the same object before the Repair lands does not lose the first. A person edits field a
+// Given up: a second edit to the same object before the Repair lands loses the first. A person edits field a
 // while an apply runs, the applier reverts a, and someone edits field b. That event carries the whole object,
-// with the old a. Audit names the writer of all three versions right, and not which fields the second one
-// changed: the versions say that, so Git gets b alone (object_versions.go). Given up is an object that is
-// written whole, such as an encrypted one: there the old a goes to Git, and the Repair applies it. That loss
-// is said: the log and apply_edits_possibly_lost_total name it (sayEditMayBeLost, and
-// docs/facts/second-edit-before-a-repair.md).
+// with the old a, and it is mirrored as it came: Git gets the old a, and the Repair applies it. Git still
+// matches the cluster. That loss is said: the log and apply_edits_possibly_lost_total name it
+// (sayEditMayBeLost, and docs/facts/second-edit-before-a-repair.md). folder-apply writes over no edit, so it
+// asks for no Repair (applier_push.go).
 
 // objectKey is an event's object without its API version: a preferred-version bump is still the same
 // object. It names an object within one GitTarget, which watches one cluster; a key that spans
@@ -180,40 +179,21 @@ type openEdit struct {
 	// overwritten says the applier wrote over the edit, and no write of an apply that holds it was seen
 	// since: the cluster runs the older value.
 	overwritten bool
-	// deletion says the edit deleted the object.
-	deletion bool
-	// over is the overwritten edit this one took the place of, when this one was to be written by field, so nothing
-	// was said of it. Never a deletion: that is said at once.
-	over *openEdit
 }
 
 // sayEditMayBeLost logs and counts an update of an object whose last edit the applier wrote over, when no
-// Repair put that edit back yet, and the update is written as the whole object: that carries the applier's
-// value of whatever its author did not set again. An update that is written by field leaves the edit in Git
-// (object_edit.go), unless the edit deleted the object: then the update brings the object back. It says
+// Repair put that edit back yet: the update carries the applier's value of whatever its author did not set
+// again, or brings back the object that the edit deleted. It says
 // "may": its author can have set the same value again, and nothing here compares the versions. A create or a
 // delete carries no older value of an object that was there. It is called before the update takes the edit's
 // place, so each overwrite counts once.
 func (l *branchWorkerEventLoop) sayEditMayBeLost(key clusterObject, event Event) {
 	lost := l.openEdits[key]
 	if !lost.overwritten || lost.sameWrite(event) || event.Operation != string(itypes.OperationUpdate) ||
-		(len(event.edits) > 0 && !lost.deletion) || !l.appliedTarget(event) {
+		!l.appliedTarget(event) {
 		return
 	}
 	l.sayLost(lost, event)
-}
-
-// sayOverwrittenEditMayBeLost is sayEditMayBeLost for an event that was to be written by field and is written whole after
-// all (bringWhatIsMissing), when an overwritten edit came before it.
-func (l *branchWorkerEventLoop) sayOverwrittenEditMayBeLost(event Event) {
-	key := clusterObjectOf(event)
-	edit := l.openEdits[key]
-	if edit.over == nil || !edit.sameWrite(event) {
-		return
-	}
-	l.sayLost(*edit.over, event)
-	edit.over = nil
-	l.openEdits[key] = edit
 }
 
 func (l *branchWorkerEventLoop) sayLost(lost openEdit, event Event) {
@@ -282,17 +262,9 @@ func (l *branchWorkerEventLoop) openEdit(key clusterObject, event Event) {
 		l.openEdits = map[clusterObject]openEdit{}
 	}
 	l.editSeq++
-	var over *openEdit
-	if before := l.openEdits[key]; before.overwritten && !before.deletion && !before.sameWrite(event) &&
-		len(event.edits) > 0 {
-		before.over = nil
-		over = &before
-	}
 	l.openEdits[key] = openEdit{
-		over: over,
-		seq:  l.editSeq, target: target,
+		seq: l.editSeq, target: target,
 		author: event.UserInfo.Username, auditID: lastAuditID(event), version: event.ResourceVersion,
-		deletion:    event.Operation == string(itypes.OperationDelete),
 		overwritten: l.openEdits[key].overwritten && l.openEdits[key].sameWrite(event),
 	}
 }
