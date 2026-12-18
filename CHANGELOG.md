@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.65.0...v0.66.0) (2026-12-18)
+
+
+### Features
+
+* **gittarget:** refuse a namespace-free folder with a document of another namespace, and name a Secret's file by its name there ([#582](https://github.com/ConfigButler/gitops-reverser/issues/582)) ([01def6a](https://github.com/ConfigButler/gitops-reverser/commit/01def6aec9e1a2c227f35cdcc0896cac2b3a11ee))
+
+
+### Bug Fixes
+
+* **applier:** push the edits first when the folder applied last no longer builds ([#585](https://github.com/ConfigButler/gitops-reverser/issues/585)) ([976dd8e](https://github.com/ConfigButler/gitops-reverser/commit/976dd8eba3a0311bcaf9e54ea165f75ab7ceb4f2))
+* **gittarget:** judge no document before a WatchRule names the target, and name the option after the field ([#584](https://github.com/ConfigButler/gitops-reverser/issues/584)) ([3b9c38e](https://github.com/ConfigButler/gitops-reverser/commit/3b9c38e881e6885024ff31a2cd45dd2441147b64))
+
 ## [0.65.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.64.0...v0.65.0) (2026-12-18)
 
 
