@@ -8,13 +8,19 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 )
+
+// savedColor finds the color in a file of the ConfigMap that was pushed.
+var savedColor = regexp.MustCompile(`(?m)^  color: (\S+)$`)
 
 // folder-apply (cmd/folder-apply), deployed beside the operator where --folder-apply-url names it, applying
 // the folder of a GitTarget that mirrors through the install's KubeProvider, whose audit route the cluster's API
@@ -25,13 +31,16 @@ import (
 //   - a commit pushed to Git is applied, and the object the applier creates is not taken for an
 //     object created through the API (which would ask for one more apply, to adopt it);
 //   - an edit made through the API is mirrored to Git, as a commit by the person who made it;
-//   - an edit made during an apply is never written over, not even for a moment, and reaches Git;
+//   - a save keeps its own commit message while a colleague creates an object in the folder, and that object is
+//     adopted;
+//   - edits made while pushes are applied, also a field taken away, are never written over, not even for a moment, and
+//     each reaches Git under the name of the person who made it, with no repair;
 //   - a commit the API server refuses fails the apply and says why, writes nothing of it, and the next good commit is
 //     applied;
 //   - a push and an edit of one container, made at the same time, are both kept;
 //   - a push and an edit that the API server refuses together are never together in Git: the push is taken back, and the
 //     edit follows;
-//   - an object whose file leaves Git leaves the cluster;
+//   - an object whose file leaves Git leaves the cluster, also one created through the API;
 //   - a folder somebody removes from Git is made again from what the cluster runs, and nothing is deleted; one whose
 //     objects leave Git has them deleted, and only its README.md stays;
 //   - an encrypted Secret fails the apply without a key, and is applied with one; its write does not come back to
@@ -97,8 +106,26 @@ var _ = Describe("Manager folder-apply", Label("manager", "folder-apply", "audit
 		)
 	}
 
+	liveField := func(g Gomega, resource, name, jsonPath string) string {
+		out, err := kubectlRunInNamespace(
+			testNs,
+			"get",
+			resource,
+			name,
+			"--ignore-not-found",
+			"-o",
+			"jsonpath="+jsonPath,
+		)
+		g.Expect(err).NotTo(HaveOccurred())
+		return strings.TrimSpace(out)
+	}
+	// grantees are the people alice gives access to, one after the other, in the data of the ConfigMap that was
+	// pushed; colleague(i) is the ConfigMap bob creates in the folder while she saves the i-th.
+	grantees := []string{"erin", "frank", "grace"}
+	colleague := func(i int) string { return fmt.Sprintf("folder-apply-colleague-%d", i) }
+
 	// Everyone edits as somebody, so the audit facts have a person to name.
-	alice := author{user: "alice"}
+	alice, bob := author{user: "alice"}, author{user: "bob"}
 	edit := func(color string) {
 		GinkgoHelper()
 		alice.kubectl(testNs, "", "patch", "configmap", pushedName, "--type=merge", "-p",
@@ -250,51 +277,181 @@ data:
 		show()
 	})
 
-	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
-	// are ServiceAccounts, which are applied before the ConfigMap that is edited. The commit changes that ConfigMap too:
-	// an apply writes no object its commit leaves as it is.
-	It("never writes over an edit made during an apply, not even for a moment", func() {
-		By("pushing a commit that changes the ConfigMap, and adds many more objects")
-		var many []string
-		for i := range 100 {
-			many = append(many, fmt.Sprintf(
-				"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: many-%03d\n  namespace: %s\n", i, testNs))
+	// An editor writes a change under its change key and files the save right after, and a colleague creates an object
+	// in the same folder meanwhile, and saves it: an apply comes due to adopt that object, and must leave the window of
+	// the change open for its save. The colleague's create lands 0 to 600 ms after the write: the delays under which a
+	// save lost its message when an apply closed its window first. In the last round the save waits until that apply
+	// ran. The GitTarget's windows wait 30 s for a save here, longer than an adopt takes.
+	It("keeps a save's message while a colleague creates an object in the folder, and adopts that object", func() {
+		windowsWaitFor := func(idle string) {
+			_, err := kubectlRunInNamespace(testNs, "patch", "gittarget", destName, "--type=merge", "-p",
+				fmt.Sprintf(`{"spec":{"commit":{"window":{"idleTimeout":%q}}}}`, idle))
+			Expect(err).NotTo(HaveOccurred())
 		}
+		windowsWaitFor("30s")
+		DeferCleanup(windowsWaitFor, "0s")
+		adopted := func(g Gomega, name string) {
+			g.Expect(liveField(g, "configmap", name, `{.metadata.annotations.configbutler\.ai/folder-applier}`)).
+				To(Equal(testNs+"/"+applierName), "%s names the FolderApplier", name)
+		}
+
+		delays := []time.Duration{0, 300 * time.Millisecond, 600 * time.Millisecond}
+		for i, delay := range delays {
+			grantee := grantees[i]
+			key := fmt.Sprintf("grant-%s-%d", grantee, GinkgoRandomSeed())
+			saved := author{user: alice.user, message: "feat: give " + grantee + " access"}
+			By(fmt.Sprintf("alice gives %s access, and bob creates and saves a ConfigMap %v after her write",
+				grantee, delay))
+			newKeyedWriter(alice.user, key).patchConfigMap(testNs, pushedName,
+				fmt.Sprintf(`{"data":{"grant":%q}}`, grantee))
+			time.Sleep(delay) // when the colleague's create lands is what this shows
+			bob.kubectl(testNs, "", "create", "configmap", colleague(i), "--from-literal=a=1")
+			bob.kubectl(testNs, commitRequestManifest(testNs, "save-"+colleague(i), destName, "feat: add "+colleague(i),
+				"4s"), "create", "-f", "-")
+			if i == len(delays)-1 {
+				By("bob's ConfigMap is adopted before alice saves: an apply runs while her change waits for its save")
+				Eventually(func(g Gomega) { adopted(g, colleague(i)) }, 25*time.Second, time.Second).Should(Succeed())
+			}
+			By("alice saves her change, and the commit carries her message")
+			saved.kubectl(testNs, keyedCommitRequestManifest(testNs, "save-"+key, destName, saved.message, key, "4s"),
+				"create", "-f", "-")
+			Eventually(func(g Gomega) {
+				sha := expectCommitRequestCommitted(g, testNs, "save-"+key, "")
+				g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("grant: " + grantee))
+				saved.expectCommit(g, repo.CheckoutDir, sha, gitPath+"/pushed.yaml")
+			}, time.Minute, time.Second).Should(Succeed())
+		}
+
+		By("each ConfigMap bob created is adopted: it names the FolderApplier")
+		Eventually(func(g Gomega) {
+			for i := range delays {
+				adopted(g, colleague(i))
+			}
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+	})
+
+	// The folder-apply of this suite sends few requests a second, so a commit with many objects is applied slowly. They
+	// are ServiceAccounts, which are applied before the ConfigMap that is edited. The first commit changes that ConfigMap
+	// too: an apply writes no object its commit leaves as it is. Each save writes the whole object back, as an editor
+	// does: had an apply written over one save, the next would carry the older values back, under its own author.
+	It("never writes over edits made while pushes are applied, not even for a moment, and Git gets each one", func() {
+		const file = gitPath + "/pushed.yaml"
+		accounts := func(labels string) string {
+			var many []string
+			for i := range 100 {
+				many = append(many, fmt.Sprintf(
+					"apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: many-%03d\n  namespace: %s\n%s",
+					i, testNs, labels))
+			}
+			return strings.Join(many, "---\n")
+		}
+		// appliedHolds reports whether the last apply succeeded, of a commit that holds commit.
+		appliedHolds := func(commit string) bool {
+			op := readClaimOperation(Default, testNs, folderApplyClaimResource, claimName)
+			Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+			return op.Phase == "Succeeded" && isAncestor(repo.CheckoutDir, commit, op.Commit)
+		}
+		// Save i is alice's when i is odd, bob's when even. It reads the ConfigMap, sets its color, takes the grant
+		// away, and writes it back.
+		savers := []author{bob, alice}
+		save := func(i int) {
+			GinkgoHelper()
+			clients := impersonatedClients(savers[i%2].user)
+			Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				object, err := clients.CoreV1().ConfigMaps(testNs).Get(context.Background(), pushedName,
+					metav1.GetOptions{})
+				if err != nil {
+					return err
+				}
+				object.Data["color"] = fmt.Sprintf("save-%d", i)
+				delete(object.Data, "grant")
+				_, err = clients.CoreV1().ConfigMaps(testNs).Update(context.Background(), object,
+					metav1.UpdateOptions{})
+				return err
+			})).To(Succeed(), "save %d", i)
+		}
+
+		By("pushing a commit that changes the ConfigMap, and adds many more objects")
 		pushed := pushFilesFromOutside(repo, map[string]string{
-			gitPath + "/many.yaml": strings.Join(many, "---\n"),
-			gitPath + "/pushed.yaml": fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n"+
-				"  namespace: %s\ndata:\n  color: yellow\n", pushedName, testNs),
+			gitPath + "/many.yaml": accounts(""),
+			file: fmt.Sprintf("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: %s\n"+
+				"data:\n  color: yellow\n  grant: %s\n", pushedName, testNs, grantees[len(grantees)-1]),
 		}, "e2e: another writer changes the ConfigMap and adds many objects")
 		applyConfigMap(testNs, "folder-apply-third-edit")
 
-		seen := watchField(testNs, "configmap", pushedName, "{.data.color}")
-		By("editing the ConfigMap with kubectl while that commit is applied")
+		seen := watchField(testNs, "configmap", pushedName, "{.data.color}/{.data.grant}")
+		applies := watchField(testNs, folderApplyClaimResource, claimName,
+			"{.status.operation.reason}/{.status.repairPending}")
+		By("alice takes the grant away while that commit is applied")
 		Eventually(func(g Gomega) {
 			parts := strings.Split(readFolderApplierOperation(g, testNs), "|")
 			g.Expect(parts[2]).To(Equal("Running"))
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			g.Expect(isAncestor(repo.CheckoutDir, pushed, parts[1])).To(BeTrue(), "the apply of the commit pushed")
 		}, 3*time.Minute, 200*time.Millisecond).Should(Succeed())
-		edit("red")
+		save(1)
 		Expect(readFolderApplierOperation(Default, testNs)).To(HaveSuffix("|Running"),
 			"the edit was made during the apply")
 
-		By("the apply ends, with the edit in the cluster, and Git gets it")
-		applied(pushed)
+		By("bob and alice go on saving it, one save a second, while another push is found and applied")
+		var second string
+		last := 1
+		for second == "" || !appliedHolds(second) {
+			Expect(last).To(BeNumerically("<", 90), "the second push is applied while people keep saving")
+			time.Sleep(time.Second) // a person who keeps saving: the pace is what this shows
+			last++
+			save(last)
+			if second == "" {
+				second = pushFilesFromOutside(repo, map[string]string{gitPath + "/many.yaml": accounts(
+					"  labels: {wave: two}\n")}, "e2e: another writer labels the many objects")
+			}
+		}
+		GinkgoWriter.Printf("\n  %d saves, until the second push was applied\n\n", last)
+
+		By("Git gets every save, under the name of the person who made it, and the grant never again")
+		lastSave := fmt.Sprintf("save-%d", last)
 		Eventually(func(g Gomega) {
-			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
-			g.Expect(lastAuthor(g, gitPath+"/pushed.yaml")).To(Equal(alice.user))
+			g.Expect(inGit(g, file)).To(And(ContainSubstring("color: "+lastSave), Not(ContainSubstring("grant:"))))
+			g.Expect(lastAuthor(g, file)).To(Equal(savers[last%2].user))
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+		commits, err := gitRun(repo.CheckoutDir, "log", "--format=%H %an", pushed+"..origin/main", "--", file)
+		Expect(err).NotTo(HaveOccurred(), commits)
+		var savedBy []string
+		for _, line := range strings.Split(strings.TrimSpace(commits), "\n") {
+			commit, who, _ := strings.Cut(line, " ")
+			content, err := gitRun(repo.CheckoutDir, "show", commit+":"+file)
+			Expect(err).NotTo(HaveOccurred(), content)
+			Expect(content).NotTo(ContainSubstring("grant:"), "commit %s gives the grant back", commit)
+			if color := savedColor.FindStringSubmatch(content); color != nil {
+				savedBy = append(savedBy, color[1]+" by "+who)
+			}
+		}
+		for i := 1; i <= last; i++ {
+			Expect(savedBy).To(ContainElement(fmt.Sprintf("save-%d by %s", i, savers[i%2].user)))
+		}
 		Consistently(func(g Gomega) {
-			g.Expect(inGit(g, gitPath+"/pushed.yaml")).To(ContainSubstring("color: red"))
-			g.Expect(color(g)).To(Equal("red"))
+			g.Expect(inGit(g, file)).To(ContainSubstring("color: " + lastSave))
+			g.Expect(liveField(g, "configmap", pushedName, "{.data.color}/{.data.grant}")).To(Equal(lastSave + "/"))
 		}, 10*time.Second, 2*time.Second).Should(Succeed())
 
-		By("nobody saw the older value after the edit")
-		_, after, edited := strings.Cut(strings.Join(seen(), " "), "red")
-		Expect(edited).To(BeTrue(), "the watch saw the edit")
-		Expect(after).NotTo(ContainSubstring("yellow"))
-		Expect(readClaimOperation(Default, testNs, folderApplyClaimResource, claimName).Reason).NotTo(Equal("Repair"))
+		By("nobody saw an older save after a newer one, nor the grant once taken away, and nothing was repaired")
+		values, newest := seen(), 0
+		for _, value := range values {
+			color, grant, _ := strings.Cut(value, "/")
+			var n int
+			if _, err := fmt.Sscanf(color, "save-%d", &n); err != nil {
+				Expect(newest).To(BeZero(), "%s came back after a save: %v", value, values)
+				continue
+			}
+			Expect(n).To(BeNumerically(">=", newest), "an older save came back: %v", values)
+			Expect(grant).To(BeEmpty(), "the grant came back: %v", values)
+			newest = n
+		}
+		Expect(newest).To(Equal(last), "the watch saw the last save: %v", values)
+		operations := applies()
+		for _, value := range operations {
+			Expect(value).NotTo(Or(HavePrefix("Repair/"), HaveSuffix("/true")), "the applies were %v", operations)
+		}
 		show()
 	})
 
@@ -348,19 +505,7 @@ data:
 
 	// No push notice reaches GitOps Reverser in this suite, so it finds a push when its own is rejected: the edit is made,
 	// and committed, before anybody knows of the push.
-	liveField := func(g Gomega, resource, name, jsonPath string) string {
-		out, err := kubectlRunInNamespace(
-			testNs,
-			"get",
-			resource,
-			name,
-			"--ignore-not-found",
-			"-o",
-			"jsonpath="+jsonPath,
-		)
-		g.Expect(err).NotTo(HaveOccurred())
-		return strings.TrimSpace(out)
-	}
+	//
 	// appliedAll waits until the cluster runs the tip of the branch.
 	appliedAll := func() {
 		GinkgoHelper()
@@ -528,25 +673,33 @@ spec:
 			func(v float64) bool { return v > refused }, "the push that was taken back is counted")
 	})
 
-	It("deletes an object whose file leaves Git", func() {
-		pushFilesFromOutside(repo, map[string]string{gitPath + "/pushed.yaml": ""}, "e2e: another writer removes it")
+	// Besides the ConfigMap that was pushed, the ConfigMaps bob created with kubectl, which their adopt made the
+	// FolderApplier's own.
+	It("deletes an object whose file leaves Git, also one created through the API", func() {
+		removed := map[string]string{gitPath + "/pushed.yaml": ""}
+		names := []string{pushedName}
+		Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
+		for i := range grantees {
+			out, err := gitRun(repo.CheckoutDir, "grep", "-l", "-E", "^  name: "+colleague(i)+"$", "origin/main", "--",
+				gitPath)
+			Expect(err).NotTo(HaveOccurred(), out)
+			Expect(strings.Fields(out)).To(HaveLen(1), "the file of %s", colleague(i))
+			removed[strings.TrimPrefix(strings.TrimSpace(out), "origin/main:")] = ""
+			names = append(names, colleague(i))
+		}
+		pushFilesFromOutside(repo, removed, "e2e: another writer removes them")
 		applyConfigMap(testNs, "folder-apply-sixth-edit")
 		Eventually(func(g Gomega) {
-			out, err := kubectlRunInNamespace(
-				testNs,
-				"get",
-				"configmap",
-				pushedName,
-				"--ignore-not-found",
-				"-o",
-				"name",
-			)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(strings.TrimSpace(out)).To(BeEmpty())
+			for _, name := range names {
+				g.Expect(liveField(g, "configmap", name, "{.metadata.name}")).To(BeEmpty(), name)
+			}
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
 		Consistently(func(g Gomega) {
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
-			g.Expect(gitShowFiles(repo.CheckoutDir)).NotTo(ContainSubstring("pushed.yaml"), "it is not written back")
+			files := gitShowFiles(repo.CheckoutDir)
+			for path := range removed {
+				g.Expect(files).NotTo(ContainSubstring(path), "it is not written back")
+			}
 		}, 10*time.Second, 2*time.Second).Should(Succeed())
 		show()
 	})
