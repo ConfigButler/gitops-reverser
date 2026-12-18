@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -35,14 +36,7 @@ func newKeyedWriter(user, key string) keyedWriter {
 // n-th request: the shape a client that already structures its audit IDs sends, which a GitTarget's
 // spec.commit.changeKey.fromAuditID reads key from.
 func newAuditIDWriter(user, key string, auditID func(n int64) string) keyedWriter {
-	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
-	overrides := &clientcmd.ConfigOverrides{}
-	if ctx := kubectlContext(); ctx != "" {
-		overrides.CurrentContext = ctx
-	}
-	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides).ClientConfig()
-	Expect(err).NotTo(HaveOccurred(), "load kubeconfig")
-	config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+	config := impersonatedConfig(user)
 	var requests atomic.Int64
 	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
@@ -54,6 +48,27 @@ func newAuditIDWriter(user, key string, auditID func(n int64) string) keyedWrite
 	clients, err := kubernetes.NewForConfig(config)
 	Expect(err).NotTo(HaveOccurred(), "build the keyed client")
 	return keyedWriter{key: key, clients: clients}
+}
+
+// impersonatedConfig is the client config of the e2e kubeconfig, impersonating user in system:masters, as
+// author's kubectl does.
+func impersonatedConfig(user string) *rest.Config {
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	overrides := &clientcmd.ConfigOverrides{}
+	if ctx := kubectlContext(); ctx != "" {
+		overrides.CurrentContext = ctx
+	}
+	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides).ClientConfig()
+	Expect(err).NotTo(HaveOccurred(), "load kubeconfig")
+	config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+	return config
+}
+
+// impersonatedClients is user's client, with no change key: the API server gives every request an audit ID of its own.
+func impersonatedClients(user string) *kubernetes.Clientset {
+	clients, err := kubernetes.NewForConfig(impersonatedConfig(user))
+	Expect(err).NotTo(HaveOccurred(), "build the client of %s", user)
+	return clients
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
@@ -83,6 +98,13 @@ func (w keyedWriter) createAnnotated(namespace, name string, annotations map[str
 		},
 	}, metav1.CreateOptions{})
 	Expect(err).NotTo(HaveOccurred(), "create Deployment %s under change key %s", name, w.key)
+}
+
+// patchConfigMap merge-patches the ConfigMap name with patch.
+func (w keyedWriter) patchConfigMap(namespace, name, patch string) {
+	_, err := w.clients.CoreV1().ConfigMaps(namespace).Patch(context.Background(), name, types.MergePatchType,
+		[]byte(patch), metav1.PatchOptions{})
+	Expect(err).NotTo(HaveOccurred(), "patch ConfigMap %s under change key %s", name, w.key)
 }
 
 // keyedCommitRequestManifest is commitRequestManifest with spec.changeKey.
