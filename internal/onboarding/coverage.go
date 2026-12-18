@@ -384,11 +384,11 @@ func effect(answer CoverageAnswer, mode configv1alpha3.PruneMode) string {
 // writer decides it (namespacePolicy.declaredNamespace in internal/git). It is empty when the folder
 // keeps namespaces, or when more than one reaches it, which the operator refuses.
 func declaredNamespace(target *configv1alpha3.GitTarget, rules []*watchRule) string {
-	namespaces, wildcard := reachingNamespaces(target, rules)
-	if !declaresNamespaceFree(target) || wildcard || len(namespaces) != 1 {
+	sources := reachingNamespaces(target, rules)
+	if !declaresNamespaceFree(target) || sources.Wildcard || len(sources.Namespaces) != 1 {
 		return ""
 	}
-	return namespaces[0]
+	return sources.Namespaces[0]
 }
 
 // declaresNamespaceFree reports a GitTarget that sets spec.serializeNamespace to false.
@@ -400,15 +400,16 @@ func declaresNamespaceFree(target *configv1alpha3.GitTarget) bool {
 // those its rules watch, refused rules included, or its own when no rule names it, and whether one
 // names "*". A
 // namespace the file leaves out is not counted: it can only be one more.
-func reachingNamespaces(target *configv1alpha3.GitTarget, rules []*watchRule) ([]string, bool) {
+func reachingNamespaces(target *configv1alpha3.GitTarget, rules []*watchRule) git.SourceNamespaceSet {
 	read := make([]configv1alpha3.WatchRule, 0, len(rules))
 	for _, wr := range rules {
 		rule := wr.rule
 		rule.Namespace = ruleNamespaceOf(wr, target)
 		read = append(read, rule)
 	}
-	namespaces, wildcard := git.SourceNamespacesOf(target, read)
-	return slices.DeleteFunc(namespaces, func(ns string) bool { return ns == "" }), wildcard
+	sources := git.SourceNamespacesOf(target, read)
+	sources.Namespaces = slices.DeleteFunc(sources.Namespaces, func(ns string) bool { return ns == "" })
+	return sources
 }
 
 // gitLabels are the labels a document carries in Git.

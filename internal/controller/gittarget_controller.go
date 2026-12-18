@@ -911,7 +911,7 @@ func (r *GitTargetReconciler) requestRemoteRefresh(ctx context.Context, target *
 		SerializeNamespace: target.Spec.SerializeNamespace,
 		MaxAge:             r.GitRefreshInterval,
 	}
-	req.SourceNamespaces, req.SourceNamespaceWildcard = r.refreshSourceNamespaces(ctx, target)
+	req.SourceNamespaces = r.refreshSourceNamespaces(ctx, target)
 	worker.EnqueueRefresh(req)
 }
 
@@ -921,14 +921,14 @@ func (r *GitTargetReconciler) requestRemoteRefresh(ctx context.Context, target *
 // document: the next reconcile asks again, and the write path resolves the set on its own.
 func (r *GitTargetReconciler) refreshSourceNamespaces(
 	ctx context.Context, target *configbutleraiv1alpha3.GitTarget,
-) ([]string, bool) {
+) git.SourceNamespaceSet {
 	if serialize := target.Spec.SerializeNamespace; serialize == nil || *serialize {
-		return nil, false
+		return git.SourceNamespaceSet{}
 	}
 	var rules configbutleraiv1alpha3.WatchRuleList
 	if err := r.List(ctx, &rules, client.InNamespace(target.Namespace)); err != nil {
 		logf.FromContext(ctx).V(1).Info("Could not list the WatchRules for the folder re-scan", "error", err.Error())
-		return nil, false
+		return git.SourceNamespaceSet{}
 	}
 	return git.SourceNamespacesOf(target, rules.Items)
 }

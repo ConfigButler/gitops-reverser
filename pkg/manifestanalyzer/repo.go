@@ -372,8 +372,9 @@ type RepoReportSpec struct {
 	SelfURLs []string `json:"selfURLs,omitempty"`
 	// IgnoredFiles are the spec.ignoredFiles lines given ([WithIgnoredFiles]).
 	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
-	// NamespaceFree says the candidates were checked as namespace-free folders ([WithNamespaceFree]).
-	NamespaceFree bool `json:"namespaceFree,omitempty"`
+	// SerializeNamespace is the spec.serializeNamespace the candidates were checked with
+	// ([WithSerializeNamespace]); absent when none was given.
+	SerializeNamespace *bool `json:"serializeNamespace,omitempty"`
 }
 
 // RepoReportStatus is what the scan found.
@@ -442,9 +443,9 @@ const (
 type RepoOption func(*repoOptions)
 
 type repoOptions struct {
-	selfURLs      []string
-	ignored       []string
-	namespaceFree bool
+	selfURLs           []string
+	ignored            []string
+	serializeNamespace *bool
 }
 
 // WithSelfURLs names the Git URLs that address the scanned repository, so a Flux or Argo CD
@@ -466,17 +467,19 @@ func WithIgnoredFiles(lines ...string) RepoOption {
 	return func(o *repoOptions) { o.ignored = append(o.ignored, lines...) }
 }
 
-// WithNamespaceFree checks every candidate as if its GitTarget had spec.serializeNamespace: false: a
-// folder whose documents name no namespace, because whatever applies it supplies one (folder-apply's
-// or Flux's targetNamespace, Argo CD's destination.namespace). A candidate holding a document that
-// names a namespace, or that a kustomization's namespace field puts in one, is refused with
-// [IssueDocumentInOtherNamespace] and the file's path. A connected GitTarget accepts a document of
-// its own source namespace; a scan knows no source namespace, so here any namespace counts.
+// WithSerializeNamespace checks every candidate as the folder of a GitTarget with this
+// spec.serializeNamespace. Only false changes the verdict: it says the folder's documents name no
+// namespace, because whatever applies it supplies one (folder-apply's or Flux's targetNamespace,
+// Argo CD's destination.namespace). A candidate holding a document that names a namespace, or that a
+// kustomization's namespace field puts in one, is then refused with [IssueDocumentInOtherNamespace]
+// and the file's path. A connected GitTarget accepts a document of its own source namespace; a scan
+// knows no source namespace, so here any namespace counts. true checks nothing more than no option
+// does, and is echoed in the report all the same.
 //
 // Like [WithIgnoredFiles] it decides acceptance alone, and a cluster-scoped document that names a
 // namespace counts too: a scan reads no cluster, so nothing tells it the type is cluster-scoped.
-func WithNamespaceFree() RepoOption {
-	return func(o *repoOptions) { o.namespaceFree = true }
+func WithSerializeNamespace(serialize bool) RepoOption {
+	return func(o *repoOptions) { o.serializeNamespace = &serialize }
 }
 
 // ScanRepo walks a whole repository and enumerates the folders that could become
@@ -490,14 +493,14 @@ func ScanRepo(ctx context.Context, root string, opts ...RepoOption) (RepoReport,
 		opt(&o)
 	}
 	rep, err := repograph.ScanRepo(ctx, root, o.selfURLs, internalanalyzer.RepoChecks{
-		Ignored: o.ignored, NamespaceFree: o.namespaceFree,
+		Ignored: o.ignored, NamespaceFree: o.serializeNamespace != nil && !*o.serializeNamespace,
 	})
 	if err != nil {
 		return RepoReport{}, err
 	}
 	out := repoReportFrom(rep)
 	out.Spec.SelfURLs, out.Spec.IgnoredFiles = o.selfURLs, o.ignored
-	out.Spec.NamespaceFree = o.namespaceFree
+	out.Spec.SerializeNamespace = o.serializeNamespace
 	return out, nil
 }
 

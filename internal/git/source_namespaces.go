@@ -37,21 +37,34 @@ func resolveSourceNamespaces(
 	ctx context.Context,
 	c client.Client,
 	target *v1alpha3.GitTarget,
-) ([]string, bool, error) {
+) (SourceNamespaceSet, error) {
 	var rules v1alpha3.WatchRuleList
 	if err := c.List(ctx, &rules, client.InNamespace(target.Namespace)); err != nil {
-		return nil, false, fmt.Errorf("failed to list WatchRules for GitTarget %s/%s: %w",
+		return SourceNamespaceSet{}, fmt.Errorf("failed to list WatchRules for GitTarget %s/%s: %w",
 			target.Namespace, target.Name, err)
 	}
+	return SourceNamespacesOf(target, rules.Items), nil
+}
 
-	namespaces, wildcard := SourceNamespacesOf(target, rules.Items)
-	return namespaces, wildcard, nil
+// SourceNamespaceSet is the source namespaces that reach a GitTarget, as SourceNamespacesOf decides
+// them.
+type SourceNamespaceSet struct {
+	// Namespaces are sorted: those the WatchRules naming the target watch, or the target's own when
+	// no rule names it.
+	Namespaces []string
+	// Wildcard records that some rule names "*". It is never enumerated.
+	Wildcard bool
+	// Assumed says no WatchRule names the target, so Namespaces is the target's own namespace by
+	// assumption and not because a rule watches it. That assumption is good enough to read the
+	// folder back, but never to refuse it: the rule that comes next may name another namespace,
+	// such as the one a remote source cluster holds the folder's objects in.
+	Assumed bool
 }
 
 // SourceNamespacesOf is the decision of resolveSourceNamespaces over WatchRules already read: the
 // source namespaces that reach target, sorted, and whether a rule names "*". The onboarding CLI asks
 // it about the rules of a file, so its check and the writer cannot count them differently.
-func SourceNamespacesOf(target *v1alpha3.GitTarget, rules []v1alpha3.WatchRule) ([]string, bool) {
+func SourceNamespacesOf(target *v1alpha3.GitTarget, rules []v1alpha3.WatchRule) SourceNamespaceSet {
 	wildcard, ruled := false, false
 	seen := map[string]struct{}{}
 	for i := range rules {
@@ -80,5 +93,5 @@ func SourceNamespacesOf(target *v1alpha3.GitTarget, rules []v1alpha3.WatchRule) 
 		namespaces = append(namespaces, ns)
 	}
 	sort.Strings(namespaces)
-	return namespaces, wildcard
+	return SourceNamespaceSet{Namespaces: namespaces, Wildcard: wildcard, Assumed: !ruled}
 }

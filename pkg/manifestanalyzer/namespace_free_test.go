@@ -16,8 +16,9 @@ const namespaceFreeConfigMap = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  na
 // Somebody picks a folder to connect as a namespace-free GitTarget, the way an applier with
 // targetNamespace wants it. A folder whose documents name no namespace is accepted. One with a file
 // naming a namespace, or with a nested kustomization that puts its documents in one, is refused,
-// and the refusal names the file, before anybody connects it. Without the option nothing changes.
-func TestScanRepo_NamespaceFreeRefusesAFolderWhoseDocumentNamesANamespace(t *testing.T) {
+// and the refusal names the file, before anybody connects it. Without the option, or with true,
+// nothing changes.
+func TestScanRepo_SerializeNamespaceFalseRefusesAFolderWhoseDocumentNamesANamespace(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
 		"apps/clean/settings.yaml": namespaceFreeConfigMap,
@@ -35,7 +36,12 @@ func TestScanRepo_NamespaceFreeRefusesAFolderWhoseDocumentNamesANamespace(t *tes
 		assert.True(t, plain[dir].AcceptedByOperator, "%s without the option: %v", dir, plain[dir].RefusalReasons)
 	}
 
-	free := scanTree(t, files, manifestanalyzer.WithNamespaceFree())
+	kept := scanTree(t, files, manifestanalyzer.WithSerializeNamespace(true))
+	for _, dir := range []string{"apps/clean", "apps/named", "apps/nested"} {
+		assert.True(t, kept[dir].AcceptedByOperator, "%s with true: %v", dir, kept[dir].RefusalReasons)
+	}
+
+	free := scanTree(t, files, manifestanalyzer.WithSerializeNamespace(false))
 	assert.True(t, free["apps/clean"].AcceptedByOperator, "%v", free["apps/clean"].RefusalReasons)
 
 	for dir, file := range map[string]string{
