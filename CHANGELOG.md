@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.64.0...v0.65.0) (2026-12-18)
+
+
+### Features
+
+* **applier:** apply a push before pushing the edits that wait ([#578](https://github.com/ConfigButler/gitops-reverser/issues/578)) ([c61e75c](https://github.com/ConfigButler/gitops-reverser/commit/c61e75c72bfcfb06ebfc7317e2add6f9192b4a95))
+* **applier:** let folder-apply merge a push into the live object ([#577](https://github.com/ConfigButler/gitops-reverser/issues/577)) ([c57e324](https://github.com/ConfigButler/gitops-reverser/commit/c57e3246a0dbb6ef01c7f72150f6ff47695dc8f3))
+* **applier:** log and count an edit that Flux or Argo CD may lose before its Repair ([4738063](https://github.com/ConfigButler/gitops-reverser/commit/4738063987e79b2d12ef4da954f8bfd1199ced20))
+* **git:** in a folder that folder-apply applies, write to Git only the fields an edit changed ([4738063](https://github.com/ConfigButler/gitops-reverser/commit/4738063987e79b2d12ef4da954f8bfd1199ced20))
+
 ## [0.64.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.63.0...v0.64.0) (2026-12-16)
 
 
