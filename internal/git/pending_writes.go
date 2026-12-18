@@ -108,7 +108,7 @@ func (w *BranchWorker) resolveTargetMetadata(
 	// Resolved here rather than at the write, with the rest of the target's mutable state: the set
 	// is a fact about the config cluster at planning time, and a write replayed after a rebase must
 	// be judged against the policy it was planned under.
-	sourceNamespaces, wildcard, err := resolveSourceNamespaces(ctx, w.Client, target)
+	sourceNamespaces, err := resolveSourceNamespaces(ctx, w.Client, target)
 	if err != nil {
 		return ResolvedTargetMetadata{}, err
 	}
@@ -122,7 +122,7 @@ func (w *BranchWorker) resolveTargetMetadata(
 		EncryptionConfig: encryptionConfig,
 		CommitMessage:    commitMessageSpecOf(target),
 		Placement:        resolvePlacementPolicy(target.Spec.Placement),
-		Namespaces:       namespacePolicyFor(target.Spec, sourceNamespaces, wildcard),
+		Namespaces:       namespacePolicyFor(target.Spec, sourceNamespaces),
 		PruneMode:        target.EffectivePruneMode(),
 		SourceCluster:    target.SourceCluster(),
 		Applied:          target.Spec.ApplierClaimRef != nil,

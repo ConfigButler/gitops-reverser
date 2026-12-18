@@ -20,7 +20,7 @@ then failed every apply with `namespace transformation produces ID conflict`.
 
 To fix a refused folder, take the namespace out of the document or the kustomization, or move the file out of
 `spec.path`. A document of the watched namespace itself is still accepted; its first edit takes the line out.
-`pkg/manifestanalyzer.ScanRepo` gives the same verdict with `WithNamespaceFree()`.
+`pkg/manifestanalyzer.ScanRepo` gives the same verdict with `WithSerializeNamespace(false)`.
 
 In the same folder, a Secret route `byType["v1/secrets"]` no longer needs `{namespace}`: `"secret-{name}.yaml"` is
 accepted, because the folder holds one namespace.

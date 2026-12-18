@@ -227,9 +227,9 @@ func targetErrors(target *configv1alpha3.GitTarget) []ConfigError {
 // namespace-free (spec.serializeNamespace: false) and that more than one source namespace reaches,
 // "" when it makes none.
 func sourceNamespacesRefusal(target *configv1alpha3.GitTarget, rules []*watchRule) string {
-	namespaces, wildcard := reachingNamespaces(target, rules)
+	sources := reachingNamespaces(target, rules)
 	for _, issue := range manifestanalyzer.MultipleSourceNamespacesRefusal(
-		declaresNamespaceFree(target), namespaces, wildcard, "") {
+		declaresNamespaceFree(target), sources.Namespaces, sources.Wildcard, "") {
 		return issue.Message
 	}
 	return ""

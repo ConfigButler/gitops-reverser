@@ -311,6 +311,9 @@ structural refusals it is raised whenever the folder is read, so a push that bri
 refused at the next refresh, before anything is written. Its reason is `DocumentInOtherNamespace` and
 its actor the repository author, because the remedy is an edit of a file. When no single source
 namespace reaches the target nothing is judged: that configuration is refused by the second guard.
+Nor is anything judged while no `WatchRule` names the target. Its own namespace then only stands in
+for the source namespace, and the rule that comes next may name another one, such as the namespace
+a remote source cluster holds the objects in.
 
 This does not contradict [Why `false` needs no guard](#why-false-needs-no-guard). That section is about
 the supplier, which lives outside the repository; this guard is about the documents, which are inside

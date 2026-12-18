@@ -100,7 +100,7 @@ func TestRefresh_RefusesAPushThatBringsADocumentOfAnotherNamespace(t *testing.T)
 	h.scanVerdicts = nil
 	h.loop.handleRefreshRequest(&RefreshRequest{
 		Target: h.target, Path: h.path, MaxAge: time.Nanosecond,
-		SerializeNamespace: &namespaceFree, SourceNamespaces: []string{"default"},
+		SerializeNamespace: &namespaceFree, SourceNamespaces: SourceNamespaceSet{Namespaces: []string{"default"}},
 	})
 
 	refused := h.lastScanVerdict(t)
@@ -112,4 +112,22 @@ func TestRefresh_RefusesAPushThatBringsADocumentOfAnotherNamespace(t *testing.T)
 	h.scanVerdicts = nil
 	h.refresh(time.Nanosecond)
 	assert.Nil(t, h.lastScanVerdict(t), "a folder whose documents carry their namespace may hold several")
+}
+
+// TestRefresh_JudgesNoDocumentWhileNoWatchRuleNamesTheTarget: a GitTarget made before its WatchRule
+// has only its own namespace to stand in for the source namespace. On a remote source cluster that is
+// the wrong one: the folder's documents may name the namespace the coming rule watches there. So the
+// read refuses nothing until a rule names the target.
+func TestRefresh_JudgesNoDocumentWhileNoWatchRuleNamesTheTarget(t *testing.T) {
+	h := newRefreshHarness(t, "refresh-namespace-free-folder-before-its-rule")
+	h.publish("prime")
+	h.contend("team-a/billing.yaml", billingCheckoutConfig)
+
+	namespaceFree := false
+	h.scanVerdicts = nil
+	h.loop.handleRefreshRequest(&RefreshRequest{
+		Target: h.target, Path: h.path, MaxAge: time.Nanosecond, SerializeNamespace: &namespaceFree,
+		SourceNamespaces: SourceNamespaceSet{Namespaces: []string{"default"}, Assumed: true},
+	})
+	assert.Nil(t, h.lastScanVerdict(t), "the target's own namespace only stands in until a rule names one")
 }

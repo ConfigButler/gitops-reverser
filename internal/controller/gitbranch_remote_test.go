@@ -728,13 +728,14 @@ func TestRefreshSourceNamespaces_OnlyForANamespaceFreeFolder(t *testing.T) {
 	}
 	r := &GitTargetReconciler{Client: fake.NewClientBuilder().WithScheme(scScheme(t)).WithObjects(rule).Build()}
 
-	namespaces, wildcard := r.refreshSourceNamespaces(t.Context(), target(&free))
-	assert.Equal(t, []string{"shop"}, namespaces)
-	assert.False(t, wildcard)
+	sources := r.refreshSourceNamespaces(t.Context(), target(&free))
+	assert.Equal(t, []string{"shop"}, sources.Namespaces)
+	assert.False(t, sources.Wildcard)
+	assert.False(t, sources.Assumed, "a rule names the target")
 
 	for _, serialize := range []*bool{nil, &written} {
-		namespaces, _ = r.refreshSourceNamespaces(t.Context(), target(serialize))
-		assert.Empty(t, namespaces, "a folder whose documents may name their namespace is not judged")
+		sources = r.refreshSourceNamespaces(t.Context(), target(serialize))
+		assert.Empty(t, sources.Namespaces, "a folder whose documents may name their namespace is not judged")
 	}
 
 	refusing := interceptor.Funcs{
@@ -745,6 +746,5 @@ func TestRefreshSourceNamespaces_OnlyForANamespaceFreeFolder(t *testing.T) {
 	failing := &GitTargetReconciler{
 		Client: interceptor.NewClient(fake.NewClientBuilder().WithScheme(scScheme(t)).Build(), refusing),
 	}
-	namespaces, _ = failing.refreshSourceNamespaces(t.Context(), target(&free))
-	assert.Empty(t, namespaces)
+	assert.Empty(t, failing.refreshSourceNamespaces(t.Context(), target(&free)).Namespaces)
 }

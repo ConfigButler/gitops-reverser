@@ -428,8 +428,9 @@ func cliLineErrors(extra []string) []ConfigError {
 
 // withDocumentNamespaces adds the writer's refusal of a namespace-free folder that holds a document of
 // another namespace than its one source namespace. Like the writer, it judges nothing when the
-// target is not declared namespace-free or no single source namespace reaches it: that configuration
-// is refused on its own (sourceNamespacesRefusal).
+// target is not declared namespace-free, when no single source namespace reaches it (that
+// configuration is refused on its own, sourceNamespacesRefusal), or when no rule names the target:
+// its own namespace then only stands in for the source namespace.
 func withDocumentNamespaces(
 	acc manifestanalyzer.Acceptance,
 	store *manifestanalyzer.ManifestStore,
@@ -437,7 +438,7 @@ func withDocumentNamespaces(
 	rules []*watchRule,
 ) manifestanalyzer.Acceptance {
 	declared := declaredNamespace(target, rules)
-	if declared == "" {
+	if declared == "" || reachingNamespaces(target, rules).Assumed {
 		return acc
 	}
 	if issues := manifestanalyzer.DocumentInOtherNamespaceRefusal(store, declared); len(issues) > 0 {

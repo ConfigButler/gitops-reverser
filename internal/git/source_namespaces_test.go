@@ -48,24 +48,29 @@ func TestResolveSourceNamespaces(t *testing.T) {
 
 	t.Run("a target no rule names is reached by its own namespace", func(t *testing.T) {
 		c := sourceNamespaceClient(t)
-		namespaces, wildcard, err := resolveSourceNamespaces(t.Context(), c, target)
+		sources, err := resolveSourceNamespaces(t.Context(), c, target)
+		namespaces, wildcard := sources.Namespaces, sources.Wildcard
 		require.NoError(t, err)
 		assert.Equal(t, []string{"shop"}, namespaces)
 		assert.False(t, wildcard)
+		assert.True(t, sources.Assumed, "no rule watches it: its own namespace only stands in")
 	})
 
 	t.Run("a rule that names no sourceNamespace watches its own", func(t *testing.T) {
 		c := sourceNamespaceClient(t, sourceNamespaceRule("content", "checkout-artifact", ""))
-		namespaces, _, err := resolveSourceNamespaces(t.Context(), c, target)
+		sources, err := resolveSourceNamespaces(t.Context(), c, target)
+		namespaces := sources.Namespaces
 		require.NoError(t, err)
 		assert.Equal(t, []string{"shop"}, namespaces)
+		assert.False(t, sources.Assumed, "a rule watches the target's own namespace")
 	})
 
 	t.Run("a target whose rules all name another namespace is not reached by its own", func(t *testing.T) {
 		c := sourceNamespaceClient(t,
 			sourceNamespaceRule("configmaps", "checkout-artifact", "repo-config"),
 			sourceNamespaceRule("secrets", "checkout-artifact", "repo-config"))
-		namespaces, wildcard, err := resolveSourceNamespaces(t.Context(), c, target)
+		sources, err := resolveSourceNamespaces(t.Context(), c, target)
+		namespaces, wildcard := sources.Namespaces, sources.Wildcard
 		require.NoError(t, err)
 		assert.Equal(t, []string{"repo-config"}, namespaces)
 		assert.False(t, wildcard)
@@ -75,14 +80,16 @@ func TestResolveSourceNamespaces(t *testing.T) {
 		c := sourceNamespaceClient(t,
 			sourceNamespaceRule("content", "checkout-artifact", ""),
 			sourceNamespaceRule("content-billing", "checkout-artifact", "billing"))
-		namespaces, _, err := resolveSourceNamespaces(t.Context(), c, target)
+		sources, err := resolveSourceNamespaces(t.Context(), c, target)
+		namespaces := sources.Namespaces
 		require.NoError(t, err)
 		assert.Equal(t, []string{"billing", "shop"}, namespaces, "sorted, so the message a user reads is stable")
 	})
 
 	t.Run("a rule pointing at another target contributes nothing", func(t *testing.T) {
 		c := sourceNamespaceClient(t, sourceNamespaceRule("elsewhere", "other-artifact", "billing"))
-		namespaces, _, err := resolveSourceNamespaces(t.Context(), c, target)
+		sources, err := resolveSourceNamespaces(t.Context(), c, target)
+		namespaces := sources.Namespaces
 		require.NoError(t, err)
 		assert.Equal(t, []string{"shop"}, namespaces)
 	})
@@ -90,7 +97,8 @@ func TestResolveSourceNamespaces(t *testing.T) {
 	t.Run("a wildcard is reported, never enumerated", func(t *testing.T) {
 		c := sourceNamespaceClient(t,
 			sourceNamespaceRule("everything", "checkout-artifact", configv1alpha3.SourceNamespaceWildcard))
-		namespaces, wildcard, err := resolveSourceNamespaces(t.Context(), c, target)
+		sources, err := resolveSourceNamespaces(t.Context(), c, target)
+		namespaces, wildcard := sources.Namespaces, sources.Wildcard
 		require.NoError(t, err)
 		assert.True(t, wildcard, "a wildcard cannot be proven to be one namespace from the spec")
 		assert.Empty(t, namespaces, "and it adds no name of its own")

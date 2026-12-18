@@ -479,12 +479,12 @@ func (wb *writeBatch) refusal() error {
 //
 // It judges nothing when the folder has no single source namespace. Two of them, or a rule naming
 // "*", are refused for the configuration itself (sourceNamespaceRefusal), and a document cannot be
-// told to belong to the wrong one of several. Without any rule the target's own namespace is the
-// source namespace (resolveSourceNamespaces), so a valid configuration always has exactly one, and
-// this check runs from the first read on.
+// told to belong to the wrong one of several. Nor while no WatchRule names the target: its own
+// namespace then only stands in for the source namespace (SourceNamespaceSet.Assumed), and the rule
+// that comes next may name another one, such as the namespace of a remote source cluster.
 func (wb *writeBatch) documentNamespaceRefusal() []manifestanalyzer.AcceptanceIssue {
 	declared := wb.namespaces.declaredNamespace()
-	if declared == "" {
+	if declared == "" || wb.namespaces.SourceNamespaceAssumed {
 		return nil
 	}
 	return manifestanalyzer.DocumentInOtherNamespaceRefusal(wb.store, declared)

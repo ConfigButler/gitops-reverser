@@ -66,8 +66,8 @@ const layoutCorpusRoot = layoutfixture.Root
 // corpusNamespaces projects a scenario onto the namespace policy the write path takes: the
 // target's own spec.serializeNamespace, and the source namespaces the fixture's WatchRules bring
 // to it.
-func corpusNamespaces(target v1alpha3.GitTarget, sources []string, wildcard bool) namespacePolicy {
-	return namespacePolicyFor(target.Spec, sources, wildcard)
+func corpusNamespaces(target v1alpha3.GitTarget, sources SourceNamespaceSet) namespacePolicy {
+	return namespacePolicyFor(target.Spec, sources)
 }
 
 // corpusScenario is one executable row of the corpus: a fixture folder, which config in
@@ -403,13 +403,13 @@ func runCorpusScenario(t *testing.T, sc corpusScenario) {
 		event.Operation = sc.operation
 	}
 
-	sources, wildcard := readCorpusSourceNamespaces(t, folder, sc.configFile(), target)
+	sources := readCorpusSourceNamespaces(t, folder, sc.configFile(), target)
 
 	worker := &BranchWorker{contentWriter: newContentWriter(types.SensitiveResourcePolicy{}), mapper: corpusMapper()}
 	_, err := worker.flushEventsToWorktree(
 		t.Context(), worktree, sanitizePath(target.Spec.Path),
 		[]Event{event}, resolvePlacementPolicy(target.Spec.Placement),
-		corpusNamespaces(target, sources, wildcard), v1alpha3.PruneOnEvent)
+		corpusNamespaces(target, sources), v1alpha3.PruneOnEvent)
 
 	if sc.patch == "" {
 		requireCorpusRefusal(t, err, filepath.Join(folder, sc.status), worktree, seeded)
@@ -500,7 +500,7 @@ func readCorpusSourceNamespaces(
 	t *testing.T,
 	folder, configFile string,
 	target v1alpha3.GitTarget,
-) ([]string, bool) {
+) SourceNamespaceSet {
 	t.Helper()
 	variant := strings.TrimSuffix(strings.TrimPrefix(configFile, "gittarget"), ".yaml")
 
