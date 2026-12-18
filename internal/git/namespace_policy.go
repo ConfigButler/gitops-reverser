@@ -20,7 +20,8 @@ type namespacePolicy struct {
 	// metadata.namespace, false never does.
 	Serialize *bool
 	// SourceNamespaces are the source namespaces reaching this target, sorted: those the WatchRules
-	// naming it watch, or the target's own when none names it (see resolveSourceNamespaces). It is read only when Serialize is explicitly false, because that
+	// naming it watch, or the target's own when none names it (see resolveSourceNamespaces). It is
+	// read only when Serialize is explicitly false, because that
 	// is the only setting whose meaning depends on how many namespaces there are.
 	SourceNamespaces []string
 	// SourceNamespaceWildcard records that some rule names "*", so the set above is not the whole
@@ -29,15 +30,20 @@ type namespacePolicy struct {
 	// it. That was equally true when "*" enumerated a policy's admitted set, which is why the
 	// redefinition changed nothing here.
 	SourceNamespaceWildcard bool
+	// SourceNamespaceAssumed says no WatchRule names the target yet, so SourceNamespaces is the
+	// target's own namespace by assumption (SourceNamespaceSet.Assumed). It reads the folder back,
+	// and refuses no document.
+	SourceNamespaceAssumed bool
 }
 
 // namespacePolicyFor reads the policy off a GitTarget spec and the source namespaces resolved for
 // it.
-func namespacePolicyFor(spec v1alpha3.GitTargetSpec, sources []string, wildcard bool) namespacePolicy {
+func namespacePolicyFor(spec v1alpha3.GitTargetSpec, sources SourceNamespaceSet) namespacePolicy {
 	return namespacePolicy{
 		Serialize:               spec.SerializeNamespace,
-		SourceNamespaces:        sources,
-		SourceNamespaceWildcard: wildcard,
+		SourceNamespaces:        sources.Namespaces,
+		SourceNamespaceWildcard: sources.Wildcard,
+		SourceNamespaceAssumed:  sources.Assumed,
 	}
 }
 

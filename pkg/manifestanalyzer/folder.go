@@ -79,7 +79,7 @@ const (
 	// CONFIGURATION rather than of the folder: no repository content can cause it or clear it.
 	IssueMultipleSourceNamespaces IssueKind = "multiple-source-namespaces"
 	// IssueDocumentInOtherNamespace marks a document of a folder checked as namespace-free
-	// ([WithNamespaceFree], or a GitTarget with spec.serializeNamespace: false) that belongs to a
+	// ([WithSerializeNamespace] with false, or a GitTarget with spec.serializeNamespace: false) that belongs to a
 	// namespace: its own metadata.namespace, or the namespace field of a kustomization that lists
 	// it. The GitTarget's source namespace is the one exception, and a scan has none. An applier
 	// that sets the namespace for the whole folder would build such a document and the one the

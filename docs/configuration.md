@@ -2994,7 +2994,8 @@ apply fails. The operator refuses such a folder when it reads it, before it writ
 the file. The repository author fixes it: take the namespace out of the document or the
 kustomization, or move the file out of `spec.path`. A document of the folder's own source namespace
 is accepted, and its first edit takes the namespace line out. Cluster-scoped documents and files
-`spec.ignoredFiles` names do not count.
+`spec.ignoredFiles` names do not count, and nothing is judged until a `WatchRule` names the
+`GitTarget`: before that, the operator does not know the source namespace.
 
 **What the render check does with the namespace.** Every write is compared against the live object
 it mirrors, and `metadata.namespace` is the one field allowed not to match. It is ignored only when
