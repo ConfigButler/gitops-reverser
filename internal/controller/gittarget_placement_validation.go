@@ -24,14 +24,17 @@ const coreSecretsTypeKey = "v1/secrets"
 // spec alone — no repository scan is needed, so this runs as part of the Validated
 // gate, the same spec-well-formedness check that already covers provider/branch
 // resolution and path-overlap conflicts. A nil spec (no declared policy) is always
-// valid.
+// valid. namespaceFree is an explicit spec.serializeNamespace: false, which makes {name}
+// alone identity-complete (see IdentityCompletePlacementTemplate).
 //
 // B2 has one placement map for every resource, so sensitivity is not a separate
 // block to validate; it is a write-safety property enforced at write time. What
 // this gate still owns is the one part of that property it can prove statically:
 // core Secrets (always sensitive) must never be routed to a path that could collide
 // two of them onto one file.
-func validatePlacementPolicy(spec *configbutleraiv1alpha3.GitTargetPlacementSpec) (bool, string) {
+func validatePlacementPolicy(
+	spec *configbutleraiv1alpha3.GitTargetPlacementSpec, namespaceFree bool,
+) (bool, string) {
 	if spec == nil {
 		return true, ""
 	}
@@ -50,7 +53,7 @@ func validatePlacementPolicy(spec *configbutleraiv1alpha3.GitTargetPlacementSpec
 			return false, fmt.Sprintf("placement default: %s", msg)
 		}
 	}
-	return validateSecretSafety(spec)
+	return validateSecretSafety(spec, namespaceFree)
 }
 
 // validateSecretSafety enforces, statically, that core Secrets can never be placed
@@ -62,21 +65,25 @@ func validatePlacementPolicy(spec *configbutleraiv1alpha3.GitTargetPlacementSpec
 //
 // Additional operator-configured sensitive types are not knowable here; the
 // write-time guards (finishPlacement, createNew) keep those safe.
-func validateSecretSafety(spec *configbutleraiv1alpha3.GitTargetPlacementSpec) (bool, string) {
+func validateSecretSafety(spec *configbutleraiv1alpha3.GitTargetPlacementSpec, namespaceFree bool) (bool, string) {
 	secretTmpl := strings.TrimSpace(spec.ByType[coreSecretsTypeKey])
 	secretRouteComplete := secretTmpl != "" &&
-		manifestanalyzer.IdentityCompletePlacementTemplate(secretTmpl, true)
+		manifestanalyzer.IdentityCompletePlacementTemplate(secretTmpl, true, namespaceFree)
 
 	if secretTmpl != "" && !secretRouteComplete {
+		needs := "include {name} and {namespace}"
+		if namespaceFree {
+			needs = "include {name}"
+		}
 		return false, fmt.Sprintf(
-			"placement byType[%q] %q must be identity-complete (include {name} and {namespace}) "+
+			"placement byType[%q] %q must be identity-complete (%s) "+
 				"because Secrets are sensitive and must never share a file",
-			coreSecretsTypeKey, secretTmpl,
+			coreSecretsTypeKey, secretTmpl, needs,
 		)
 	}
 
 	def := strings.TrimSpace(spec.Default)
-	if def == "" || manifestanalyzer.IdentityCompletePlacementTemplate(def, false) {
+	if def == "" || manifestanalyzer.IdentityCompletePlacementTemplate(def, false, namespaceFree) {
 		return true, ""
 	}
 	if !secretRouteComplete {

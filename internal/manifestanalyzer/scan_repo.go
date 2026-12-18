@@ -265,11 +265,10 @@ type RepoReport struct {
 // cluster, and never follows symlinks — the same posture as ScanDir, just over the
 // whole tree rather than one subtree. It verifies root is a directory, then walks
 // os.DirFS(root), asking graph, the dependency graph of the same checkout, what each build
-// renders and reads and who applies each folder (internal/repograph draws it). ignored are the
-// spec.ignoredFiles lines every candidate is checked with, relative to the candidate as a GitTarget's
-// are to its path. They decide acceptance alone: the rest of the report is the folder as the repository
-// holds it.
-func ScanRepo(ctx context.Context, root string, graph RepoGraph, ignored []string) (RepoReport, error) {
+// renders and reads and who applies each folder (internal/repograph draws it). checks are the
+// GitTarget settings every candidate is checked with. They decide acceptance alone: the rest of the
+// report is the folder as the repository holds it.
+func ScanRepo(ctx context.Context, root string, graph RepoGraph, checks RepoChecks) (RepoReport, error) {
 	info, err := os.Stat(root)
 	if err != nil {
 		return RepoReport{}, err
@@ -277,14 +276,25 @@ func ScanRepo(ctx context.Context, root string, graph RepoGraph, ignored []strin
 	if !info.IsDir() {
 		return RepoReport{}, fmt.Errorf("not a directory: %s", root)
 	}
-	rep := scanRepoFS(ctx, os.DirFS(root), graph, ignored)
+	rep := scanRepoFS(ctx, os.DirFS(root), graph, checks)
 	rep.Root = root
 	return rep, nil
 }
 
+// RepoChecks are the GitTarget settings a repository scan checks every candidate with, as if each
+// were the folder of such a GitTarget.
+type RepoChecks struct {
+	// Ignored are spec.ignoredFiles lines, relative to the candidate as a GitTarget's are to its path.
+	Ignored []string
+	// NamespaceFree checks each candidate as the folder of a GitTarget with
+	// spec.serializeNamespace: false. Such a folder has no source namespace yet, so a document that
+	// names any namespace, or that a kustomization puts in one, refuses it.
+	NamespaceFree bool
+}
+
 // scanRepoFS is ScanRepo over an fs.FS, so it is testable against an in-memory tree; graph must
 // be the graph of the same tree.
-func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph, ignored []string) RepoReport {
+func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph, checks RepoChecks) RepoReport {
 	scan := collectFiles(fsys)
 	// The kustomizations are the build files the graph builds: a Flux Kustomization saved as
 	// kustomization.yaml is a document of a plain folder, refused there by the gate as the writer
@@ -296,7 +306,9 @@ func scanRepoFS(ctx context.Context, fsys fs.FS, graph RepoGraph, ignored []stri
 	// per-candidate against its own subtree, not from this whole-repo store.
 	store := buildStore(ctx, scan, nil, WriterAllowlist(), WithBuilds(graphBuilds("", graph)))
 	kustContent := kustomizationContentByDir(scan)
-	gate := candidateGate{fsys: fsys, scan: scan, graph: graph, ignored: ignored}
+	gate := candidateGate{
+		fsys: fsys, scan: scan, graph: graph, ignored: checks.Ignored, namespaceFree: checks.NamespaceFree,
+	}
 
 	candidates := make([]RepoCandidate, 0)
 	for _, rootDir := range graph.RenderRoots() {
@@ -596,6 +608,22 @@ type candidateGate struct {
 	graph RepoGraph
 	// ignored are the lines, relative to each candidate.
 	ignored []string
+	// namespaceFree checks each candidate as a folder declared namespace-free: see RepoChecks.
+	namespaceFree bool
+}
+
+// accept is the gate over a candidate's store.
+func (g candidateGate) accept(store *ManifestStore) Acceptance {
+	acc := Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
+	if !g.namespaceFree {
+		return acc
+	}
+	if issues := DocumentInOtherNamespaceRefusal(store, ""); len(issues) > 0 {
+		acc.Accepted = false
+		acc.Issues = append(acc.Issues, issues...)
+		sortIssues(acc.Issues)
+	}
+	return acc
 }
 
 // decide fills a candidate's acceptance from accept, its gate under some ignore lines: the refusals under
@@ -685,8 +713,7 @@ func (g candidateGate) overlay(ctx context.Context, rootDir string, reads, ignor
 		return !pathWithin(f.Path, rootDir)
 	})
 	builds := g.builds("", rootDir, ignoreOf(ignored, rootDir, g.graph))
-	return Accept(buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(builds)),
-		AcceptancePolicy{Allowlist: WriterAllowlist()})
+	return g.accept(buildStore(ctx, scoped, nil, WriterAllowlist(), WithBuilds(builds)))
 }
 
 // under is the walk of the folder at dir with its paths from the repository root. Its matcher stays
@@ -731,7 +758,7 @@ func (g candidateGate) selfContained(ctx context.Context, dir string, ignored []
 	}
 	scan := collectFilesIgnoring(sub, ignored)
 	store := buildStore(ctx, scan, nil, WriterAllowlist(), WithBuilds(g.builds(dir, dir, scan.Ignore)))
-	return Accept(store, AcceptancePolicy{Allowlist: WriterAllowlist()})
+	return g.accept(store)
 }
 
 // issuesToReasons projects acceptance-gate issues into refusal reasons, so a refused candidate

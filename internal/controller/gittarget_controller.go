@@ -88,6 +88,12 @@ const (
 	// refuses the flush before any byte is written. The remedy is a GitTarget or WatchRule edit.
 	// The string must stay in sync with manifestanalyzer.GitPathRefusalReason.
 	GitTargetReasonMultipleSourceNamespaces = "MultipleSourceNamespaces"
+	// GitTargetReasonDocumentInOtherNamespace is the terminal reason for a target that declared its
+	// folder namespace-free and whose folder holds a document of another namespace (its own
+	// metadata.namespace, or a kustomization's namespace field). The writer would never match that
+	// document to its live object and would write a second file for it. The remedy is an edit of the
+	// file in Git. The string must stay in sync with manifestanalyzer.GitPathRefusalReason.
+	GitTargetReasonDocumentInOtherNamespace = "DocumentInOtherNamespace"
 	// GitTargetReasonUnrenderedPlacement is the terminal reason for a placement under
 	// spec.placement.useKustomize that no kustomization would render: the folder already has a
 	// render root and the resolved path is outside it. Nothing is written, because a document in
@@ -258,7 +264,7 @@ func (r *GitTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// status without touching Git. Nothing new schedules anything, and the request is ENQUEUED
 	// rather than run here — the reconcile must not block on a network round trip, and the work
 	// belongs on the one goroutine allowed to touch the repository.
-	r.requestRemoteRefresh(&target)
+	r.requestRemoteRefresh(ctx, &target)
 	// Again once wired: a worker this reconcile created had no spec to note above. The worker sends
 	// each spec once, so this is a map read when the first call reached it.
 	r.noteSpecToWorker(&target)
@@ -467,7 +473,8 @@ func (r *GitTargetReconciler) evaluateValidatedGate(
 		return false, fmt.Sprintf("Validated gate failed: %s", conflictReason), nil
 	}
 
-	if placementOK, placementMsg := validatePlacementPolicy(target.Spec.Placement); !placementOK {
+	namespaceFree := target.Spec.SerializeNamespace != nil && !*target.Spec.SerializeNamespace
+	if placementOK, placementMsg := validatePlacementPolicy(target.Spec.Placement, namespaceFree); !placementOK {
 		st.set(GitTargetConditionValidated,
 			metav1.ConditionFalse,
 			GitTargetReasonInvalidConfig,
@@ -887,7 +894,7 @@ func failedSnapshotsMessage(failed []watch.SnapshotFailure) string {
 // A suspended target refreshes too, for the reason its layout is still scanned: a stopped valve
 // that also stopped looking would freeze what an operator reads at whatever Git looked like when
 // someone panicked. Refreshing writes nothing, so there is no valve to respect.
-func (r *GitTargetReconciler) requestRemoteRefresh(target *configbutleraiv1alpha3.GitTarget) {
+func (r *GitTargetReconciler) requestRemoteRefresh(ctx context.Context, target *configbutleraiv1alpha3.GitTarget) {
 	if r.GitRefreshInterval <= 0 || r.WorkerManager == nil {
 		return
 	}
@@ -897,12 +904,33 @@ func (r *GitTargetReconciler) requestRemoteRefresh(target *configbutleraiv1alpha
 		// the first publication reads the remote anyway.
 		return
 	}
-	worker.EnqueueRefresh(&git.RefreshRequest{
-		Target:       types.NewResourceReference(target.Name, target.Namespace),
-		Path:         target.Spec.Path,
-		IgnoredFiles: target.Spec.IgnoredFiles,
-		MaxAge:       r.GitRefreshInterval,
-	})
+	req := &git.RefreshRequest{
+		Target:             types.NewResourceReference(target.Name, target.Namespace),
+		Path:               target.Spec.Path,
+		IgnoredFiles:       target.Spec.IgnoredFiles,
+		SerializeNamespace: target.Spec.SerializeNamespace,
+		MaxAge:             r.GitRefreshInterval,
+	}
+	req.SourceNamespaces, req.SourceNamespaceWildcard = r.refreshSourceNamespaces(ctx, target)
+	worker.EnqueueRefresh(req)
+}
+
+// refreshSourceNamespaces are the source namespaces that reach a target declared namespace-free,
+// for the re-scan to judge its documents by. A target that declared nothing is not judged, so its
+// rules are not listed. A list that fails leaves the set empty, and the re-scan then judges no
+// document: the next reconcile asks again, and the write path resolves the set on its own.
+func (r *GitTargetReconciler) refreshSourceNamespaces(
+	ctx context.Context, target *configbutleraiv1alpha3.GitTarget,
+) ([]string, bool) {
+	if serialize := target.Spec.SerializeNamespace; serialize == nil || *serialize {
+		return nil, false
+	}
+	var rules configbutleraiv1alpha3.WatchRuleList
+	if err := r.List(ctx, &rules, client.InNamespace(target.Namespace)); err != nil {
+		logf.FromContext(ctx).V(1).Info("Could not list the WatchRules for the folder re-scan", "error", err.Error())
+		return nil, false
+	}
+	return git.SourceNamespacesOf(target, rules.Items)
 }
 
 // noteSpecToWorker tells the GitTarget's branch worker which spec of it is current. A spec change is an

@@ -293,6 +293,29 @@ cannot see a `serializeNamespace` flipped to `false` after the rules were create
 reasoning [`../spec/where-validation-lives.md`](../spec/where-validation-lives.md) applies to every
 other gate in this repository.
 
+### The third guard: no document of another namespace
+
+**A `GitTarget` with an explicit `serializeNamespace: false` refuses a folder holding a document of a
+namespace other than its one source namespace.** The setting says the documents name no namespace,
+and the write path keeps that for what it writes, but a file already in the folder can still name one.
+Its identity is then `shop/x`, which never matches the live `repo-a/x` it is applied as, so the first
+edit or snapshot of `x` writes a second document. The render check above does not see it, because it
+builds the folder without the deployer's namespace. The deployer does not: a Flux or folder-apply
+`targetNamespace` gives both documents the same identity, and the build fails from then on.
+
+The namespace judged is the document's **effective** one, as the store resolves it: its own
+`metadata.namespace`, or the `namespace:` of a nested kustomization that lists it. A document of the
+source namespace itself stays accepted (the write path takes its line out on the first edit), a
+cluster-scoped document does not count, and neither does a file `spec.ignoredFiles` names. Like the
+structural refusals it is raised whenever the folder is read, so a push that brings such a file is
+refused at the next refresh, before anything is written. Its reason is `DocumentInOtherNamespace` and
+its actor the repository author, because the remedy is an edit of a file. When no single source
+namespace reaches the target nothing is judged: that configuration is refused by the second guard.
+
+This does not contradict [Why `false` needs no guard](#why-false-needs-no-guard). That section is about
+the supplier, which lives outside the repository; this guard is about the documents, which are inside
+it.
+
 ## Collisions are already decided
 
 What happens when two resources resolve to the same path is specified and shipped in

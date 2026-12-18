@@ -120,6 +120,11 @@ type ManifestStore struct {
 	// path, kind and name. Together they answer Renders.
 	renderInputs      map[string]struct{}
 	renderedDocuments map[chainKey]struct{}
+
+	// namespaceAssignments is the namespace each kustomization's namespace field gives the files it
+	// lists, keyed by file path. A store with no type registry cannot apply it to a document (only a
+	// namespaced type takes it), so it is kept for the checks that must still see it.
+	namespaceAssignments map[string]namespaceAssignment
 }
 
 // Renders reports whether the source document at path, with the given kind and name, is part of
@@ -473,10 +478,11 @@ func buildStore(
 		// The generalised write-fan-in set: files more than one render root reaches. It
 		// is derived from the same kustomization graph renderRoots reads, so a base
 		// shared by two overlays is flagged whether or not an override entry is at stake.
-		RenderedInventory: renderedInventory,
-		renderInputs:      reachedResourceFiles(kusts),
-		renderedDocuments: renderedDocumentsOf(ovAssignments),
-		GeneratorInputs:   pathSet(scan.InputFiles),
+		RenderedInventory:    renderedInventory,
+		renderInputs:         reachedResourceFiles(kusts),
+		renderedDocuments:    renderedDocumentsOf(ovAssignments),
+		namespaceAssignments: nsAssignments,
+		GeneratorInputs:      pathSet(scan.InputFiles),
 		// A generator input is out of the YAML files, so the values files it may be are looked
 		// for among the render's.
 		generated: generatedObjects(generated, kusts, helmValueFileRefs(scan.RenderFiles())),

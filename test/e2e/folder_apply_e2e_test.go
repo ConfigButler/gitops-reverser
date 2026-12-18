@@ -35,7 +35,8 @@ import (
 //   - a folder somebody removes from Git is made again from what the cluster runs, and nothing is deleted; one whose
 //     objects leave Git has them deleted, and only its README.md stays;
 //   - an encrypted Secret fails the apply without a key, and is applied with one; its write does not come back to
-//     Git, and an edit of it is committed encrypted;
+//     Git, and an edit of it is committed encrypted; in that namespace-free folder, a new Secret's file is named by
+//     its name alone;
 //   - a ConfigMap generated from a plain file is applied, and an edit of it lands in that file;
 //   - on a cluster whose audit events do not arrive, nothing is applied, and the GitTarget says why.
 //
@@ -651,7 +652,9 @@ spec:
 	})
 
 	// A folder of its own: the GitTarget encrypts for the age key in the Secret sops-age-key, and the FolderApplier
-	// opens with the same. The WatchRule selects the one Secret: the namespace holds that key and others, too.
+	// opens with the same. The WatchRule selects the one Secret: the namespace holds that key and others, too. The
+	// folder is namespace-free, as a FolderApplier with targetNamespace wants it, so a new Secret's file may be named by
+	// its name alone.
 	It("opens an encrypted Secret, and an edit of it is committed encrypted", func() {
 		const (
 			secrets     = "folder-apply-secrets"
@@ -659,6 +662,7 @@ spec:
 			file        = secretsPath + "/db.sops.yaml"
 			fromGit     = "correct-horse-battery"
 			fromKubectl = "staple-tr0ub4dor"
+			newSecret   = "battery-horse-token"
 		)
 		ageKey, err := readSOPSAgeKeyFromFile(getE2EAgeKeyPath())
 		Expect(err).NotTo(HaveOccurred())
@@ -686,21 +690,26 @@ spec:
 
 		By("applying a folder that holds an encrypted Secret, with no key")
 		applyFolderApplier(testNs, secrets, repo.RepoURLHTTP, secretsPath)
+		_, err = kubectlRunInNamespace(testNs, "patch", "folderapplier", secrets, "--type=merge", "-p",
+			fmt.Sprintf(`{"spec":{"targetNamespace":%q}}`, testNs))
+		Expect(err).NotTo(HaveOccurred())
 		createFolderApplyClaim(testNs, secrets, secrets, resolveE2ENamespace(), e2eKubeProviderName)
 		encrypted, err := encryptWithControllerSOPS(fmt.Sprintf(`apiVersion: v1
 kind: Secret
 metadata:
   name: db
-  namespace: %s
   labels:
     demo: folder-apply
 stringData:
   password: %s
-`, testNs, fromGit), recipient)
+`, fromGit), recipient)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(encrypted).NotTo(ContainSubstring(fromGit))
 		pushed := pushFileFromOutside(repo, file, encrypted, "e2e: another writer adds an encrypted Secret")
 		createGitTarget(secrets, testNs, providerName, secretsPath, "main")
+		_, err = kubectlRunInNamespace(testNs, "patch", "gittarget", secrets, "--type=merge", "-p",
+			`{"spec":{"serializeNamespace":false,"placement":{"byType":{"v1/secrets":"secret-{name}.yaml"}}}}`)
+		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
 			cleanupWatchRule(secrets, testNs)
 			cleanupGitTarget(secrets, testNs)
@@ -779,6 +788,18 @@ spec:
 			10*time.Second, 2*time.Second).Should(Succeed())
 		showSecret("after an edit with kubectl, and the next apply:")
 
+		By("a new Secret: its file is named by its name alone, and it is encrypted")
+		_, err = kubectlRunInNamespace(testNs, "create", "secret", "generic", "api", "--from-literal=token="+newSecret)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = kubectlRunInNamespace(testNs, "label", "secret", "api", "demo=folder-apply")
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			content := inGit(g, secretsPath+"/secret-api.yaml")
+			g.Expect(content).To(ContainSubstring("ENC["))
+			g.Expect(content).NotTo(ContainSubstring("namespace:"))
+			g.Expect(strings.Contains(content, base64.StdEncoding.EncodeToString([]byte(newSecret)))).To(BeFalse())
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
 		By("neither value is in a status, an event or a log")
 		var said strings.Builder
 		for _, args := range [][]string{
@@ -792,7 +813,7 @@ spec:
 			Expect(out).NotTo(BeEmpty())
 			said.WriteString(out)
 		}
-		for _, value := range []string{fromGit, fromKubectl} {
+		for _, value := range []string{fromGit, fromKubectl, newSecret} {
 			// No matcher on the whole: a failure would print it.
 			Expect(strings.Contains(said.String(), value)).To(BeFalse())
 			Expect(strings.Contains(said.String(), base64.StdEncoding.EncodeToString([]byte(value)))).To(BeFalse())

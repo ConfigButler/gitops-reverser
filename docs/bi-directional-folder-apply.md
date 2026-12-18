@@ -359,7 +359,9 @@ back to.
 
 With `targetNamespace`, set `serializeNamespace: false` on the `GitTarget`: GitOps Reverser then writes no
 namespace into the files, so the folder stays one that can be applied anywhere. And let the `WatchRule` name the
-namespace in that cluster with `sourceNamespace`.
+namespace in that cluster with `sourceNamespace`. A file in the folder that names another namespace refuses the
+folder (`GitPathAccepted=False`, reason `DocumentInOtherNamespace`): `targetNamespace` would give it and the file
+GitOps Reverser writes for its object the same identity, and the build would fail.
 
 A kubeconfig that impersonates a user (`as`) applies as that user, as in Flux, unless `serviceAccountName`
 says who instead.

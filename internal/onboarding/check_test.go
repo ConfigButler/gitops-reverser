@@ -468,7 +468,6 @@ func TestCheck_ANamespaceFreeFolderAdmitsOneSourceNamespace(t *testing.T) {
 	cases := map[string]struct{ config, want string }{
 		"its own namespace":            {free + watchRuleYAML(from("team-a")), ""},
 		"two its rule names":           {free + watchRuleYAML(from("team-a")+from("team-b")), "[team-a team-b]"},
-		"one that is not its own":      {free + watchRuleYAML(from("team-b")), ""},
 		"every namespace":              {free + watchRuleYAML(from("*")), "cannot be shown to be one namespace"},
 		"two, with namespaces written": {gitTarget("") + watchRuleYAML(from("team-a")+from("team-b")), ""},
 	}
@@ -486,6 +485,27 @@ func TestCheck_ANamespaceFreeFolderAdmitsOneSourceNamespace(t *testing.T) {
 			assert.Equal(t, ExitInvalid, r.ExitCode)
 		})
 	}
+}
+
+// A namespace-free folder holds the documents of one namespace and names none. A rule watching
+// another namespace than the one a document names is accepted as configuration, but the document is
+// refused as the writer refuses it: its edit would write a second file. A folder of the watched
+// namespace passes.
+func TestCheck_ANamespaceFreeFolderRefusesADocumentOfAnotherNamespace(t *testing.T) {
+	root := repoWith(t, map[string]string{"apps/shop/cm.yaml": shopConfigMap})
+	from := func(ns string) string {
+		return "    - resources: [configmaps]\n      sourceNamespace: \"" + ns + "\"\n"
+	}
+	free := gitTarget("  serializeNamespace: false\n")
+
+	r := check(t, root, free+watchRuleYAML(from("team-b")))
+	assert.Empty(t, r.ConfigErrors, "one namespace reaches the folder, so the configuration is fine")
+	require.Len(t, r.FolderChecks.Refusals, 1)
+	assert.Equal(t, "document-in-other-namespace", r.FolderChecks.Refusals[0].Kind)
+	assert.Equal(t, "cm.yaml", r.FolderChecks.Refusals[0].Path)
+	assert.Equal(t, ExitFailed, r.ExitCode)
+
+	assert.Equal(t, ExitPassed, check(t, root, free+watchRuleYAML(from("team-a"))).ExitCode)
 }
 
 // A folder not yet in the checkout is one the operator creates: nothing to refuse.

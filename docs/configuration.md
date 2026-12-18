@@ -2721,7 +2721,9 @@ This template is **not identity-complete**: it has no `{namespace}`, so a Deploy
 `team-a` and one in `team-b` render the same path and land as two documents in one file. Use it for a
 folder that mirrors one namespace. For a folder that mirrors several, keep the namespace in the path,
 for example `"{namespace}/{kindLower}-{name}{sensitiveSuffix}"`. A Secret still needs an
-identity-complete `byType` route of its own, as it does with any bundling `default`.
+identity-complete `byType` route of its own, as it does with any bundling `default`. In a folder with
+`serializeNamespace: false` that route needs no `{namespace}`: `"v1/secrets": "secret-{name}.yaml"`
+is enough.
 
 It is a variable rather than a `lower` function on purpose: placement templates are not an expression
 language.
@@ -2866,7 +2868,9 @@ sensitive type) is always written encrypted, is never appended to an existing fi
 co-mingled with a plaintext document. Two consequences for your templates:
 
 - A `byType` route for a sensitive type must be **identity-complete**: it must contain `{name}` and a
-  scope such as `{namespace}`, so two of them can never collide onto one file.
+  scope such as `{namespace}`, so two of them can never collide onto one file. With
+  `serializeNamespace: false`, `{name}` alone is identity-complete: that folder holds one source
+  namespace, so `secret-{name}.yaml` is accepted there.
 - A **bundling `default`** that is not identity-complete (e.g. `"all.yaml"`) is rejected unless every
   sensitive type has its own identity-complete `byType` entry, so a Secret can never fall through into a
   shared file. If an operator-configured sensitive type still reaches such a path at write time, that
@@ -2978,6 +2982,19 @@ of its own.
 
 Inference is never fenced this way. A folder that is truly multi-namespace and namespace-free is
 what leaving the field **unset** is for.
+
+**A document of another namespace is refused too.** The same setting says that no document in the
+folder names a namespace. A file that does (`namespace: shop` in its `metadata`, or a nested
+`kustomization.yaml` with `namespace: shop` that lists it) belongs to `shop`, so the operator never
+matches it to the live object of the folder's one source namespace, and the first edit or snapshot of
+that object writes a second file for it. An applier that sets the namespace for the whole folder
+(folder-apply's or Flux's `targetNamespace`) then builds two objects with one identity, and every
+apply fails. The operator refuses such a folder when it reads it, before it writes anything: the
+`GitTarget` reports `GitPathAccepted=False`, reason `DocumentInOtherNamespace`, and the message names
+the file. The repository author fixes it: take the namespace out of the document or the
+kustomization, or move the file out of `spec.path`. A document of the folder's own source namespace
+is accepted, and its first edit takes the namespace line out. Cluster-scoped documents and files
+`spec.ignoredFiles` names do not count.
 
 **What the render check does with the namespace.** Every write is compared against the live object
 it mirrors, and `metadata.namespace` is the one field allowed not to match. It is ignored only when

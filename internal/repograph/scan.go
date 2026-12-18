@@ -14,10 +14,10 @@ import (
 
 // ScanRepo is the repository scan over the dependency graph of the checkout at root: one graph per
 // run, whose builds, generator inputs and appliers the scanner reports. selfURLs are the Git URLs
-// that address the repository, so a Flux or Argo CD object whose source names one applies it. ignored
-// are the spec.ignoredFiles lines each candidate is checked with, relative to the candidate.
+// that address the repository, so a Flux or Argo CD object whose source names one applies it. checks
+// are the GitTarget settings each candidate is checked with.
 func ScanRepo(
-	ctx context.Context, root string, selfURLs, ignored []string,
+	ctx context.Context, root string, selfURLs []string, checks manifestanalyzer.RepoChecks,
 ) (manifestanalyzer.RepoReport, error) {
 	info, err := os.Stat(root)
 	if err != nil {
@@ -30,7 +30,7 @@ func ScanRepo(
 	if err != nil {
 		return manifestanalyzer.RepoReport{}, err
 	}
-	return manifestanalyzer.ScanRepo(ctx, root, repo.ForScan(), ignored)
+	return manifestanalyzer.ScanRepo(ctx, root, repo.ForScan(), checks)
 }
 
 // ForScan is the graph as the repository scan asks it.

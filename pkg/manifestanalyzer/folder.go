@@ -78,6 +78,13 @@ const (
 	// document, so the write is refused. It is the one kind here that is a property of the
 	// CONFIGURATION rather than of the folder: no repository content can cause it or clear it.
 	IssueMultipleSourceNamespaces IssueKind = "multiple-source-namespaces"
+	// IssueDocumentInOtherNamespace marks a document of a folder checked as namespace-free
+	// ([WithNamespaceFree], or a GitTarget with spec.serializeNamespace: false) that belongs to a
+	// namespace: its own metadata.namespace, or the namespace field of a kustomization that lists
+	// it. The GitTarget's source namespace is the one exception, and a scan has none. An applier
+	// that sets the namespace for the whole folder would build such a document and the one the
+	// operator writes for its live object as two objects with one identity.
+	IssueDocumentInOtherNamespace IssueKind = "document-in-other-namespace"
 	// IssueUnrenderedPlacement marks a new document a kustomize folder would hold but never
 	// render: spec.placement.useKustomize declares the operator maintains the folder's root, and
 	// the path the document resolved to is governed by no resources: list. Like the kind above it

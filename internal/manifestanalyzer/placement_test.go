@@ -643,10 +643,10 @@ func TestLocateNew_KindLowerNamesTheFileByKind(t *testing.T) {
 // holding a ConfigMap named "cache" render one path. The check that guards sensitive routes has to
 // agree, or a Secret could be routed through it.
 func TestIdentityCompletePlacementTemplate_KindLowerRecipeIsNot(t *testing.T) {
-	if IdentityCompletePlacementTemplate("{kindLower}-{name}{sensitiveSuffix}", true) {
+	if IdentityCompletePlacementTemplate("{kindLower}-{name}{sensitiveSuffix}", true, false) {
 		t.Fatal("a template with no {namespace} folds two namespaces onto one path")
 	}
-	if !IdentityCompletePlacementTemplate("{namespace}/{kindLower}-{name}{sensitiveSuffix}", true) {
+	if !IdentityCompletePlacementTemplate("{namespace}/{kindLower}-{name}{sensitiveSuffix}", true, false) {
 		t.Fatal("adding {namespace} makes the same naming identity-complete for one type")
 	}
 }
@@ -702,26 +702,33 @@ func TestIdentityCompletePlacementTemplate(t *testing.T) {
 		name              string
 		tmpl              string
 		narrowedToOneType bool
+		oneNamespace      bool
 		want              bool
 	}{
-		{"full identity", "{groupPath}/{version}/{resource}/{namespace}/{name}.yaml", false, true},
+		{"full identity", "{groupPath}/{version}/{resource}/{namespace}/{name}.yaml", false, false, true},
 		{
 			"versionless built-in shape",
 			"{namespace}/{groupPath}/{resource}/{name}.yaml",
 			false,
+			false,
 			true,
 		},
-		{"missing resource for default", "{groupPath}/{version}/{namespace}/{name}.yaml", false, false},
-		{"missing group for default", "{version}/{resource}/{namespace}/{name}.yaml", false, false},
-		{"narrowed type needs only scope+name", "{namespace}/secret-{name}.sops.yaml", true, true},
-		{"narrowed type missing name", "{namespace}/secret.sops.yaml", true, false},
-		{"narrowed type missing scope", "secret-{name}.sops.yaml", true, false},
+		{"missing resource for default", "{groupPath}/{version}/{namespace}/{name}.yaml", false, false, false},
+		{"missing group for default", "{version}/{resource}/{namespace}/{name}.yaml", false, false, false},
+		{"narrowed type needs only scope+name", "{namespace}/secret-{name}.sops.yaml", true, false, true},
+		{"narrowed type missing name", "{namespace}/secret.sops.yaml", true, false, false},
+		{"narrowed type missing scope", "secret-{name}.sops.yaml", true, false, false},
+		{"namespace-free folder needs only the name", "secret-{name}.yaml", true, true, true},
+		{"namespace-free folder still needs the name", "secret.yaml", true, true, false},
+		{"namespace-free default still needs the type", "{name}.yaml", false, true, false},
+		{"namespace-free default with the type", "{groupPath}/{resource}/{name}.yaml", false, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := IdentityCompletePlacementTemplate(tc.tmpl, tc.narrowedToOneType); got != tc.want {
-				t.Errorf("IdentityCompletePlacementTemplate(%q, %v) = %v, want %v",
-					tc.tmpl, tc.narrowedToOneType, got, tc.want)
+			got := IdentityCompletePlacementTemplate(tc.tmpl, tc.narrowedToOneType, tc.oneNamespace)
+			if got != tc.want {
+				t.Errorf("IdentityCompletePlacementTemplate(%q, %v, %v) = %v, want %v",
+					tc.tmpl, tc.narrowedToOneType, tc.oneNamespace, got, tc.want)
 			}
 		})
 	}

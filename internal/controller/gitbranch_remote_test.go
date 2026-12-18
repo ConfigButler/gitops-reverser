@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	meta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -349,16 +350,17 @@ func TestRequestRemoteRefresh_DoesNothingWithoutADataPlane(t *testing.T) {
 	target := &configbutleraiv1alpha3.GitTarget{ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "shop"}}
 
 	assert.NotPanics(t, func() {
-		(&GitTargetReconciler{GitRefreshInterval: 0}).requestRemoteRefresh(target)
+		(&GitTargetReconciler{GitRefreshInterval: 0}).requestRemoteRefresh(t.Context(), target)
 	}, "a zero interval turns the refresher off")
 
 	assert.NotPanics(t, func() {
-		(&GitTargetReconciler{GitRefreshInterval: time.Minute}).requestRemoteRefresh(target)
+		(&GitTargetReconciler{GitRefreshInterval: time.Minute}).requestRemoteRefresh(t.Context(), target)
 	}, "and a reconcile with no worker manager has nothing to ask")
 
 	workers := git.NewWorkerManager(nil, logr.Discard(), git.BranchWorkerLimits{}, types.SensitiveResourcePolicy{})
 	assert.NotPanics(t, func() {
-		(&GitTargetReconciler{GitRefreshInterval: time.Minute, WorkerManager: workers}).requestRemoteRefresh(target)
+		reconciler := &GitTargetReconciler{GitRefreshInterval: time.Minute, WorkerManager: workers}
+		reconciler.requestRemoteRefresh(t.Context(), target)
 	}, "and a target whose branch has no worker yet has nothing to refresh either")
 }
 
@@ -702,4 +704,47 @@ func TestPublishRemote_LastCommitFollowsRemote(t *testing.T) {
 	later := start.Add(2 * time.Minute)
 	publishPersisted(r, branch, seen("", later), true, git.RepoIdentity{}, later)
 	assert.Nil(t, branch.Status.LastCommit, "the branch is not on the remote")
+}
+
+// TestRefreshSourceNamespaces_OnlyForANamespaceFreeFolder: the refresher's re-scan judges a
+// namespace-free folder's documents by the namespace its rules watch, so the rules are listed for such
+// a target alone. A list that fails judges nothing.
+func TestRefreshSourceNamespaces_OnlyForANamespaceFreeFolder(t *testing.T) {
+	free, written := false, true
+	target := func(serialize *bool) *configbutleraiv1alpha3.GitTarget {
+		return &configbutleraiv1alpha3.GitTarget{
+			ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a"},
+			Spec:       configbutleraiv1alpha3.GitTargetSpec{SerializeNamespace: serialize},
+		}
+	}
+	rule := &configbutleraiv1alpha3.WatchRule{
+		ObjectMeta: metav1.ObjectMeta{Name: "checkout", Namespace: "team-a"},
+		Spec: configbutleraiv1alpha3.WatchRuleSpec{
+			GitTargetRef: meta.LocalObjectReference{Name: "checkout"},
+			Rules: []configbutleraiv1alpha3.ResourceRule{
+				{Resources: []string{"configmaps"}, SourceNamespace: "shop"},
+			},
+		},
+	}
+	r := &GitTargetReconciler{Client: fake.NewClientBuilder().WithScheme(scScheme(t)).WithObjects(rule).Build()}
+
+	namespaces, wildcard := r.refreshSourceNamespaces(t.Context(), target(&free))
+	assert.Equal(t, []string{"shop"}, namespaces)
+	assert.False(t, wildcard)
+
+	for _, serialize := range []*bool{nil, &written} {
+		namespaces, _ = r.refreshSourceNamespaces(t.Context(), target(serialize))
+		assert.Empty(t, namespaces, "a folder whose documents may name their namespace is not judged")
+	}
+
+	refusing := interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return errors.New("the API server is away")
+		},
+	}
+	failing := &GitTargetReconciler{
+		Client: interceptor.NewClient(fake.NewClientBuilder().WithScheme(scScheme(t)).Build(), refusing),
+	}
+	namespaces, _ = failing.refreshSourceNamespaces(t.Context(), target(&free))
+	assert.Empty(t, namespaces)
 }

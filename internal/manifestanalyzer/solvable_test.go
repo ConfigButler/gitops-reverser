@@ -67,6 +67,8 @@ var classificationByKind = map[IssueKind][]Classification{
 	// configuration pointed at it is not, so the actor is the one who owns both objects the fix
 	// touches (the GitTarget and the WatchRule).
 	IssueMultipleSourceNamespaces: {{Solvable: true, Actor: ActorPlatformOperator}},
+	// The setting is right and a file contradicts it, so the remedy is an edit of that file.
+	IssueDocumentInOtherNamespace: {{Solvable: true, Actor: ActorRepositoryAuthor}},
 	// Same shape: the folder is fine, the template aimed at it is not, and the platform operator
 	// owns the template.
 	IssueUnrenderedPlacement:    {{Solvable: true, Actor: ActorPlatformOperator}},

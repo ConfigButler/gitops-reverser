@@ -372,6 +372,8 @@ type RepoReportSpec struct {
 	SelfURLs []string `json:"selfURLs,omitempty"`
 	// IgnoredFiles are the spec.ignoredFiles lines given ([WithIgnoredFiles]).
 	IgnoredFiles []string `json:"ignoredFiles,omitempty"`
+	// NamespaceFree says the candidates were checked as namespace-free folders ([WithNamespaceFree]).
+	NamespaceFree bool `json:"namespaceFree,omitempty"`
 }
 
 // RepoReportStatus is what the scan found.
@@ -440,8 +442,9 @@ const (
 type RepoOption func(*repoOptions)
 
 type repoOptions struct {
-	selfURLs []string
-	ignored  []string
+	selfURLs      []string
+	ignored       []string
+	namespaceFree bool
 }
 
 // WithSelfURLs names the Git URLs that address the scanned repository, so a Flux or Argo CD
@@ -463,6 +466,19 @@ func WithIgnoredFiles(lines ...string) RepoOption {
 	return func(o *repoOptions) { o.ignored = append(o.ignored, lines...) }
 }
 
+// WithNamespaceFree checks every candidate as if its GitTarget had spec.serializeNamespace: false: a
+// folder whose documents name no namespace, because whatever applies it supplies one (folder-apply's
+// or Flux's targetNamespace, Argo CD's destination.namespace). A candidate holding a document that
+// names a namespace, or that a kustomization's namespace field puts in one, is refused with
+// [IssueDocumentInOtherNamespace] and the file's path. A connected GitTarget accepts a document of
+// its own source namespace; a scan knows no source namespace, so here any namespace counts.
+//
+// Like [WithIgnoredFiles] it decides acceptance alone, and a cluster-scoped document that names a
+// namespace counts too: a scan reads no cluster, so nothing tells it the type is cluster-scoped.
+func WithNamespaceFree() RepoOption {
+	return func(o *repoOptions) { o.namespaceFree = true }
+}
+
 // ScanRepo walks a whole repository and enumerates the folders that could become
 // GitTargets, classifying each one's layout and reporting why a folder is refused, who
 // applies it, and whether it can be a full mirror. It reads the repository's dependency
@@ -473,12 +489,15 @@ func ScanRepo(ctx context.Context, root string, opts ...RepoOption) (RepoReport,
 	for _, opt := range opts {
 		opt(&o)
 	}
-	rep, err := repograph.ScanRepo(ctx, root, o.selfURLs, o.ignored)
+	rep, err := repograph.ScanRepo(ctx, root, o.selfURLs, internalanalyzer.RepoChecks{
+		Ignored: o.ignored, NamespaceFree: o.namespaceFree,
+	})
 	if err != nil {
 		return RepoReport{}, err
 	}
 	out := repoReportFrom(rep)
 	out.Spec.SelfURLs, out.Spec.IgnoredFiles = o.selfURLs, o.ignored
+	out.Spec.NamespaceFree = o.namespaceFree
 	return out, nil
 }
 

@@ -234,7 +234,7 @@ func runScanRepo(root, format string, selfURLs []string, stdout, stderr io.Write
 		return exitOK
 	}
 
-	rep, err := repograph.ScanRepo(context.Background(), root, selfURLs, nil)
+	rep, err := repograph.ScanRepo(context.Background(), root, selfURLs, manifestanalyzer.RepoChecks{})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return exitUsage

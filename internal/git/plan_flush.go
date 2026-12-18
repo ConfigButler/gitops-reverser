@@ -460,8 +460,34 @@ func newWriteBatch(
 //
 // Structure-only on purpose: refusing on a discovery-derived fact (unwatched / out-of-scope) would
 // turn a discovery wobble into a stuck, unwritable GitTarget.
+//
+// A folder declared namespace-free is also refused for a document of another namespace: that is a
+// fact about the folder's content too, read with the one setting that gives it meaning, so it is
+// raised here, where a read of the folder (the refresher's re-scan, the first snapshot) meets it
+// before anything is written. See manifestanalyzer.DocumentInOtherNamespaceRefusal.
 func (wb *writeBatch) refusal() error {
-	return manifestanalyzer.RefusalError(manifestanalyzer.AcceptStructureOnly(wb.store))
+	acc := manifestanalyzer.AcceptStructureOnly(wb.store)
+	if issues := wb.documentNamespaceRefusal(); len(issues) > 0 {
+		acc.Accepted = false
+		acc.Issues = append(acc.Issues, issues...)
+	}
+	return manifestanalyzer.RefusalError(acc)
+}
+
+// documentNamespaceRefusal refuses a namespace-free folder holding a document of a namespace other
+// than its one source namespace.
+//
+// It judges nothing when the folder has no single source namespace. Two of them, or a rule naming
+// "*", are refused for the configuration itself (sourceNamespaceRefusal), and a document cannot be
+// told to belong to the wrong one of several. Without any rule the target's own namespace is the
+// source namespace (resolveSourceNamespaces), so a valid configuration always has exactly one, and
+// this check runs from the first read on.
+func (wb *writeBatch) documentNamespaceRefusal() []manifestanalyzer.AcceptanceIssue {
+	declared := wb.namespaces.declaredNamespace()
+	if declared == "" {
+		return nil
+	}
+	return manifestanalyzer.DocumentInOtherNamespaceRefusal(wb.store, declared)
 }
 
 // sourceNamespaceRefusal is the write-plan precondition for the one-source-namespace rule.

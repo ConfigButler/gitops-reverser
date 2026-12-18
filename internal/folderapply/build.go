@@ -44,11 +44,17 @@ func buildFolder(ctx context.Context, files map[string][]byte, dir, namespace st
 	if tree, err = dec.decryptSources(ctx, tree, dir); err != nil {
 		return nil, err
 	}
-	if tree, err = inNamespace(tree, dir, namespace); err != nil {
+	placed, err := inNamespace(tree, dir, namespace)
+	if err != nil {
 		return nil, fmt.Errorf("build %s: %w", displayDir(dir), err)
 	}
-	rendered, err := render(tree, dir)
+	rendered, err := render(placed, dir)
 	switch {
+	case err != nil && namespace != "":
+		if conflict := namespaceConflict(tree, dir, namespace, dec); conflict != "" {
+			return nil, fmt.Errorf("build %s: %s", displayDir(dir), conflict)
+		}
+		fallthrough
 	case err != nil && dec != nil && len(dec.sources) > 0:
 		return nil, fmt.Errorf("build %s: kustomize refuses it, and its message is left out, since it can quote "+
 			"what was decrypted: %s", displayDir(dir), strings.Join(dec.sources, ", "))
@@ -59,6 +65,44 @@ func buildFolder(ctx context.Context, files map[string][]byte, dir, namespace st
 		return nil, err
 	}
 	return normalized(rendered, dec)
+}
+
+// namespaceConflict names the files whose objects spec.targetNamespace gives one identity, when the
+// folder builds without it; "" when it does not build either, or no two objects meet. Kustomize's own
+// message quotes both objects whole, data and all, and it reaches the claim's status; the files say
+// more. The objects' names are left out when anything was decrypted, since a name can be.
+func namespaceConflict(tree []manifestedit.FileContent, dir, namespace string, dec *decryptor) string {
+	rendered, err := render(tree, dir)
+	if err != nil {
+		return ""
+	}
+	type identity struct{ group, kind, name string }
+	files := map[identity][]string{}
+	var order []identity
+	for _, r := range rendered {
+		gvk := r.Object.GroupVersionKind()
+		id := identity{group: gvk.Group, kind: gvk.Kind, name: r.Object.GetName()}
+		if files[id] == nil {
+			order = append(order, id)
+		}
+		file := fileOf(r)
+		if file == "" {
+			file = "an object of no file"
+		}
+		files[id] = append(files[id], file)
+	}
+	for _, id := range order {
+		if len(files[id]) == 1 {
+			continue
+		}
+		what := id.kind
+		if dec == nil || len(dec.sources) == 0 {
+			what = fmt.Sprintf("%s %q", id.kind, id.name)
+		}
+		return fmt.Sprintf("spec.targetNamespace %q gives two objects one identity, %s: in %s",
+			namespace, what, strings.Join(files[id], " and "))
+	}
+	return ""
 }
 
 // treeOf is the request's files in the order of their paths, with the kustomization kustomize-controller generates when

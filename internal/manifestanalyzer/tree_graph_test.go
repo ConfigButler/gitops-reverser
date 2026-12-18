@@ -63,5 +63,5 @@ func (g *treeGraph) FolderBuilds(dir string) []string {
 
 // scanTree is the repository scan of fsys over its treeGraph.
 func scanTree(fsys fs.FS) RepoReport {
-	return scanRepoFS(context.Background(), fsys, newTreeGraph(fsys), nil)
+	return scanRepoFS(context.Background(), fsys, newTreeGraph(fsys), RepoChecks{})
 }

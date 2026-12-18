@@ -197,16 +197,18 @@ func TestBuildFolder_RefusesAnObjectThatIsStillEncrypted(t *testing.T) {
 }
 
 // spec.targetNamespace puts every namespaced object in it, over what its file or the folder's kustomization says,
-// and renames a Namespace object, as Flux's does. Two objects that end up as one fail the build.
+// and renames a Namespace object, as Flux's does. Two objects that end up as one fail the build, as in Flux, and
+// the message names their two files where Flux's quotes both objects whole.
 func TestBuildFolder_PutsTheFolderInItsTargetNamespaceAsFluxDoes(t *testing.T) {
 	none := "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: none}\n"
 	namespace := "apiVersion: v1\nkind: Namespace\nmetadata: {name: team-a}\n"
 	role := "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: reader}\n"
 	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		want  []string
-		fails string
+		name      string
+		files     map[string]string
+		want      []string
+		fails     string
+		fluxFails string
 	}{
 		{name: "a folder without a kustomization", files: map[string]string{
 			"apps/a.yaml": configMapYAML("a"), "apps/none.yaml": none, "apps/ns.yaml": namespace, "apps/role.yaml": role,
@@ -219,7 +221,8 @@ func TestBuildFolder_PutsTheFolderInItsTargetNamespaceAsFluxDoes(t *testing.T) {
 		{name: "two objects that become one", files: map[string]string{
 			"apps/a.yaml": configMapYAML("a"), "apps/b.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n" +
 				"  name: a\n  namespace: team-b\n",
-		}, fails: "namespace transformation produces ID conflict"},
+		}, fails: `spec.targetNamespace "shop" gives two objects one identity, ConfigMap "a": in apps/a.yaml and apps/b.yaml`,
+			fluxFails: "namespace transformation produces ID conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			objects, err := buildFolder(context.Background(), toBytes(tc.files), "apps", "shop", nil)
@@ -232,7 +235,7 @@ func TestBuildFolder_PutsTheFolderInItsTargetNamespaceAsFluxDoes(t *testing.T) {
 			built, fluxErr := fluxkustomize.SecureBuild(root, at, false)
 			if tc.fails != "" {
 				require.ErrorContains(t, err, tc.fails)
-				require.ErrorContains(t, fluxErr, tc.fails)
+				require.ErrorContains(t, fluxErr, tc.fluxFails)
 				return
 			}
 			require.NoError(t, err)
@@ -248,4 +251,23 @@ func TestBuildFolder_PutsTheFolderInItsTargetNamespaceAsFluxDoes(t *testing.T) {
 			require.ElementsMatch(t, flux, ours)
 		})
 	}
+}
+
+// When something was decrypted for the build, a name may be what was decrypted, so the conflict names the files
+// and the kind alone. A folder that does not build without the target namespace either gets no such answer.
+func TestNamespaceConflict_LeavesTheNameOutWhenSomethingWasDecrypted(t *testing.T) {
+	tree := []manifestedit.FileContent{
+		{Path: "apps/a.yaml", Content: []byte(configMapYAML("token"))},
+		{Path: "apps/b.yaml", Content: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: token\n" +
+			"  namespace: team-b\n")},
+		{Path: "apps/kustomization.yaml", Content: []byte(kustomizationYAML("a.yaml", "b.yaml"))},
+	}
+	got := namespaceConflict(tree, "apps", "shop", &decryptor{sources: []string{"apps/env.sops"}})
+	require.Equal(t, `spec.targetNamespace "shop" gives two objects one identity, ConfigMap: `+
+		`in apps/a.yaml and apps/b.yaml`, got)
+	require.NotContains(t, got, "token")
+
+	broken := []manifestedit.FileContent{tree[0], tree[1], {Path: "apps/kustomization.yaml",
+		Content: []byte(kustomizationYAML("a.yaml", "missing.yaml"))}}
+	require.Empty(t, namespaceConflict(broken, "apps", "shop", nil))
 }

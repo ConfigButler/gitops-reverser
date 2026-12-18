@@ -278,6 +278,7 @@ func checkFolder(ctx context.Context, report *CheckReport, cfg configuration, op
 	acceptance := manifestanalyzer.Accept(store, manifestanalyzer.AcceptancePolicy{
 		Allowlist: manifestanalyzer.WriterAllowlist(),
 	})
+	acceptance = withDocumentNamespaces(acceptance, store, target, cfg.rules)
 	report.FolderChecks = folderChecks(acceptance)
 	explained := explainFiles(fsys, scan, store, refusalsByPath(report.FolderChecks), sources)
 	report.Files, report.IgnoreLines = explained.files, explained.lines
@@ -423,6 +424,27 @@ func cliLineErrors(extra []string) []ConfigError {
 		}
 	}
 	return out
+}
+
+// withDocumentNamespaces adds the writer's refusal of a namespace-free folder that holds a document of
+// another namespace than its one source namespace. Like the writer, it judges nothing when the
+// target is not declared namespace-free or no single source namespace reaches it: that configuration
+// is refused on its own (sourceNamespacesRefusal).
+func withDocumentNamespaces(
+	acc manifestanalyzer.Acceptance,
+	store *manifestanalyzer.ManifestStore,
+	target *configv1alpha3.GitTarget,
+	rules []*watchRule,
+) manifestanalyzer.Acceptance {
+	declared := declaredNamespace(target, rules)
+	if declared == "" {
+		return acc
+	}
+	if issues := manifestanalyzer.DocumentInOtherNamespaceRefusal(store, declared); len(issues) > 0 {
+		acc.Accepted = false
+		acc.Issues = append(acc.Issues, issues...)
+	}
+	return acc
 }
 
 // folderChecks projects the acceptance gate. The denylist's refusal of a line is a configuration
