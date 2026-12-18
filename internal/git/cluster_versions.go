@@ -280,7 +280,7 @@ func (l *branchWorkerEventLoop) forgetWhenGone(key versionKey) {
 }
 
 // sayWrittenOver logs and counts the edits that wait for an object the applier wrote as Git has it: it does so for a
-// request that does not say what the push changed (applierState.movesObjects), and the few cases the spec lists.
+// request that does not say what the push changed (applierState.writesWhole), and the few cases the spec lists.
 func (l *branchWorkerEventLoop) sayWrittenOver(key versionKey, event Event) {
 	for _, edit := range l.waitingEvents() {
 		if versionKeyOf(edit) == key {

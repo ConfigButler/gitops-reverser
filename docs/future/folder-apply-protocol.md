@@ -178,9 +178,10 @@ nothing else. Otherwise it would not be deleted when its file is.
 Only what the push took out of the folder is deleted. After a change of `targetNamespace`, the operator has to send a
 request without `before`: that one moves the folder.
 
-When the folder did not build before the push, nobody can tell what the push changed. It is then written as `files` has
-it, and the log says so. When the cluster gives no answer about its schema, the run fails with `NoAnswer` and writes
-nothing to the objects it could not merge.
+When the files of `before` do not build, and those of `files` do, nobody can tell what the push changed. The run fails
+with `BeforeNotBuilt` and writes nothing: written as `files` has it, the folder would go over every edit that is not in
+Git yet. The operator pushes those edits, and then sends a request without `before`. When the cluster gives no answer
+about its schema, the run fails with `NoAnswer` and writes nothing to the objects it could not merge.
 
 ### The answer
 
@@ -249,6 +250,7 @@ The `cause` is the same in the answer, in describe and in the `FolderApplier`'s 
 | --- | --- |
 | `KubeConfigInvalid` | The kubeconfig of `spec.kubeConfig` cannot be read, or is refused. Nothing was written |
 | `BuildFailed` | The folder does not build, or a file of it cannot be decrypted. Nothing was written |
+| `BeforeNotBuilt` | The folder builds, and the files of `before` do not, so nothing tells what the push changed. Nothing was written. Ask again without `before` to have the whole folder written, once the edits that wait are in Git |
 | `TooLarge` | The record of its objects does not fit the `FolderApplier`'s status. Nothing was written |
 | `OwnedByAnother` | Objects name another `FolderApplier`. Nothing of their stage was written |
 | `WriteRefused` | The API server refused a write, in the dry run of its stage or after it, or a read a write needs. Or it does not serve the kind, or an object is being deleted and cannot be written yet. A `500` is such an answer too: it is what a number in a `ConfigMap` gets |

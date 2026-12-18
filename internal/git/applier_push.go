@@ -42,12 +42,12 @@ type appliedTree struct {
 
 // asksFirst reports whether a push found in Git is to be applied by state before anything is pushed. It is not when it
 // waits for its next try, so that a folder that cannot be applied holds nobody's edit back; when the whole folder has
-// to be written (movesObjects), which would write over the edits that wait; and when the push took the folder away,
+// to be written (writesWhole), which would write over the edits that wait; and when the push took the folder away,
 // which the worker makes again first.
 func (l *branchWorkerEventLoop) asksFirst(state *applierState, now time.Time) bool {
 	tip := l.w.inbox.lastTip()
 	return state.reports != nil && state.foreign && state.inflight == nil && tip != "" && !l.stopping &&
-		!now.Before(state.retryAt) && l.barrierHold(state) == "" && !state.movesObjects() &&
+		!now.Before(state.retryAt) && l.barrierHold(state) == "" && !state.writesWhole() &&
 		(state.folder == nil || l.w.folderInCommit(tip, state.folder.path) == nil)
 }
 
@@ -73,6 +73,12 @@ func (l *branchWorkerEventLoop) mayAskFirst() bool {
 // writes are on top of that commit already, and stay pending.
 var errPushWaits = errors.New("somebody pushed meanwhile, and that commit is applied first")
 
+// writesWhole reports whether the next request has the whole folder written, as Git has it: nothing says what a push
+// changed. The edits that wait are pushed first, so that what is written holds them.
+func (s *applierState) writesWhole() bool {
+	return s.movesObjects() || s.beforeNotBuilt
+}
+
 // movesObjects reports whether the applier puts its objects somewhere else than at its last apply: another namespace,
 // or another folder. Nothing that a push changed says so, and the whole folder has to be written.
 func (s *applierState) movesObjects() bool {
@@ -97,7 +103,7 @@ func (l *branchWorkerEventLoop) requestFiles(
 	files, err := l.w.sourceFiles(commit, *state.folder)
 	out := &RequestFiles{Path: state.folder.path, Ignore: state.folder.ignore,
 		TargetNamespace: state.folder.targetNamespace, Files: files, Err: err}
-	if err != nil || state.movesObjects() {
+	if err != nil || state.writesWhole() {
 		return out
 	}
 	out.Before = filesChangedBy(l.filesBefore(state), files)
@@ -388,6 +394,12 @@ func (l *branchWorkerEventLoop) settlePush(state *applierState, attempt *infligh
 		return
 	}
 	succeeded := res.Outcome == ApplySucceeded
+	switch {
+	case succeeded:
+		state.beforeNotBuilt = false
+	case res.Cause == string(protocol.CauseBeforeNotBuilt):
+		state.beforeNotBuilt = true
+	}
 	var refused, deleted []protocol.Kept
 	for _, kept := range res.Wrote.Kept {
 		log := l.w.Log.WithValues("branch", l.w.Branch, "applier", state.ref.String(), "object", kept.Object.String(),

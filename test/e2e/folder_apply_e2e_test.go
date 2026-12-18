@@ -455,6 +455,8 @@ data:
 		show()
 	})
 
+	// The next good commit is compared with the commit applied last, not with the one that was refused: an edit made in
+	// between is not written over.
 	It("says why a commit is refused, and applies the next good one", func() {
 		const beside = "folder-apply-beside-refused"
 		written := func(g Gomega) string {
@@ -490,7 +492,10 @@ data:
 		}, 3*time.Minute, time.Second).Should(Succeed())
 		Expect(written(Default)).To(BeEmpty(), "the good one is not written without the other")
 
-		By("pushing a commit without it")
+		By("alice takes a value away from an object of the folder while the commit cannot be applied")
+		alice.kubectl(testNs, "", "patch", "configmap", pushedName, "--type=merge", "-p", `{"data":{"color":null}}`)
+
+		By("pushing a commit without it: it is applied, and alice's edit stays, in the cluster and in Git")
 		pushed := pushFilesFromOutside(repo, map[string]string{gitPath + "/refused.yaml": ""}, "e2e: take it back")
 		applyConfigMap(testNs, "folder-apply-fifth-edit")
 		Eventually(func(g Gomega) {
@@ -499,7 +504,13 @@ data:
 			g.Expect(runGitIn(repo.CheckoutDir, "fetch", "origin", "main")).To(Succeed())
 			g.Expect(isAncestor(repo.CheckoutDir, pushed, op.Commit)).To(BeTrue())
 			g.Expect(written(g)).NotTo(BeEmpty())
+			g.Expect(inGit(g, gitPath+"/pushed.yaml")).NotTo(ContainSubstring("color:"))
 		}, 5*time.Minute, 2*time.Second).Should(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(liveField(g, "configmap", pushedName, "{.metadata.name}")).To(Equal(pushedName))
+			g.Expect(color(g)).To(BeEmpty(), "the commit that was refused is not what the good one is compared with")
+			g.Expect(inGit(g, gitPath+"/pushed.yaml")).NotTo(ContainSubstring("color:"))
+		}, 6*time.Second, time.Second).Should(Succeed())
 		show()
 	})
 

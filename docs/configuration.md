@@ -2160,7 +2160,7 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
 - **An object annotated `configbutler.ai/reconcile: disabled` is left as it is**: neither written nor
   deleted, whether the annotation is on the object in the cluster or in Git. Edits of it are still mirrored.
 - **An apply that fails says why as a code**, in `status.operation.cause`: `KubeConfigInvalid`,
-  `BuildFailed`, `TooLarge`, `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`,
+  `BuildFailed`, `BeforeNotBuilt`, `TooLarge`, `OwnedByAnother`, `WriteRefused`, `NoAnswer`, `PruneFailed`, `TimedOut`,
   `StateNotStored` or `Interrupted` ([what each means](future/folder-apply-protocol.md#why-a-run-failed)). folder-apply
   [counts its runs](interpreting-metrics.md#folder-apply) by it.
 - **What the API server says of a secret is left out.** For a `Secret`, and for an object that can hold a

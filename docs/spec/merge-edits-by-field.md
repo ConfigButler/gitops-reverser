@@ -30,6 +30,24 @@ A folder that is only mirrored gets whole objects too: nothing would bring a pus
 2. folder-apply puts `b9` in the live object, which holds `a2`, and the API server accepts the two together.
 3. Alice's commit follows, with `a2` alone. Git holds what the cluster runs.
 
+### What a push is compared with
+
+**A push is compared with the last commit that folder-apply applied with success,** not with the commit before it. Each
+request carries the folder as it was at that commit, and folder-apply builds the folder at both commits. The commit
+moves on only when an apply succeeds, and a commit that was applied did build. So a push that fails, or that breaks the
+folder, does not move it:
+
+1. Somebody pushes a file that does not build. The apply fails with `BuildFailed`, and the cluster keeps what it ran.
+2. Meanwhile an administrator takes a right away from somebody through the Kubernetes API. That edit waits while the
+   folder cannot be read, or reaches Git beside the broken push.
+3. Somebody pushes the fix. folder-apply compares it with the last commit that built. The edit is not part of what
+   changed since, so it stays, in the cluster and in Git.
+
+**When the folder of that commit no longer builds,** folder-apply writes nothing and answers `BeforeNotBuilt`. That
+happens when the key of an encrypted file is gone, or when a newer folder-apply refuses what an older one built.
+GitOps Reverser then pushes the edits that wait, and asks for the whole folder, which now holds them. Once that apply
+succeeds, the next push is compared with it again.
+
 ### What the branch worker remembers
 
 For each object, the worker keeps the versions that Git and the cluster are still apart by, in order
@@ -73,9 +91,10 @@ Git's version is written, over any edit that is not in Git:
 - **A type or namespace that no `WatchRule` watches,** and an object that only a label selector can pick and nobody saw
   yet. No edit of those would reach Git.
 - **The file and the watch use another `apiVersion`.** The two versions cannot be compared.
-- **The folder did not build before the push,** so nobody can tell what the push changed.
-- **The `FolderApplier` gets another `targetNamespace` or `path`.** The waiting edits are pushed first. One that is made
-  during that apply can be lost: the log says `An edit may be lost`, and `apply_edits_possibly_lost_total` counts it.
+- **The whole folder is written:** the `FolderApplier` gets another `targetNamespace` or `path`, or the folder of the
+  commit applied last [no longer builds](#what-a-push-is-compared-with). The waiting edits are pushed first, so the
+  folder holds them. An edit that is made during that one apply can be lost: the log says `An edit may be lost`, and
+  `apply_edits_possibly_lost_total` counts it.
 - **A refused edit, when `spec.onRefusal` is `Reapply`:** that is what it asks for. Every edit of the refused commit goes.
 
 ### When Git holds what no API server saw together
