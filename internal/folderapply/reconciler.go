@@ -94,9 +94,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Reader: own, Scheme: r.Scheme,
 			Settings: r.settingsFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil),
 		}
-	} else if c, err = r.clientFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil); err != nil {
-		return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse,
-			ReasonClientNotCreated, err.Error())
+	} else {
+		settings := r.settingsFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil)
+		c, err = r.clientFor(req.Namespace, da.Spec.ServiceAccountName, da.Spec.Decryption != nil)
+		if err == nil {
+			cfg.OpenAPI, err = openAPIOf(settings)
+		}
+		if err != nil {
+			return ctrl.Result{}, r.setReady(ctx, req.NamespacedName, da.Generation, metav1.ConditionFalse,
+				ReasonClientNotCreated, err.Error())
+		}
 	}
 	if d := da.Spec.Decryption; d != nil {
 		cfg.Decryption = &Decryption{

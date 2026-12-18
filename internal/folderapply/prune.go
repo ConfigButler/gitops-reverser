@@ -34,7 +34,7 @@ const (
 func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 	objects []*unstructured.Unstructured) ([]InventoryEntry, error) {
 	inBuild := builtBy(rec, objects)
-	var kept []InventoryEntry
+	old, kept := r.removedByPush(ctx, rec, old, inBuild)
 	for i := len(old) - 1; i >= 0; i-- {
 		e := old[i]
 		if inBuild(e) {
@@ -43,7 +43,7 @@ func (r *run) prune(ctx context.Context, rec *recorder, old []InventoryEntry,
 		if err := r.stage("pruning"); err != nil {
 			return kept, err
 		}
-		retry, err := r.pruneOne(ctx, e)
+		retry, err := r.pruneOne(ctx, rec, e)
 		if err != nil {
 			// This one and every candidate not tried yet stay, for the next apply. An entry the build
 			// holds is in the inventory already.
@@ -79,14 +79,41 @@ func builtBy(rec *recorder, objects []*unstructured.Unstructured) func(Inventory
 	return func(e InventoryEntry) bool { return names[e.id()] || uids[e.UID] }
 }
 
+// removedByPush leaves the objects in old that the request's push took out of the folder, and those that are built. What
+// left in another way stays in the inventory while it is in the cluster, and is returned apart.
+func (r *run) removedByPush(ctx context.Context, rec *recorder, old []InventoryEntry,
+	inBuild func(InventoryEntry) bool) ([]InventoryEntry, []InventoryEntry) {
+	var removed, kept []InventoryEntry
+	for _, e := range old {
+		if _, byPush := rec.push.removes(e); byPush || inBuild(e) {
+			removed = append(removed, e)
+		} else if gone, err := r.gone(ctx, e); err != nil || !gone {
+			kept = append(kept, e)
+		}
+	}
+	return removed, kept
+}
+
+// gone reports whether an object of the inventory is not in the cluster any more.
+func (r *run) gone(ctx context.Context, e InventoryEntry) (bool, error) {
+	live := &metav1.PartialObjectMetadata{}
+	live.SetGroupVersionKind(schema.FromAPIVersionAndKind(e.APIVersion, e.Kind))
+	err := r.client.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Name}, live)
+	return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+}
+
 // pruneOne deletes one candidate if every check holds, and reports whether to keep it in the
-// inventory for another try.
-func (r *run) pruneOne(ctx context.Context, e InventoryEntry) (bool, error) {
+// inventory for another try. An object that was edited since the version that Git had is kept.
+func (r *run) pruneOne(ctx context.Context, rec *recorder, e InventoryEntry) (bool, error) {
 	if reason := neverPruned(e); reason != "" {
 		r.skipPrune(e, reason)
 		return false, nil
 	}
+	c, _ := rec.push.removes(e)
 	gv, _ := schema.ParseGroupVersion(e.APIVersion)
+	if c != nil && c.base != nil {
+		gv, _ = schema.ParseGroupVersion(c.apiVersion)
+	}
 	for range pruneAttempts {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(gv.WithKind(e.Kind))
@@ -100,6 +127,16 @@ func (r *run) pruneOne(ctx context.Context, e InventoryEntry) (bool, error) {
 		if reason := refusePrune(r.cfg.Owner, e, live); reason != "" {
 			r.skipPrune(e, reason)
 			return false, nil
+		}
+		if c != nil {
+			switch edited, err := rec.push.edited(ctx, c, live); {
+			case err != nil:
+				return true, fmt.Errorf("%s: compare before prune: %w", e.ref(), err)
+			case edited:
+				r.skipPrune(e, "edited since the version that Git had: not deleted")
+				rec.push.kept = append(rec.push.kept, protocol.Kept{Object: *e.ref(), Reason: protocol.KeptNotDeleted})
+				return true, nil
+			}
 		}
 		done, err := r.deleteAt(ctx, e, live)
 		if done || err != nil {

@@ -41,8 +41,8 @@ type apiServer struct {
 var shared *apiServer
 
 func TestMain(m *testing.M) {
-	if os.Getenv(memoryChildEnv) != "" {
-		if err := measureMemory(); err != nil {
+	if of := os.Getenv(memoryChildEnv); of != "" {
+		if err := measureMemory(of); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/openapi"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -45,6 +48,8 @@ type Config struct {
 	Ignore string
 	// Target is the cluster applied to; nil for the applier's own.
 	Target *Target
+	// OpenAPI reads the schema of the applier's own cluster. Without it every list is merged as one value.
+	OpenAPI openapi.Client
 	// Timeout bounds one run. Defaults to five minutes.
 	Timeout time.Duration
 	// WaitTimeout bounds the wait for CRDs and Namespaces between stages. Defaults to a minute.
@@ -279,6 +284,7 @@ func (a *Applier) Record(ctx context.Context, id string) (protocol.Run, bool, er
 	if rec := a.record; rec != nil && rec.ID == id {
 		out := protocol.Run{
 			Operation: rec.Operation, Written: slices.Clone(rec.Written), Deleted: slices.Clone(rec.Deleted),
+			Kept: slices.Clone(rec.Kept),
 		}
 		a.recordMu.Unlock()
 		return out, true, nil
@@ -373,13 +379,15 @@ func (r *run) do(ctx context.Context) error {
 		return failed(protocol.CauseStateNotStored, fmt.Errorf("record operation: %w", err))
 	}
 	if r.cfg.Target != nil {
-		c, mapper, err := r.cfg.Target.connect(ctx)
+		c, mapper, openAPI, err := r.cfg.Target.connect(ctx)
 		if err != nil {
 			return failed(protocol.CauseKubeConfigInvalid, err)
 		}
 		r.client, r.poller = c, polling.NewStatusPoller(c, mapper, polling.Options{})
+		r.cfg.OpenAPI = openAPI
 	}
 	dec := newDecryptor(r.cfg.Decryption)
+	before := r.filesBefore()
 	var objects []*unstructured.Unstructured
 	if err := r.timed(stepBuild, func() error {
 		var err error
@@ -396,10 +404,78 @@ func (r *run) do(ctx context.Context) error {
 	rec.owner, rec.did = r.cfg.Owner, r.metrics.object
 	rec.confidential = func(obj client.Object) bool { return isSecret(obj) || dec.holds(obj) }
 	rec.afterAnswer = func() error { return r.stage("answered") }
-	if err := rec.pack(objects); err != nil {
+	var err error
+	if rec.manifests, err = pack(objects); err != nil {
 		return failed(protocol.CauseBuildFailed, err)
 	}
-	return r.apply(ctx, rec, objects)
+	if err := r.timed(stepBuild, func() error {
+		var err error
+		rec.push, err = r.pushOf(ctx, dec, before, objects, rec.manifests)
+		return err
+	}); err != nil {
+		return failed(protocol.CauseBuildFailed, err)
+	}
+	err = r.apply(ctx, rec, objects)
+	if rec.push != nil {
+		r.recordMu.Lock()
+		defer r.recordMu.Unlock()
+		r.out.Kept = rec.push.kept
+		slices.SortFunc(r.out.Kept, func(a, b protocol.Kept) int {
+			return strings.Compare(a.Object.String(), b.Object.String())
+		})
+	}
+	return err
+}
+
+// filesBefore are the files the folder was built from before the push, nil for a request that does not say.
+func (r *run) filesBefore() map[string][]byte {
+	if r.req.Before == nil {
+		return nil
+	}
+	files := maps.Clone(r.req.Files)
+	for p, content := range r.req.Before {
+		if content == nil {
+			delete(files, p)
+		} else {
+			files[p] = content
+		}
+	}
+	return files
+}
+
+// pushOf is what the push changed, from the files before it and the objects after it. It is nil for a request that does
+// not say, and for a folder that did not build before the push: nobody can tell then what the push changed, and that
+// push may be the one that mends the folder.
+func (r *run) pushOf(ctx context.Context, dec *decryptor, files map[string][]byte,
+	objects []*unstructured.Unstructured, manifests map[*unstructured.Unstructured][]byte) (*push, error) {
+	if files == nil {
+		return nil, nil //nolint:nilnil // a nil push has every object written as the folder has it
+	}
+	known, err := readKnown(r.req.Known)
+	if err != nil {
+		return nil, err
+	}
+	before, err := buildFolder(ctx, files, r.cfg.Path, r.cfg.TargetNamespace, dec)
+	r.req.Before, r.req.Known = nil, nil
+	if err != nil {
+		ctrl.Log.WithName("folder-apply").
+			Info("the folder did not build before the push, so it is written over any edit",
+				"folderApplier", r.cfg.Owner, "commit", r.req.Commit, "error", err.Error())
+		return nil, nil //nolint:nilnil // as above
+	}
+	for _, obj := range before {
+		own(obj, r.cfg.Owner)
+	}
+	uids := make(map[objectKey]string, len(r.st.Inventory))
+	for _, e := range r.st.Inventory {
+		uids[e.id()] = e.UID
+	}
+	p, err := newPush(before, objects, manifests, lastKnown{objects: known, uids: uids, encrypted: dec.opened})
+	if err != nil {
+		return nil, err
+	}
+	p.declared = (&declarations{openAPI: r.cfg.OpenAPI}).of
+	return p, nil
 }
 
 // build makes the folder's objects, as this FolderApplier's, and refuses a folder whose inventory would
@@ -411,12 +487,7 @@ func (r *run) build(ctx context.Context, dec *decryptor) ([]*unstructured.Unstru
 		return nil, failed(protocol.CauseBuildFailed, err)
 	}
 	for _, obj := range objects {
-		annotations := obj.GetAnnotations()
-		if annotations == nil {
-			annotations = map[string]string{}
-		}
-		annotations[protocol.OwnerAnnotation] = r.cfg.Owner
-		obj.SetAnnotations(annotations)
+		own(obj, r.cfg.Owner)
 	}
 	if err := fitsStatus(superset(r.st.Inventory, objects)); err != nil {
 		return nil, failed(protocol.CauseTooLarge, err)

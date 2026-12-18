@@ -7,6 +7,15 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## folder-apply and GitOps Reverser have to be of one release
+
+They now speak version 2 of their protocol, and each refuses the other version. The chart upgrades both at once, so there
+is nothing to do. During the upgrade a `FolderApplyClaim` can say `Configured=False`, `ProtocolNotSupported`, for about
+a minute, and no apply is asked for then. If you pin the two images yourself, upgrade both.
+
+folder-apply's memory limit is now 768 MiB instead of 512 (`folderApply.resources.limits.memory`), since a request can be
+larger. If you set that value yourself, raise it when you apply folders of several MiB.
+
 ## In a folder that is applied back, an edit writes only the fields it changed
 
 An edit through the Kubernetes API no longer writes the whole object to Git when an applier applies the folder. It

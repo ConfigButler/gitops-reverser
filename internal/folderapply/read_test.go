@@ -207,7 +207,8 @@ func TestStageRead_AFolderBesideLargeObjectsKeepsItsOwnObjectsOnly(t *testing.T)
 	require.Len(t, rec.objects, 75)
 	require.Less(t, kept, 75*1024)
 
-	require.NoError(t, rec.pack(objects))
+	rec.manifests, err = pack(objects)
+	require.NoError(t, err)
 	for _, obj := range objects {
 		changes, err := rec.dryRun(context.Background(), obj)
 		require.NoError(t, err)

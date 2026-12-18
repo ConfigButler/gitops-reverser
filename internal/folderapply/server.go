@@ -178,8 +178,18 @@ func readRequest(body io.Reader) (protocol.Request, int, error) {
 		return req, http.StatusRequestTimeout, errors.New("the request took too long to arrive")
 	case err != nil:
 		return req, http.StatusBadRequest, errors.New("a request the applier cannot read")
+	case sizeOf(req.Files) > protocol.MaxFileBytes || sizeOf(req.Before) > protocol.MaxFileBytes:
+		return req, http.StatusBadRequest, fmt.Errorf("the files of a request may be %d bytes", protocol.MaxFileBytes)
 	}
 	return req, http.StatusOK, nil
+}
+
+func sizeOf(files map[string][]byte) int {
+	size := 0
+	for _, content := range files {
+		size += len(content)
+	}
+	return size
 }
 
 func writeJSON(w http.ResponseWriter, v any, err error) {

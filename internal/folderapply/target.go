@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/openapi"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
@@ -36,21 +37,25 @@ type Target struct {
 // connect reads the kubeconfig and makes the client to apply with. It is done for each run, so a renewed
 // credential is used at once, and with a REST mapper of its own: each cluster serves its own types, and two kcp
 // workspaces serve different ones.
-func (t *Target) connect(ctx context.Context) (client.Client, meta.RESTMapper, error) {
+func (t *Target) connect(ctx context.Context) (client.Client, meta.RESTMapper, openapi.Client, error) {
 	cfg, err := t.restConfig(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the kubeconfig in Secret %s: %w", t.Secret, err)
+		return nil, nil, nil, fmt.Errorf("the kubeconfig in Secret %s: %w", t.Secret, err)
 	}
 	httpClient, err := rest.HTTPClientFor(cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the kubeconfig in Secret %s: %w", t.Secret, err)
+		return nil, nil, nil, fmt.Errorf("the kubeconfig in Secret %s: %w", t.Secret, err)
 	}
 	mapper, err := apiutil.NewDynamicRESTMapper(cfg, httpClient)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	openAPI, err := openAPIOf(cfg)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	c, err := client.New(cfg, client.Options{HTTPClient: httpClient, Scheme: t.Scheme, Mapper: mapper})
-	return c, mapper, err
+	return c, mapper, openAPI, err
 }
 
 func (t *Target) restConfig(ctx context.Context) (*rest.Config, error) {

@@ -61,7 +61,7 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
 
 | Status | Means | The operator |
 | --- | --- | --- |
-| `400` | The body is no request, or is longer than 8 MiB | Asks again, 15 seconds later at the earliest: only a change of configuration helps |
+| `400` | The body is no request, is longer than 32 MiB, or its files hold more than 5.4 MiB | Asks again, 15 seconds later at the earliest: only a change of configuration helps |
 | `404` | Not allowed, not known, a request for another repository, branch, path or protocol version, or one without its `files`. One answer for all, so it tells a stranger nothing | As for `400` |
 | `408` | The request took over a minute to arrive | As for `409` |
 | `409` | Another run is going: a `FolderApplier` runs one at a time | Asks again after its backoff |
@@ -72,7 +72,7 @@ chart sets to the Service it renders), then `/appliers/<namespace>/<name>` of th
 
 ```json
 {
-  "protocol": 1,
+  "protocol": 2,
   "repository": "https://git.example.com/team-a/platform.git",
   "branch": "main",
   "path": "apps/web",
@@ -96,7 +96,7 @@ graph draws what they change.
 
 ```json
 {
-  "protocol": 1,
+  "protocol": 2,
   "id": "2026-12-15T10:07:40.12Z",
   "repository": "https://git.example.com/team-a/platform.git",
   "branch": "main",
@@ -120,8 +120,51 @@ nothing to build, and has everything deleted. A request where it is missing or `
 run. For a folder that is not in the commit at all the operator sends no request: it makes the folder again first.
 
 The files are as Git holds them: an encrypted file is sent encrypted, and the applier alone reads the key
-([encrypted files](../configuration.md#encrypted-files-specdecryption)). A request may be 8 MiB, in
-which base64 leaves room for 5.4 MiB of files.
+([encrypted files](../configuration.md#encrypted-files-specdecryption)). The files may hold
+5.4 MiB, and the whole request 32 MiB.
+
+#### What the push changed
+
+Two more fields say what the push changed. folder-apply then puts only that in the objects as they are in the
+cluster, so an edit made through the Kubernetes API is never written over. **The operator does not send them yet**
+([the plan](merge-while-applying-plan.md)). A request without `before` writes every object as `files` has it.
+
+```json
+{
+  "before": {
+    "apps/web/deployment.yaml": "<base64>",
+    "apps/web/added.yaml": null
+  },
+  "known": [
+    {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "web", "uid": "6d0c…"}, "spec": {}}
+  ]
+}
+```
+
+- **`before`** holds each file that the push changed, as the build read it before the push, and `null` for one that
+  it did not read then. `{}` is a push that changed nothing. The field left out, or `null`, is a request that does not
+  say.
+- **`known`** holds, for each object the push changed, added or deleted, the last version in the cluster that Git had
+  too. What the cluster has otherwise is an edit. It is the whole object as the API server answered it, with the
+  defaults. `status` and `managedFields` may be left out.
+
+| An object of the push | Its entry in `known` | What folder-apply does |
+| --- | --- | --- |
+| GitOps Reverser follows it, and Git had it | The whole version | Merges the push into the object |
+| GitOps Reverser follows it, and Git did not have it | `apiVersion`, `kind`, namespace and name | Creates it, or merges it into one that somebody made meanwhile |
+| It is encrypted in Git, or a `Secret` | The same, with the `uid`. It may also be left out | Merges, with the decrypted file from `before` as the last version. An entry with the whole version goes before that |
+| GitOps Reverser does not follow it | None | Writes it as `files` has it: no edit of it would reach Git |
+
+**An object that the push did not change is not written,** whatever the cluster holds. The one exception is an object
+without the name of a `FolderApplier`, such as one that somebody made through the API. It gets that annotation and
+nothing else. Otherwise it would not be deleted when its file is.
+
+Only what the push took out of the folder is deleted. After a change of `targetNamespace`, the operator has to send a
+request without `before`: that one moves the folder.
+
+When the folder did not build before the push, nobody can tell what the push changed. It is then written as `files` has
+it, and the log says so. When the cluster gives no answer about its schema, the run fails with `NoAnswer` and writes
+nothing to the objects it could not merge.
 
 ### The answer
 
@@ -145,6 +188,16 @@ the run has ended:
 | `ownedByAnother` | The objects another `FolderApplier` applies, each with its `owner` |
 | `written` | The versions the run made, each as the object's `uid` and the `resourceVersion` the API server answered. An object it left unchanged has none. A run that failed lists what it wrote before that |
 | `deleted` | The `uid` of each object it deleted |
+| `kept` | The objects where an edit won from the push, each with a `reason` and, for `FieldsEdited`, the `fields`. Only for a request with `before`. Each run of one push names them again |
+
+| `reason` in `kept` | Means |
+| --- | --- |
+| `FieldsEdited` | The push and an edit changed the same fields, and the edit stayed in those. The rest of the push is written |
+| `Deleted` | The push changed an object that was deleted in the cluster. It stays deleted |
+| `Recreated` | The push changed an object that was deleted and made again. It stays as it is |
+| `NotDeleted` | The push deleted an object that was edited. It is still there, and stays in the inventory |
+
+No value is in `kept`, and for an object that can hold a decrypted value no item of a list is named.
 
 A run goes on when the caller goes away, and `spec.timeout` bounds it. The lists of the last run are
 kept in memory, and its end in the `FolderApplier`'s status.

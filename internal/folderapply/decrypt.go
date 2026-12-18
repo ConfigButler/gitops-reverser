@@ -112,6 +112,11 @@ func (d *decryptor) holds(obj client.Object) bool {
 	return d != nil && (len(d.sources) > 0 || d.objects[keyOf(obj)])
 }
 
+// opened reports whether obj is a Secret, or was encrypted itself: GitOps Reverser keeps no content of it.
+func (d *decryptor) opened(obj client.Object) bool {
+	return isSecret(obj) || (d != nil && d.objects[keyOf(obj)])
+}
+
 // decryptSources opens the encrypted files that the kustomizations of dir's build read before the build: the files and envs
 // of a secretGenerator, and patches. It returns tree with their content replaced.
 func (d *decryptor) decryptSources(

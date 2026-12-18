@@ -28,7 +28,8 @@ import (
 
 // takenManagers are the managers whose fields the applier takes over, matched by prefix:
 // kustomize-controller's, those extra names, and every other FolderApplier. An object that names another
-// one is refused before this, so that is one that was let go of, by removing its annotation.
+// one is refused before this, so that is one that was let go of, by removing its annotation. Its own fields are among
+// them where it merged a push: server-side apply holds those for another manager's.
 func takenManagers(extra []string) []ssa.FieldManager {
 	const apply, update = metav1.ManagedFieldsOperationApply, metav1.ManagedFieldsOperationUpdate
 	out := []ssa.FieldManager{
@@ -36,6 +37,7 @@ func takenManagers(extra []string) []ssa.FieldManager {
 		{Name: "kubectl", OperationType: update},
 		{Name: "before-first-apply", OperationType: update},
 		{Name: managerPrefix, OperationType: apply},
+		{Name: managerPrefix, OperationType: update}, // the merge of a push (applyChange)
 	}
 	for _, name := range extra {
 		out = append(out, ssa.FieldManager{Name: name, OperationType: apply},

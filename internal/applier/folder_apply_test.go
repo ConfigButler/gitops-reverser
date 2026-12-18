@@ -224,7 +224,7 @@ func TestFolderApply_ValidateRefusesWhatItCannotUse(t *testing.T) {
 		{name: "an applier that does not describe", token: applierToken, reason: ReasonDescribeRefused,
 			stub: func(s *stubApplier) { s.describeStatus = http.StatusNotFound }},
 		{name: "another protocol", token: applierToken, reason: ReasonProtocolNotSupported,
-			stub: func(s *stubApplier) { s.describe.Protocol = 2 }},
+			stub: func(s *stubApplier) { s.describe.Protocol = protocol.Version - 1 }},
 		{name: "no branch named", token: applierToken, reason: ReasonUnsupportedSource,
 			stub: func(s *stubApplier) { s.describe.Branch = "" }},
 	} {

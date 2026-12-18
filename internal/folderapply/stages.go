@@ -30,8 +30,9 @@ import (
 // the stages before it: an object whose CustomResourceDefinition is in the same folder can only be checked once that
 // is applied.
 //
-// An edit made after the dry run to an object the commit does not change stays, since no write follows. One to an
-// object it does change, or whose fields are taken over, can be overwritten: the write is sent again at the edit's
+// A request that says what its push changed has that merged into each object, so an edit stays (push). With one that
+// does not, an edit made after the dry run to an object the commit does not change stays, since no write follows. One to
+// an object it does change, or whose fields are taken over, can be overwritten: the write is sent again at the edit's
 // version.
 func (r *run) applyStaged(ctx context.Context, rec *recorder, objects []*unstructured.Unstructured) error {
 	sort.Sort(ssa.SortableUnstructureds(objects))
@@ -107,6 +108,7 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 			if err != nil {
 				return fmt.Errorf("%s apply failed: %w", refOf(p.obj), err)
 			}
+			rec.settled(p.obj)
 			return nil
 		})
 	})
@@ -121,13 +123,20 @@ type pending struct {
 // applyPending takes over the fields other managers hold, and writes the object when that changed anything or the dry
 // run says the write would.
 func (r *recorder) applyPending(ctx context.Context, p *pending, managers []ssa.FieldManager) error {
-	took, err := r.takeFields(ctx, p.obj, managers)
-	if err != nil {
-		return err
+	took := false
+	// What a push removed of an object that is merged is known from the push, and not from who holds the field.
+	if r.push.changeTo(keyOf(p.obj)) == nil {
+		var err error
+		if took, err = r.takeFields(ctx, p.obj, managers); err != nil {
+			return err
+		}
 	}
 	if took || p.changes {
-		return r.write(ctx, p.obj)
+		if err := r.write(ctx, p.obj); err != nil {
+			return err
+		}
 	}
+	// Also after a write: an edit since the dry run can have left nothing to write.
 	r.keep(p.obj)
 	return nil
 }

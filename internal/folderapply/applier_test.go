@@ -57,8 +57,10 @@ func (f *fixture) restart(prune bool) {
 	require.NoError(f.t, err)
 	c, err := client.New(f.config, client.Options{HTTPClient: hc, Mapper: mapper})
 	require.NoError(f.t, err)
+	openAPI, err := openAPIOf(f.config)
+	require.NoError(f.t, err)
 	f.applier = New(Config{Owner: "test/web", Repository: testRepo, Branch: testBranch, Path: "apps/web", Prune: prune,
-		WaitTimeout: 20 * time.Second}, c, mapper, f.store)
+		WaitTimeout: 20 * time.Second, OpenAPI: openAPI}, c, mapper, f.store)
 	require.NoError(f.t, f.applier.Start(context.Background()))
 }
 
