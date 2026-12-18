@@ -269,7 +269,8 @@ render roots are the kustomizations no other includes anywhere.
 
 **Refusal.** A write the operator declined to make, named for its cause
 (`WriteBoundaryRefused`, `UnrenderedPlacement`, `MultipleSourceNamespaces`,
-`IgnoreShadowsManagedPath`). A refusal commits nothing. It is not a "failure" or an "error": those
+`DocumentInOtherNamespace`, `IgnoreShadowsManagedPath`).
+A refusal commits nothing. It is not a "failure" or an "error": those
 words are reserved for something that went wrong, and a refusal is the operator working correctly.
 
 **Prune** is the policy (`spec.prune.mode`: `Never`, `OnEvent`, `Always`). **Retention** is what the

@@ -7,6 +7,24 @@ guidance that the changelog's breaking-change entries link to.
 We are pre-1.0, so breaking changes bump the **minor** version (release-please is configured with
 `bump-minor-pre-major`) rather than the major. Read the relevant entry before upgrading across it.
 
+## `serializeNamespace: false` refuses a folder with a document of another namespace
+
+A `GitTarget` with `serializeNamespace: false` reports `GitPathAccepted=False`, reason `DocumentInOtherNamespace`, when
+a document in its folder belongs to another namespace than the one its `WatchRule`s watch: a `metadata.namespace` of
+its own, or the `namespace:` of a nested `kustomization.yaml` that lists it. The message names the file. Nothing is
+written to the folder until it is fixed.
+
+Such a folder was accepted before, and broke later: the operator never matched the document to its live object, so the
+first edit or snapshot of that object wrote a second file, and an applier with `targetNamespace` (folder-apply, Flux)
+then failed every apply with `namespace transformation produces ID conflict`.
+
+To fix a refused folder, take the namespace out of the document or the kustomization, or move the file out of
+`spec.path`. A document of the watched namespace itself is still accepted; its first edit takes the line out.
+`pkg/manifestanalyzer.ScanRepo` gives the same verdict with `WithNamespaceFree()`.
+
+In the same folder, a Secret route `byType["v1/secrets"]` no longer needs `{namespace}`: `"secret-{name}.yaml"` is
+accepted, because the folder holds one namespace.
+
 ## folder-apply and GitOps Reverser have to be of one release
 
 They now speak version 2 of their protocol, and each refuses the other version. The chart upgrades both at once, so there

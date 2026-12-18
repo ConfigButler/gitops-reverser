@@ -293,7 +293,7 @@ func (s *setup) run(ctx context.Context) (int, error) {
 // askFolder asks which folder to write, from what scan-repo finds.
 func (s *setup) askFolder(ctx context.Context) (*manifestanalyzer.RepoCandidate, error) {
 	o := &s.args.nt.opts
-	scan, err := repograph.ScanRepo(ctx, o.RepoRoot, o.SelfURLs, nil)
+	scan, err := repograph.ScanRepo(ctx, o.RepoRoot, o.SelfURLs, manifestanalyzer.RepoChecks{})
 	if err != nil {
 		return nil, err
 	}

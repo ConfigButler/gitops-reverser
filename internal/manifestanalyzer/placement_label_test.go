@@ -111,10 +111,10 @@ func TestLocateNew_MissingLabel_DoesNotAffectALabeledSibling(t *testing.T) {
 // A label is not identity, so it may add discrimination to a sensitive path but can never supply
 // the {name}/scope part that makes one identity-complete.
 func TestIdentityCompletePlacementTemplate_LabelCountsForNothing(t *testing.T) {
-	if IdentityCompletePlacementTemplate("{label:team}/{label:app}.yaml", true) {
+	if IdentityCompletePlacementTemplate("{label:team}/{label:app}.yaml", true, false) {
 		t.Error("labels alone must not make a template identity-complete")
 	}
-	if !IdentityCompletePlacementTemplate("{label:team}/{namespace}/{name}.yaml", true) {
+	if !IdentityCompletePlacementTemplate("{label:team}/{namespace}/{name}.yaml", true, false) {
 		t.Error("a label beside a complete identity must not make the template incomplete")
 	}
 }

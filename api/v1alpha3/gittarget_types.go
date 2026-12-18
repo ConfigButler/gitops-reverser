@@ -180,7 +180,9 @@ type GitTargetSpec struct {
 	//
 	// With false, the folder holds one source namespace. A WatchRule bringing a
 	// second one is refused with GitPathAccepted=False, reason
-	// MultipleSourceNamespaces.
+	// MultipleSourceNamespaces. A document in the folder that names another
+	// namespace, or that a kustomization's namespace field puts in one, is
+	// refused with reason DocumentInOtherNamespace.
 	// +optional
 	SerializeNamespace *bool `json:"serializeNamespace,omitempty"`
 
@@ -450,7 +452,8 @@ type GitTargetPlacementSpec struct {
 	// ("apps/v1/deployments", or "v1/configmaps" for the core group), to the path
 	// template for new resources of that type. The template of a sensitive type,
 	// such as Secrets, must contain the resource's whole identity, so two of them
-	// never share a file.
+	// never share a file: {name} and {namespace}, or {name} alone when
+	// spec.serializeNamespace is false, because that folder holds one namespace.
 	// +optional
 	ByType map[string]string `json:"byType,omitempty"`
 

@@ -287,7 +287,7 @@ func TestCheckCommand_RepeatsTheClusterAndTheSelfURLs(t *testing.T) {
 func TestNewTarget_AndScanRepoSuggestTheSameLines(t *testing.T) {
 	compared, accepted := 0, 0
 	for _, fixture := range fixtureRepositories(t) {
-		folders, err := repograph.ScanRepo(t.Context(), fixture, nil, nil)
+		folders, err := repograph.ScanRepo(t.Context(), fixture, nil, manifestanalyzer.RepoChecks{})
 		require.NoError(t, err, fixture)
 		root := t.TempDir()
 		require.NoError(t, os.CopyFS(root, os.DirFS(fixture)))
@@ -298,7 +298,7 @@ func TestNewTarget_AndScanRepoSuggestTheSameLines(t *testing.T) {
 				require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
 			}
 		}
-		scan, err := repograph.ScanRepo(t.Context(), root, nil, nil)
+		scan, err := repograph.ScanRepo(t.Context(), root, nil, manifestanalyzer.RepoChecks{})
 		require.NoError(t, err, fixture)
 		for _, c := range scan.Candidates {
 			if c.Path == "." || len(c.SuggestedIgnoredFiles) == 0 {
@@ -355,7 +355,7 @@ func assertSuggestionsAgree(t *testing.T, root, name string, c manifestanalyzer.
 	for _, l := range c.SuggestedIgnoredFiles {
 		lines = append(lines, l.Line)
 	}
-	again, err := repograph.ScanRepo(t.Context(), root, nil, lines)
+	again, err := repograph.ScanRepo(t.Context(), root, nil, manifestanalyzer.RepoChecks{Ignored: lines})
 	require.NoError(t, err, name)
 	for _, with := range again.Candidates {
 		if with.Path == c.Path {

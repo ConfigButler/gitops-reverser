@@ -85,11 +85,13 @@ func issueHints() map[IssueKind]string {
 		IssueForeignSubmodule:         "remove or move unmanaged content",
 		IssueIgnoreShadowsManaged:     "narrow spec.ignoredFiles or move the managed resource",
 		IssueMultipleSourceNamespaces: "split targets or serialize namespaces",
-		IssueUnrenderedPlacement:      "adjust placement so the file renders from the target root",
-		IssueWriteEscapesScope:        "keep writes under spec.path",
-		IssueChartAtRoot:              "point spec.path at a folder beside the chart",
-		IssueWriteIntoChart:           "leave the object out with the WatchRule's objectSelector",
-		IssueInvalidYAML:              "fix the YAML, or name the file in spec.ignoredFiles",
+		IssueDocumentInOtherNamespace: "take the namespace out of the document or its kustomization, or move the " +
+			"file out of spec.path",
+		IssueUnrenderedPlacement: "adjust placement so the file renders from the target root",
+		IssueWriteEscapesScope:   "keep writes under spec.path",
+		IssueChartAtRoot:         "point spec.path at a folder beside the chart",
+		IssueWriteIntoChart:      "leave the object out with the WatchRule's objectSelector",
+		IssueInvalidYAML:         "fix the YAML, or name the file in spec.ignoredFiles",
 		IssueUnownedDeletePatch: "edit or remove the patch the operator did not write, and any kustomization " +
 			"reference to it",
 		// The message says it all for these; IssueUnsupportedKustomize's hint depends on the issue.
@@ -169,6 +171,8 @@ func GitPathRefusalReason(refused *AcceptanceRefusedError) string {
 		return "AmbiguousLayout"
 	case refused.AllIssuesOfKinds(IssueMultipleSourceNamespaces):
 		return "MultipleSourceNamespaces"
+	case refused.AllIssuesOfKinds(IssueDocumentInOtherNamespace):
+		return "DocumentInOtherNamespace"
 	case refused.AllIssuesOfKinds(IssueUnrenderedPlacement):
 		return "UnrenderedPlacement"
 	case refused.AllIssuesOfKinds(IssueRenderDoesNotMatchLive):

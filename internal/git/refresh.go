@@ -33,6 +33,13 @@ type RefreshRequest struct {
 	Path string
 	// IgnoredFiles is the GitTarget's spec.ignoredFiles, which the re-scan of Path leaves out.
 	IgnoredFiles []string
+	// SerializeNamespace is the GitTarget's spec.serializeNamespace, and SourceNamespaces and
+	// SourceNamespaceWildcard are the source namespaces that reach it (SourceNamespacesOf). The
+	// re-scan reads them only for a folder declared namespace-free, where a document of another
+	// namespace makes the folder unwritable.
+	SerializeNamespace      *bool
+	SourceNamespaces        []string
+	SourceNamespaceWildcard bool
 	// MaxAge is how old an observation may be before it is topped up. A younger one makes the
 	// refresh a no-op with no connection at all, which is what keeps an actively-publishing
 	// branch free: its pushes renew the record continuously.
@@ -417,6 +424,11 @@ func (w *BranchWorker) rescanLayoutForTarget(ctx context.Context, req *RefreshRe
 	// by any cluster's type catalog. It plans nothing, so it needs no applier.
 	batch := newWriteBatch(ctx, w.contentWriter, w.mapper, scoped, batchTarget{
 		placement: placementTarget{name: req.Target.Name, namespace: req.Target.Namespace},
+		namespaces: namespacePolicy{
+			Serialize:               req.SerializeNamespace,
+			SourceNamespaces:        req.SourceNamespaces,
+			SourceNamespaceWildcard: req.SourceNamespaceWildcard,
+		},
 	})
 	if err := batch.refusal(); err != nil {
 		var refused *manifestanalyzer.AcceptanceRefusedError

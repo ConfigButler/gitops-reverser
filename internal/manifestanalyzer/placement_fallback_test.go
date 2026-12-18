@@ -213,11 +213,11 @@ func TestIdentityCompletePlacementTemplate_NamespaceFallbackStillCounts(t *testi
 		"{namespace|_global}/{name}.yaml",
 		"{namespace|}/{name}.yaml",
 	} {
-		if !IdentityCompletePlacementTemplate(tmpl, true) {
+		if !IdentityCompletePlacementTemplate(tmpl, true, false) {
 			t.Errorf("IdentityCompletePlacementTemplate(%q, true) = false, want true", tmpl)
 		}
 	}
-	if IdentityCompletePlacementTemplate("{label:team|x}/{name}.yaml", true) {
+	if IdentityCompletePlacementTemplate("{label:team|x}/{name}.yaml", true, false) {
 		t.Error("a label fallback is not a namespace and must not satisfy the scope half")
 	}
 }

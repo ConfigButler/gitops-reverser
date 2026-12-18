@@ -281,6 +281,32 @@ spec:
 		Expect(version("new")).To(Equal(before))
 	})
 
+	// serializeNamespace: false says no file names a namespace. One that names another is never matched to the object
+	// targetNamespace makes of it, so its first edit would write a second file and every apply after it would fail
+	// with an ID conflict. The folder is refused instead, naming the file, and accepted again once it is fixed.
+	It("refuses the folder while a file in it names another namespace, and writes the edit once it is fixed", func() {
+		const elsewhere = folder + "/elsewhere.yaml"
+		named := strings.Replace(configMap("elsewhere", "red"), "  name: elsewhere\n",
+			"  name: elsewhere\n  namespace: "+factsNamespace+"\n", 1)
+		applied(pushFileFromOutside(repo, elsewhere, named, "e2e: another writer adds a file of another namespace"))
+		_, err := kcp.wsKubectl(hash, "-n", namespace, "patch", "configmap", "elsewhere", "--type=merge", "-p",
+			`{"data":{"color":"violet"}}`)
+		Expect(err).NotTo(HaveOccurred())
+		verifyResourceCondition("gittarget", ws, testNs, "GitPathAccepted", "False", "DocumentInOtherNamespace",
+			"elsewhere.yaml", "90s")
+		Expect(inGit(Default, elsewhere)).To(ContainSubstring("color: red"), "nothing was written")
+
+		By("taking the namespace out of the file: the folder is accepted, and the edit lands in that file")
+		applied(pushFileFromOutside(repo, elsewhere, configMap("elsewhere", "red"), "e2e: the file names no namespace"))
+		verifyResourceCondition("gittarget", ws, testNs, "GitPathAccepted", "True", "", "", "120s")
+		Eventually(func(g Gomega) {
+			g.Expect(inGit(g, elsewhere)).To(ContainSubstring("color: violet"))
+			files, err := gitRun(repo.CheckoutDir, "grep", "-l", "name: elsewhere", "origin/main", "--", folder)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(strings.Fields(files)).To(HaveLen(1), "one file for the object, never a second")
+		}, 2*time.Minute, time.Second).Should(Succeed())
+	})
+
 	It("moves the folder to another namespace, and Git keeps every file and every edit", func() {
 		_, err := kubectlRunInNamespace(testNs, "patch", "folderapplier", ws, "--type=merge", "-p",
 			fmt.Sprintf(`{"spec":{"targetNamespace":%q}}`, movedTo))

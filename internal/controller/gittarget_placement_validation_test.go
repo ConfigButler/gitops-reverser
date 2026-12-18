@@ -212,7 +212,7 @@ func TestValidatePlacementPolicy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ok, msg := validatePlacementPolicy(tc.spec)
+			ok, msg := validatePlacementPolicy(tc.spec, false)
 			if ok != tc.ok {
 				t.Errorf("validatePlacementPolicy() = (%v, %q), want ok=%v", ok, msg, tc.ok)
 			}
@@ -221,6 +221,30 @@ func TestValidatePlacementPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestValidatePlacementPolicy_NamespaceFreeFolderNamesASecretByItsName: a folder declared
+// namespace-free holds one source namespace, so a Secret's name alone is its whole identity there,
+// and "secret-{name}.yaml" is accepted. Everywhere else the same route still needs {namespace}, and
+// a route without {name} is refused in both.
+func TestValidatePlacementPolicy_NamespaceFreeFolderNamesASecretByItsName(t *testing.T) {
+	byName := &configbutleraiv1alpha3.GitTargetPlacementSpec{
+		ByType:  map[string]string{"v1/secrets": "secret-{name}.yaml"},
+		Default: "{kindLower}-{name}.yaml",
+	}
+	ok, msg := validatePlacementPolicy(byName, true)
+	assert.True(t, ok, "a namespace-free folder: %s", msg)
+
+	ok, msg = validatePlacementPolicy(byName, false)
+	assert.False(t, ok)
+	assert.Contains(t, msg, "include {name} and {namespace}")
+
+	oneFile := &configbutleraiv1alpha3.GitTargetPlacementSpec{
+		ByType: map[string]string{"v1/secrets": "secrets.yaml"},
+	}
+	ok, msg = validatePlacementPolicy(oneFile, true)
+	assert.False(t, ok, "two Secrets of one namespace would still share secrets.yaml")
+	assert.Contains(t, msg, "include {name})")
 }
 
 func TestValidPlacementTypeKeySyntax(t *testing.T) {

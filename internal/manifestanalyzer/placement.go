@@ -972,6 +972,11 @@ func templateReadsPlacementVariable(tmpl, name string) bool {
 // distinct resource identity, which every accepted sensitive template must. narrowedToOneType is
 // true for a ByType entry; a Default template must carry the type variables itself.
 //
+// oneNamespace is true for a folder declared namespace-free (spec.serializeNamespace: false), and
+// then {name} needs no {namespace} beside it. That folder holds one source namespace: a second one
+// is refused, and so is a document of another namespace. Two objects of one type and one namespace
+// cannot share a name, and a cluster-scoped type has one object per name anyway.
+//
 // Those are {groupPath} and {resource}, deliberately NOT {version}: two served versions of one
 // group/resource are the SAME object, so a version segment splits one identity rather than
 // separating two.
@@ -986,9 +991,9 @@ func templateReadsPlacementVariable(tmpl, name string) bool {
 // type variables (or is narrowed to one type), so the resources that would have to collide are the
 // same type and therefore the same scope. The other three variables take no fallback at all
 // (placementVariableFault), so a literal match is exact for them.
-func IdentityCompletePlacementTemplate(tmpl string, narrowedToOneType bool) bool {
+func IdentityCompletePlacementTemplate(tmpl string, narrowedToOneType, oneNamespace bool) bool {
 	hasName := strings.Contains(tmpl, "{name}")
-	hasScope := templateReadsPlacementVariable(tmpl, placementNamespaceVariable)
+	hasScope := oneNamespace || templateReadsPlacementVariable(tmpl, placementNamespaceVariable)
 	if !hasName || !hasScope {
 		return false
 	}

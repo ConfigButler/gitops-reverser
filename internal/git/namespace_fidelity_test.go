@@ -9,6 +9,8 @@ import (
 	gogit "github.com/go-git/go-git/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ConfigButler/gitops-reverser/internal/manifestanalyzer"
 )
 
 // The render gate compares what a folder renders with the live object it mirrors, and
@@ -74,9 +76,13 @@ func TestNamespaceFidelity_ExistingNamespacelessRootBehavesIdentically(t *testin
 // Row 2, and the refinement that keeps the relaxation honest: a root declaring namespace: shop has
 // a concrete render contract, so a live billing object written under it really is being relocated.
 // Relaxing there would hide exactly the failure this gate exists to catch.
+//
+// The root here lists no document yet. One that lists a document puts it in shop, and that folder is
+// refused before the write is planned, for a document of another namespace than the one it holds.
 func TestNamespaceFidelity_RootThatDeclaresANamespaceStillRejectsAnotherNamespacesObject(t *testing.T) {
 	worktree := newWorktreeForTest(t)
-	seedKustomizeFolder(t, worktree, rootWithNamespace("shop"))
+	seedFile(t, worktree.Filesystem().Root(), "kustomization.yaml",
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: shop\nresources: []\n")
 
 	err := flushWithPlacement(t, worktree, nil,
 		serializeNamespacePolicy(false, "billing"),
@@ -84,6 +90,15 @@ func TestNamespaceFidelity_RootThatDeclaresANamespaceStillRejectsAnotherNamespac
 
 	require.Error(t, err, "the folder renders this document into shop, and the object lives in billing")
 	assert.Contains(t, err.Error(), "does not render to the live object")
+
+	listed := newWorktreeForTest(t)
+	seedKustomizeFolder(t, listed, rootWithNamespace("shop"))
+	err = flushWithPlacement(t, listed, nil,
+		serializeNamespacePolicy(false, "billing"),
+		namespaceProbeEvent("billing", "checkout-config", "green"))
+	var refused *manifestanalyzer.AcceptanceRefusedError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "DocumentInOtherNamespace", manifestanalyzer.GitPathRefusalReason(refused))
 }
 
 // Row 1. Neither unset nor true relaxes anything: the namespace stays part of the comparison, so a
