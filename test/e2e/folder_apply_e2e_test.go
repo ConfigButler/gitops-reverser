@@ -662,7 +662,7 @@ spec:
 			file        = secretsPath + "/db.sops.yaml"
 			fromGit     = "correct-horse-battery"
 			fromKubectl = "staple-tr0ub4dor"
-			newSecret   = "api-token-0f3a9c"
+			newSecret   = "battery-horse-token"
 		)
 		ageKey, err := readSOPSAgeKeyFromFile(getE2EAgeKeyPath())
 		Expect(err).NotTo(HaveOccurred())
