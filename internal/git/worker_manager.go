@@ -196,8 +196,9 @@ type WorkerManager struct {
 	// initialSnapshots and resyncRecheck are the watch side's half of the applier-echo rules every
 	// worker follows (apply_epoch.go). Set once at startup (SetSnapshotHooks); nil in the CLI and in
 	// tests.
-	initialSnapshots func(target types.ResourceReference) bool
-	resyncRecheck    func(target types.ResourceReference)
+	initialSnapshots    func(target types.ResourceReference) bool
+	followedCollections func(target types.ResourceReference) []types.CollectionKey
+	resyncRecheck       func(target types.ResourceReference)
 
 	// applyRequester delivers every worker's apply requests. Set once at startup
 	// (SetApplyRequester) before any worker is created; nil in the CLI and in tests, which switches
@@ -293,14 +294,16 @@ func (m *WorkerManager) SetClusterMapper(resolver func(clusterID string) typeset
 
 // SetSnapshotHooks injects the watch side's half of docs/design/applier-echoes.md into every worker:
 // settled reports whether every collection of a GitTarget has a settled snapshot, and recheck
-// asks for fresh snapshots of a GitTarget whose snapshot a worker discarded as stale. Like SetMapper,
+// asks for fresh snapshots of a GitTarget whose snapshot a worker discarded as stale, and followed is what a GitTarget
+// watches. Like SetMapper,
 // it is called once at startup before any worker is created.
 func (m *WorkerManager) SetSnapshotHooks(
 	settled func(target types.ResourceReference) bool, recheck func(target types.ResourceReference),
+	followed func(target types.ResourceReference) []types.CollectionKey,
 ) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.initialSnapshots, m.resyncRecheck = settled, recheck
+	m.initialSnapshots, m.resyncRecheck, m.followedCollections = settled, recheck, followed
 }
 
 // SetAfterWorkersStopped injects what runs at shutdown once every worker has stopped: the workers
@@ -610,6 +613,7 @@ func (m *WorkerManager) startWorkerLocked(key BranchKey, req WorkerRequest, gitB
 	worker.windowRecorder = m.windowRecorder
 	worker.saveFiler = m.saveFiler
 	worker.initialSnapshots = m.initialSnapshots
+	worker.followedCollections = m.followedCollections
 	worker.resyncRecheck = m.resyncRecheck
 	worker.replacementPending = func() bool { return m.ReplacementPending(key) }
 	worker.applierAdmitted = m.applierAdmitted

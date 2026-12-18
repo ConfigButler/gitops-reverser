@@ -58,8 +58,9 @@ const (
 	// maxDescribeBytes bounds a describe answer, and maxRefusalBytes what a refusal's message keeps.
 	maxDescribeBytes = 1 << 20
 	maxRefusalBytes  = 512
-	// maxRunBytes bounds a run's record, which lists what it wrote: more than an inventory can hold.
-	maxRunBytes = 8 << 20
+	// maxRunBytes bounds a run's record. It says what Git and the cluster agree on of each object that the push changed,
+	// which is what the next request says of them.
+	maxRunBytes = protocol.MaxRequestBytes
 	// defaultCallTimeout bounds one call to the FolderApplier.
 	defaultCallTimeout = 30 * time.Second
 )
@@ -272,11 +273,18 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 		Protocol: protocol.Version, ID: ask.Token, Repository: d.Repository, Branch: d.Branch,
 		Path: d.Path, Commit: ask.Commit, Reason: string(ask.Reason),
 	}
-	if req.Files, err = requestFiles(ask.Files, d); err != nil {
-		return Started{}, err
+	var body []byte
+	if req.Files, err = requestFiles(ask.Files, d); err == nil {
+		req.Before, req.Known = ask.Files.Before, ask.Files.Known
+		req.Unfinished, req.Reapply = ask.Files.Unfinished, ask.Files.Reapply
+		body, err = json.Marshal(req)
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
+	if err == nil && len(body) > protocol.MaxRequestBytes {
+		err = fmt.Errorf("%w: the request to apply %s is %d bytes long, and a FolderApplier takes %d",
+			git.ErrRequestTooLarge, displayPath(d.Path), len(body), protocol.MaxRequestBytes)
+	}
+	tooLarge := errors.Is(err, git.ErrRequestTooLarge)
+	if err != nil && !tooLarge {
 		return Started{}, err
 	}
 	if !ask.holds() {
@@ -288,7 +296,22 @@ func (w *FolderApply) Request(ctx context.Context, ref types.NamespacedName, ask
 	if !ask.holds() {
 		return Started{}, errStale
 	}
+	if tooLarge {
+		// It would be refused, whenever it is sent. As the end of a run it is on the claim, for whoever can split the
+		// folder.
+		return Started{Outcome: OutcomeAsked, Token: ask.Token, Commit: ask.Commit, answer: endedAs(protocol.Run{
+			Operation: protocol.Operation{ID: ask.Token, Commit: ask.Commit, Phase: protocol.PhaseFailed,
+				Cause: protocol.CauseTooLarge, Reason: err.Error() + ". Split the folder"},
+		})}, nil
+	}
 	return w.post(ctx, at+"/apply", ask, body)
+}
+
+// endedAs is the answer of a run that has ended.
+func endedAs(run protocol.Run) *answer {
+	a := &answer{done: make(chan struct{}), run: &run}
+	close(a.done)
+	return a
 }
 
 // bound asks the FolderApplier ref names what it applies, and errs, permanently, when that is not want or
@@ -326,6 +349,8 @@ func requestFiles(files *git.RequestFiles, d protocol.Describe) (map[string][]by
 			displayPath(d.Path), displayPath(files.Path))
 	case d.Ignore != files.Ignore:
 		return nil, errors.New("the FolderApplier's spec.ignore changed since the files were read")
+	case d.TargetNamespace != files.TargetNamespace:
+		return nil, errors.New("the FolderApplier's spec.targetNamespace changed since the files were read")
 	case files.Files == nil:
 		return nil, errNoFiles
 	}
@@ -494,22 +519,12 @@ func runProgress(run protocol.Run) Progress {
 		if msg == "" {
 			msg = "the FolderApplier reports the apply " + strings.ToLower(string(run.Phase))
 		}
-		return Progress{Outcome: git.ApplyFailed, Message: msg, Cause: string(run.Cause), Wrote: wroteOf(run),
-			Refused: refusedByRun(run)}
+		return Progress{Outcome: git.ApplyFailed, Message: msg, Cause: string(run.Cause), Wrote: wroteOf(run)}
 	case protocol.PhaseRunning:
 	}
 	return Progress{Outcome: git.ApplyRunning}
 }
 
-// refusedByRun is the objects a run could not write. Only a run the API server refused a write of says any: one it gave
-// no answer to may succeed as it is.
-func refusedByRun(run protocol.Run) []git.RefusedObject {
-	if run.Cause != protocol.CauseWriteRefused {
-		return nil
-	}
-	return refusedByFolderApply(run.Reason)
-}
-
 func wroteOf(run protocol.Run) git.AppliedWrites {
-	return git.AppliedWrites{Written: run.Written, Deleted: run.Deleted}
+	return git.AppliedWrites{Written: run.Written, Deleted: run.Deleted, Kept: run.Kept, Agreed: run.Agreed}
 }

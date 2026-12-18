@@ -1,0 +1,7 @@
+# The same, with a snapshot that is thrown away at once, because an apply is due.
+#
+# breaks: a commit changes only fields that its own author edited
+push heard one:a=v1,b=v2,c=v3,d=v12
+edit alice three d=v14
+snapshot
+edit bob three b=v15

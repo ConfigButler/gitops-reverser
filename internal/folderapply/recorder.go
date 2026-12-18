@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -90,6 +91,9 @@ type objectState struct {
 	// appliedUID is the uid of an object that is this FolderApplier's: the one a write was answered with, or that of
 	// an object that needed no write (keep). One that was only read is none of its.
 	appliedUID string
+	// joined says that the write that was to create the object found one that somebody made since it was read. The API
+	// server puts the two together when no field differs, and answers as for an object that was created.
+	joined bool
 	// made is whether the writes of this run created the object or updated it; empty when none made a version.
 	made action
 }
@@ -219,7 +223,7 @@ func (r *recorder) keep(u *unstructured.Unstructured) {
 func (r *recorder) apply(ctx context.Context, u *unstructured.Unstructured, at string,
 	opts ...client.PatchOption) (client.Object, error) {
 	if c := r.push.changeTo(keyOf(u)); c != nil && at != "" {
-		return r.applyChange(ctx, u, c, at, opts...)
+		return r.applyChange(ctx, u, c, opts...)
 	}
 	answer := &unstructured.Unstructured{}
 	if err := answer.UnmarshalJSON(r.manifests[u]); err != nil {
@@ -306,6 +310,16 @@ func (r *recorder) answered(u *unstructured.Unstructured, answer client.Object, 
 		}
 	}
 	s := stateOfObject(answer)
+	if whole, ok := answer.(*unstructured.Unstructured); ok && r.push.changeTo(keyOf(u)) != nil {
+		read, err := stateOfRead(whole)
+		if err != nil {
+			return err
+		}
+		s.live = read.live // for what is agreed on (agree)
+	}
+	s.joined = at == "" && slices.ContainsFunc(s.managed, func(e metav1.ManagedFieldsEntry) bool {
+		return e.Manager != r.manager
+	})
 	s.managed = nil // a folder's managedFields are not kept
 	if s.owner == r.owner {
 		s.appliedUID = string(answer.GetUID())
@@ -319,7 +333,9 @@ func (r *recorder) answered(u *unstructured.Unstructured, answer client.Object, 
 	}
 	r.see(keyOf(u), s)
 	if s.version != at {
-		r.wrote(protocol.Write{UID: string(answer.GetUID()), Version: s.version})
+		ref := *refOf(u)
+		ref.Namespace = answer.GetNamespace() // none for a custom resource that kustomize gave one by mistake
+		r.wrote(protocol.Write{Object: ref, UID: string(answer.GetUID()), Version: s.version})
 	}
 	return nil
 }

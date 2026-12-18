@@ -57,7 +57,7 @@ func (l *branchWorkerEventLoop) followRecordedFor(state *applierState) {
 	inFlight := recorded != nil && !recorded.Phase.Completed() && state.inflight == nil
 	if !state.recovered {
 		state.recovered = true
-		state.repair = state.repair || repairPending
+		state.repair = state.repair || (repairPending && state.reports == nil) // folder-apply writes over no edit
 		if inFlight {
 			l.followRecorded(state, recorded)
 		}

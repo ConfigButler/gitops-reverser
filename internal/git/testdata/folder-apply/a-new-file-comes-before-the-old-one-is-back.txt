@@ -1,0 +1,10 @@
+# A push takes the file of an edited object away, so the worker is to bring it back. Before it does, somebody pushes a new
+# file. The edit was no change to a tree that the worker looked at meanwhile, and has to reach Git all the same.
+#
+# breaks: then Git has what the cluster runs, and nothing waits
+delete bob two
+see 2
+edit bob one b=
+see 1
+push heard one:-
+push one:a=v41

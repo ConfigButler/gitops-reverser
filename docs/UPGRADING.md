@@ -16,9 +16,27 @@ a minute, and no apply is asked for then. If you pin the two images yourself, up
 folder-apply's memory limit is now 768 MiB instead of 512 (`folderApply.resources.limits.memory`), since a request can be
 larger. If you set that value yourself, raise it when you apply folders of several MiB.
 
-## In a folder that is applied back, an edit writes only the fields it changed
+## With folder-apply, an edit is never written over
 
-An edit through the Kubernetes API no longer writes the whole object to Git when an applier applies the folder. It
+In a folder that folder-apply applies, a push is applied before the edits that wait go to Git, and folder-apply writes
+only what the push changed. Nothing has to be set. What you can notice:
+
+- **An edit stays in the cluster,** where it was written over for a moment before. `Repair` is gone for these folders.
+- **An edit that is made while somebody pushes reaches Git after the apply,** and not before it.
+- **An object that somebody edited can survive the deletion of its file.** The file comes back in a commit `Keep ...`,
+  and `folder_apply_not_deleted_total{reason="edited"}` counts it. Delete it again once the edit is in Git.
+- **A push can be taken back by GitOps Reverser,** in a commit `Take back the push to ...`, when the API server refuses
+  it together with an edit of the same object. Alert on `gitopsreverser_apply_push_dropped_total{what="refused"}`.
+- **An object that the push did not change is not written,** also when the cluster has something else in it. So a value
+  that GitOps Reverser cannot mirror, in a type that no `WatchRule` watches, stays until somebody pushes to that object.
+- **`spec.onRefusal: Reapply` puts back the refused edits alone,** and no longer the whole folder.
+
+Flux and Argo CD work as the next entry says.
+
+## In a folder that Flux or Argo CD applies back, an edit writes only the fields it changed
+
+An edit through the Kubernetes API no longer writes the whole object to Git when an applier applies the folder, also
+with folder-apply. It
 writes the fields it changed, and every other field stays as Git has it. Nothing has to be set, and a folder that is
 only mirrored works as before. What you can notice:
 

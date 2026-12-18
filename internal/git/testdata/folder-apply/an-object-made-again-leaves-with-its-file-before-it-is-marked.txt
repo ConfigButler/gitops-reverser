@@ -1,0 +1,10 @@
+# Alice makes an object that Bob deleted, and Git has it. Somebody takes its file away before folder-apply has ever written
+# its name on the object. It has to go, or it runs for ever and nobody notices.
+#
+# breaks: then Git has what the cluster runs, and nothing waits
+delete bob two
+edit alice two a=v36
+edit bob three a=v37
+push heard three:a=v33,b=v38,c=v25
+apply
+push two:-

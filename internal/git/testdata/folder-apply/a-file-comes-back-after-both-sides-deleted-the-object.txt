@@ -1,0 +1,6 @@
+# A push takes a file away, somebody deletes the object as well, and then a new file comes: it is made.
+#
+# breaks: then Git has what the cluster runs, and nothing waits
+push heard two:-
+delete alice two
+push heard two:d=v26

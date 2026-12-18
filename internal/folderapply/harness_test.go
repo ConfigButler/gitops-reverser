@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 )
@@ -183,7 +184,7 @@ type operatorSide struct {
 	// seen are the versions the watch delivered, in order.
 	seen []seenVersion
 	// written and deleted are what the answers listed.
-	written map[protocol.Write]bool
+	written map[[2]string]bool
 	deleted map[string]bool
 }
 
@@ -194,7 +195,7 @@ var watchedResources = []schema.GroupVersionResource{configMapsGVR, deploymentsG
 func newOperatorSide(t *testing.T, fx *fixture) *operatorSide {
 	t.Helper()
 	o := &operatorSide{t: t, server: NewServer(fx.applier), client: http.DefaultClient,
-		written: map[protocol.Write]bool{}, deleted: map[string]bool{}}
+		written: map[[2]string]bool{}, deleted: map[string]bool{}}
 	srv := httptest.NewServer(o.server)
 	t.Cleanup(srv.Close)
 	o.url = srv.URL
@@ -247,7 +248,7 @@ func (o *operatorSide) apply(fx *fixture, files map[string]string) protocol.Run 
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, w := range run.Written {
-		o.written[w] = true
+		o.written[[2]string{w.UID, w.Version}] = true
 	}
 	for _, uid := range run.Deleted {
 		o.deleted[uid] = true
@@ -256,7 +257,7 @@ func (o *operatorSide) apply(fx *fixture, files map[string]string) protocol.Run 
 }
 
 func (o *operatorSide) judged(v seenVersion) verdict {
-	if o.written[protocol.Write{UID: v.uid, Version: v.version}] || o.deleted[v.uid] {
+	if o.written[[2]string{v.uid, v.version}] || o.deleted[v.uid] {
 		return applier
 	}
 	return edit
@@ -290,4 +291,12 @@ func (o *operatorSide) edits() []string {
 		}
 	}
 	return out
+}
+
+// writeOf is the write of an object of the core group that made the version it has now.
+func writeOf(kind string, obj client.Object) protocol.Write {
+	return protocol.Write{
+		Object: protocol.ObjectRef{APIVersion: "v1", Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName()},
+		UID:    string(obj.GetUID()), Version: obj.GetResourceVersion(),
+	}
 }

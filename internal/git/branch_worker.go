@@ -200,6 +200,11 @@ type BranchWorker struct {
 	// snapshot, and resyncRecheck asks the watch side for fresh snapshots of a GitTarget. Set by the
 	// WorkerManager before Start; nil in the CLI and in tests (apply_epoch.go).
 	initialSnapshots func(target itypes.ResourceReference) bool
+	// followedCollections is what a GitTarget watches now. Set with initialSnapshots.
+	followedCollections func(target itypes.ResourceReference) []itypes.CollectionKey
+	// applyFirst says that a commit a push finds may have to be applied before the push goes on (applier_push.go). The
+	// loop's alone.
+	applyFirst bool
 	// applierAdmitted leaves out of the branch's appliers a GitTarget the dispatcher would refuse
 	// (WorkerManager.applierAdmitted). Nil, in the CLI and in tests that build a worker by hand,
 	// admits every GitTarget.
@@ -1269,6 +1274,15 @@ type branchWorkerEventLoop struct {
 	// until an apply of them succeeds or fails (merged_objects.go).
 	mergedObjects map[versionKey]mergedObject
 	mergedSeq     uint64
+	// followed is what the cluster has, and what Git had of it too, of each object of a folder that folder-apply
+	// applies (cluster_versions.go). baselines are the collections whose objects had a snapshot in Git since their
+	// GitTarget named its claim, and baselineAsked the GitTargets that were asked for one.
+	followed      map[versionKey]*followedObject
+	baselines     map[itypes.ResourceReference]map[itypes.CollectionKey]bool
+	baselineAsked map[itypes.ResourceReference]bool
+	// pushHeld says that a push to Git waits for folder-apply to apply what somebody else pushed (applier_push.go), and
+	// stopping that nothing waits any more.
+	pushHeld, stopping bool
 	// savesWaiting are the CommitRequests that wait for a running apply to end, in order
 	// (registerWaitingSaves).
 	savesWaiting []*AttachCommitRequest
@@ -1478,6 +1492,11 @@ func (l *branchWorkerEventLoop) appendLiveEvent(event Event) {
 		// Closes the windows the write cannot sit beside first, its own group's window among them when
 		// it names another key or carries another message (window_admission.go).
 		window, proven := l.admitWrite(event)
+		// After the windows it closed: each of them writes the version before this one.
+		if l.follows(event) {
+			l.edited(event)
+			event.Whole, event.sized = nil, false // the window keeps what Git gets
+		}
 		l.bringWhatIsMissing(&event)
 		opened, named := false, false
 		if window == nil {
@@ -1607,12 +1626,17 @@ func (l *branchWorkerEventLoop) nameWindow(window *openWindow, event Event) bool
 func (l *branchWorkerEventLoop) mirrors(event *Event) bool {
 	if l.ownedElsewhere(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String(),
 		event.AppliedBy) {
+		delete(l.followed, versionKeyOf(*event))
 		return false
 	}
 	if l.takeReported(*event) {
 		return false
 	}
-	if l.judgeAuthor(*event) {
+	if l.follows(*event) {
+		if l.notAnEdit(*event) {
+			return false
+		}
+	} else if event.VersionOnly || l.judgeAuthor(*event) {
 		return false
 	}
 	if event.Operation == string(itypes.OperationCreate) {
@@ -1658,7 +1682,7 @@ func (l *branchWorkerEventLoop) handleShutdown() {
 	}
 	l.finalizeOpenWindowWithReason(windowFinalizeReasonShutdown)
 	// Nothing follows the applies any more: what they hold back goes out with the rest.
-	l.hold = nil
+	l.hold, l.stopping = nil, true
 	if len(l.pendingWrites) > 0 {
 		// Shutdown bypasses the cooldown and the retry: pending work needs to land before the
 		// worker exits, even if a push was just sent. The push commits what was just decided.
@@ -1783,6 +1807,7 @@ func (l *branchWorkerEventLoop) finalizeWindow(window *openWindow, reason window
 	l.closeChangeWindow(window)
 	l.rememberFiledWindowClosed(window, reason)
 	events := window.orderedEvents()
+	l.fill(events, 0)
 	windowAuthor := window.Author
 	targetName, targetNamespace := window.GitTarget, window.GitTargetNamespace
 	windowTarget := targetNamespace + "/" + targetName
@@ -1941,7 +1966,8 @@ func (l *branchWorkerEventLoop) maybeSchedulePush() {
 	if len(l.pendingWrites) == 0 || l.awaitingRetry() {
 		return
 	}
-	if l.lastPushAt.IsZero() || (l.flushing && l.pendingUpTo(l.flushMark)) {
+	if l.lastPushAt.IsZero() || (l.flushing && l.pendingUpTo(l.flushMark)) ||
+		slices.ContainsFunc(l.pendingWrites, func(write PendingWrite) bool { return write.putsBack }) {
 		// An apply waits for this publication: it is made at once, cooldown or not.
 		l.pushPending()
 		return
@@ -1999,6 +2025,9 @@ func (l *branchWorkerEventLoop) pushPending() {
 		l.stopPushTimer()
 		return
 	}
+	if l.holdForApply() {
+		return
+	}
 
 	// Commit any decided write that is not committed yet, and rebuild when a reset discarded the
 	// local commits behind the others: pushing then would find the branch already at the remote
@@ -2014,12 +2043,23 @@ func (l *branchWorkerEventLoop) pushPending() {
 		return
 	}
 
+	// Committing can have fetched a commit that somebody else pushed.
+	if l.holdForApply() {
+		return
+	}
+	before := l.w.inbox.lastTip()
+	l.w.applyFirst = l.mayAskFirst()
 	err := l.w.pushPendingCommits(l.pendingWrites)
 	// A rejected push replays the writes onto the moved remote, and the new tree can refuse some of
 	// them. Those were not pushed and never will be, whatever the push did with the rest: they stop
 	// being pending now, and are settled once the pending writes describe the push's outcome,
 	// because settling one can decide more work.
 	refused := l.takeReplayRefusals()
+	if errors.Is(err, errPushWaits) {
+		l.holdForApply()
+		l.settleReplayRefusals(refused)
+		return
+	}
 	if err != nil {
 		// Leave pendingWrites in place; do NOT advance lastPushAt — the
 		// design specifies lastPushAt only advances on a successful push. A
@@ -2034,6 +2074,10 @@ func (l *branchWorkerEventLoop) pushPending() {
 	l.resolvePushedCommitRequests()
 	l.recordPushedWindows()
 	l.notePublishedMerges()
+	for i := range l.pendingWrites {
+		l.reachedGit(&l.pendingWrites[i])
+	}
+	l.ownPushApplied(before)
 
 	l.pendingWrites = nil
 	l.pendingWritesBytes = 0
@@ -2041,6 +2085,18 @@ func (l *branchWorkerEventLoop) pushPending() {
 	l.stopPushTimer()
 	l.endOutage()
 	l.settleReplayRefusals(refused)
+}
+
+// holdForApply reports whether the pending writes wait for folder-apply to apply what somebody pushed, and then has the
+// loop ask for that.
+func (l *branchWorkerEventLoop) holdForApply() bool {
+	if !l.pushWaits(time.Now()) {
+		return false
+	}
+	l.pushHeld = true
+	l.stopPushTimer()
+	l.w.wakeApplier()
+	return true
 }
 
 // publicationFailed keeps the writes for the next attempt, which it schedules: see retry.go.
@@ -2355,6 +2411,9 @@ func (w *BranchWorker) pushPendingCommits(pendingWrites []PendingWrite) error {
 	// to runPushCycle later cannot forget to record, and cannot record twice.
 	started := time.Now()
 	err := w.runPushCycle(pendingWrites)
+	if errors.Is(err, errPushWaits) {
+		return err // the cycle goes on after the apply
+	}
 	outcome := pushOutcomePushed
 	if err != nil {
 		outcome = pushOutcomeFailed
@@ -2476,6 +2535,9 @@ func (w *BranchWorker) afterFailedPush(
 	w.recordFetch(fetchReasonContention)
 	if err := w.replayOntoRemote(ctx, repo, pendingWrites, auth); err != nil {
 		return false, err
+	}
+	if w.applyFirst && w.inbox.foreignPending() {
+		return false, errPushWaits
 	}
 	return true, nil
 }
@@ -2819,7 +2881,7 @@ func estimateObjectSize(ev *Event) int64 {
 		return 0
 	}
 	if b, err := sanitize.MarshalToOrderedYAML(ev.Object); err == nil {
-		return int64(len(b))
+		return int64(len(b) + len(ev.Whole))
 	}
 	return 0
 }

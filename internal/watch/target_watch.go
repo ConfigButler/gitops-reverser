@@ -832,7 +832,7 @@ func (m *Manager) pumpTargetWatchSession(
 	replayStarted time.Time,
 	start *git.ApplyState,
 ) error {
-	replay := replaySnapshot{start: start}
+	replay := replaySnapshot{start: start, whole: m.followsWholeObjects(ctx, gitDest)}
 	for {
 		select {
 		case <-ctx.Done():
@@ -958,7 +958,7 @@ func (m *Manager) targetWatchListAndStream(
 		)
 		return fmt.Errorf("list target watch snapshot %s/%q: %w", stream.key.GVR.String(), stream.key.Namespace, err)
 	}
-	snapshot := snapshotFromList(stream.key.GVR, list)
+	snapshot := snapshotFromList(stream.key.GVR, list, m.followsWholeObjects(ctx, gitDest))
 	snapshot.start = start
 	resourceVersion := list.GetResourceVersion()
 	if err := m.enqueueReplayResync(ctx, log, gitDest, stream, snapshot, resourceVersion); err != nil {
@@ -1013,7 +1013,7 @@ func (m *Manager) handleTargetWatchSessionEvent(
 		return true, err
 	}
 	stream.markReplayed()
-	*replay = replaySnapshot{start: replay.start}
+	*replay = replaySnapshot{start: replay.start, whole: replay.whole}
 	m.markTargetStreamState(
 		gitDest,
 		stream.key.Collection(),
@@ -1262,6 +1262,7 @@ func (m *Manager) routeLiveTargetWatchEvent(
 		// Carry the source cluster so the git writer resolves this document's GVK->GVR
 		// against the cluster it was watched on, never a union of all clusters.
 		event.SourceCluster = m.clusterIDForGitTarget(gitDest)
+		event.Whole = m.wholeObject(ctx, gitDest, op, u)
 		// Drop an UPDATE that changes no desired state before attribution and admission: see
 		// desiredStateChangeFilter. Its baseline changes only below, once the worker took the event.
 		change, unchanged := stream.changes.check(u, &event, op)
@@ -1333,6 +1334,9 @@ func (m *Manager) attachAuthor(
 	u *unstructured.Unstructured,
 	gitDest types.ResourceReference,
 ) {
+	if event.VersionOnly {
+		return // it is no edit, so nobody has to be named
+	}
 	// A nil resolver is configured-author mode: nothing is attempted, and the event's zero
 	// Attribution is already AttributionNotAttempted — the constant is the empty string so that
 	// this early return needs no stamp. Do not "fix" this by giving the constant a name-shaped

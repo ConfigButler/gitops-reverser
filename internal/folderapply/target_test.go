@@ -134,7 +134,7 @@ func TestProcess_AppliesToTheClusterOfItsKubeConfig(t *testing.T) {
 	var cm corev1.ConfigMap
 	require.NoError(t, remote.Get(ctx, types.NamespacedName{Namespace: "shop", Name: "web"}, &cm),
 		"in spec.targetNamespace, whatever its file says")
-	require.Contains(t, run.Written, protocol.Write{UID: string(cm.UID), Version: cm.ResourceVersion})
+	require.Contains(t, run.Written, writeOf("ConfigMap", &cm))
 	require.Len(t, run.Written, 4)
 
 	// The same again writes nothing: every object was read where it is, the cluster-scoped ones too, which kustomize

@@ -61,6 +61,7 @@ func TestMain(m *testing.M) {
 
 	// Run all tests
 	code := m.Run()
+	_ = thingServerStops()
 	_ = os.RemoveAll(root)
 	os.Exit(code)
 }

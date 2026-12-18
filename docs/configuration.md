@@ -2152,9 +2152,9 @@ mirrors what it finds, so the part of the commit that had not been applied yet c
   is [made again first](../cmd/folder-apply/README.md#what-is-sent).
 - **One object the API server refuses keeps the others from being written.** Each stage starts with a dry run
   of all its objects. The stages are those of Flux: definitions, then classes, then the rest.
-- **A field that leaves Git leaves the cluster.** Each apply takes over the fields `kubectl` set on
-  an object, so a field somebody added with `kubectl edit` and a
-  commit then dropped is removed. The fields of any other manager stay, unless the installation names it
+- **A field that leaves Git leaves the cluster,** also one that somebody added with `kubectl edit` and a commit then
+  dropped. An object that is [written whole](spec/merge-edits-by-field.md#what-folder-apply-can-still-write-over) has the
+  fields that `kubectl` set taken over first. The fields of any other manager stay, unless the installation names it
   in `folderApply.overrideManagers`. What was set through the `scale` subresource always stays, so
   `replicas` can be handed to an autoscaler by removing it from Git. Flux does the same.
 - **An object annotated `configbutler.ai/reconcile: disabled` is left as it is**: neither written nor
@@ -2301,7 +2301,7 @@ for a `Kustomization` and an `Application`.
 | --- | --- | --- |
 | `ForeignCommit` | The branch gained a commit GitOps Reverser did not push. The pending writes are replayed onto it and pushed first, so the request names that pushed commit | Every applier declared on the branch, once per applier |
 | `Refusal` | An eligible refused edit, with `spec.onRefusal: Reapply` | This target's applier |
-| `Repair` | An apply reverted an API edit made after the flush; Git kept the edit | That applier |
+| `Repair` | An apply by Flux or Argo CD reverted an API edit made after the flush; Git kept the edit | That applier |
 | `CatchUp` | To adopt: the API created an object in the folder, or a resync added an object to Git. To converge: once when the operator starts, once when a `GitTarget` first names the applier claim, and once the applier claim's `catchUpAfter` has passed since a push of GitOps Reverser's own | To adopt, that folder's applier; to converge, every applier declared on the branch at start, the newly named one, or the one left behind |
 
 An API edit asks for no apply, and neither does a push of GitOps Reverser's own, at once: the cluster

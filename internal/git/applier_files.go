@@ -3,6 +3,7 @@
 package git
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,8 +30,15 @@ type RequestFiles struct {
 	// Path is the folder the files were read for, and Ignore what was left out of it: the applier's, as its
 	// claim last read them.
 	Path, Ignore string
+	// TargetNamespace is the applier's, as its claim last read it.
+	TargetNamespace string
 	// Files holds each file's content, by slash path from the repository root.
 	Files map[string][]byte
+	// Before, Known, Unfinished and Reapply are the request's (protocol.Request, applier_push.go).
+	Before     map[string][]byte
+	Known      []json.RawMessage
+	Unfinished []protocol.Unfinished
+	Reapply    []protocol.ObjectRef
 	// Err says why the files could not be read: the request is not sent, and the attempt is tried
 	// again.
 	Err error
@@ -41,10 +49,13 @@ type RequestFiles struct {
 var errFolderNotPublished = errors.New("the FolderApplyClaim has not read the folder its FolderApplier " +
 	"applies yet")
 
+// ErrRequestTooLarge is a folder that a FolderApplier cannot be asked to apply, however often it is tried.
+var ErrRequestTooLarge = errors.New("the folder is too large")
+
 // requestFolder is what an applier that builds from the request applies: the folder, "" for the root of the
-// repository, and the files it leaves out (spec.ignore).
+// repository, the files it leaves out (spec.ignore), and the namespace it puts every object in (spec.targetNamespace).
 type requestFolder struct {
-	path, ignore string
+	path, ignore, targetNamespace string
 }
 
 // requestFolderOf is the folder a claim's applier applies, as the claim last read it: nil while it has not, and
@@ -64,25 +75,13 @@ func (w *BranchWorker) requestFolderOf(claim v1alpha3.ApplierClaim) *requestFold
 		return nil
 	}
 	folder.ignore = depgraph.DeclaredIgnore(declaration)
+	folder.targetNamespace = depgraph.DeclaredTargetNamespace(declaration)
 	return folder
 }
 
 // cleanFolder is a folder as a slash path from the repository root, "" for the root.
 func cleanFolder(dir string) string {
 	return strings.Trim(path.Clean("/"+dir), "/")
-}
-
-// requestFiles reads the files a request to the applier carries, from commit: nil for an applier
-// that does not build from the request.
-func (l *branchWorkerEventLoop) requestFiles(state *applierState, commit string) *RequestFiles {
-	if state.reports == nil {
-		return nil
-	}
-	if state.folder == nil {
-		return &RequestFiles{Err: errFolderNotPublished}
-	}
-	files, err := l.w.sourceFiles(commit, *state.folder)
-	return &RequestFiles{Path: state.folder.path, Ignore: state.folder.ignore, Files: files, Err: err}
 }
 
 // sourceFiles are the files folder is built from at commit, with their content: none for a folder that holds nothing to
@@ -186,7 +185,7 @@ func (b *budgetedReader) add(p string, f *object.File) error {
 	}
 	b.used += f.Size
 	if b.used > b.limit {
-		return fmt.Errorf("the files of the build hold more than %d bytes", b.limit)
+		return fmt.Errorf("%w: the files of the build hold more than %d bytes", ErrRequestTooLarge, b.limit)
 	}
 	r, err := f.Reader()
 	if err != nil {

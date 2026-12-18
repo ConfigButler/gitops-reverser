@@ -5,6 +5,7 @@ package folderapply
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -88,16 +89,23 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 	for i, obj := range stage {
 		todo[i] = &pending{obj: obj}
 	}
+	var refused refusals
 	err := r.timed(stepDryRun, func() error {
 		return each(todo, r.cfg.Concurrency, func(p *pending) error {
 			var err error
-			if p.changes, err = rec.dryRun(ctx, p.obj); err != nil {
-				return fmt.Errorf("%s dry run failed: %w", refOf(p.obj), err)
+			if p.changes, err = rec.dryRun(ctx, p.obj); err == nil {
+				return nil
 			}
-			return nil
+			rec.refusedPush(ctx, p.obj, err)
+			failed := fmt.Errorf("%s dry run failed: %w", refOf(p.obj), err)
+			if refusesContent(err) {
+				refused.add(failed) // the others are asked about all the same: whoever corrects this sees all of it
+				return nil
+			}
+			return failed
 		})
 	})
-	if err != nil {
+	if err = errors.Join(refused.err(), err); err != nil {
 		return err
 	}
 	managers := takenManagers(r.cfg.OverrideManagers)
@@ -106,12 +114,30 @@ func (r *run) applyStage(ctx context.Context, rec *recorder, stage []*unstructur
 			err := rec.applyPending(ctx, p, managers)
 			rec.count(p.obj, err)
 			if err != nil {
+				rec.refusedPush(ctx, p.obj, err)
 				return fmt.Errorf("%s apply failed: %w", refOf(p.obj), err)
 			}
 			rec.settled(p.obj)
 			return nil
 		})
 	})
+}
+
+// refusals are the objects of a stage that the API server refused, in the order of their names.
+type refusals struct {
+	mu   sync.Mutex
+	errs []error
+}
+
+func (r *refusals) add(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errs = append(r.errs, err)
+}
+
+func (r *refusals) err() error {
+	slices.SortFunc(r.errs, func(a, b error) int { return cmp.Compare(a.Error(), b.Error()) })
+	return errors.Join(r.errs...)
 }
 
 // pending is an object of a stage, and whether its dry run says a write would change it.
@@ -135,6 +161,9 @@ func (r *recorder) applyPending(ctx context.Context, p *pending, managers []ssa.
 		if err := r.write(ctx, p.obj); err != nil {
 			return err
 		}
+	}
+	if err := r.agree(ctx, p.obj); err != nil {
+		return err
 	}
 	// Also after a write: an edit since the dry run can have left nothing to write.
 	r.keep(p.obj)

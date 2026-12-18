@@ -143,6 +143,9 @@ type DesiredResource struct {
 	// observed no live object leaves them empty.
 	UID             string
 	ResourceVersion string
+	// Whole is the live version with what Object leaves out, as JSON. The planner does not read it, and only a
+	// producer whose reader needs it fills it in.
+	Whole []byte
 }
 
 // SweepMode decides whether the Git-only mark-and-sweep may turn an unmatched managed

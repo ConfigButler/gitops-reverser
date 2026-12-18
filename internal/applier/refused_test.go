@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/ConfigButler/gitops-reverser/internal/folderapply/protocol"
 	"github.com/ConfigButler/gitops-reverser/internal/git"
 )
 
@@ -69,24 +68,6 @@ func TestRefusedByFlux(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRefusedByRunOfFolderApply(t *testing.T) {
-	reason := "apps/v1/Deployment/shop/web dry run failed: Deployment.apps \"web\" is invalid: spec.replicas: must be 0 or more\n" +
-		"v1/Namespace//shop dry run failed: denied"
-	run := protocol.Run{
-		Operation: protocol.Operation{Phase: protocol.PhaseFailed, Cause: protocol.CauseWriteRefused, Reason: reason},
-	}
-
-	progress := runProgress(run)
-	assert.Equal(t, git.ApplyFailed, progress.Outcome)
-	assert.Equal(t, []string{"Deployment/shop/web", "Namespace//shop"}, refusedNames(progress.Refused))
-	assert.Equal(t, `Deployment.apps "web" is invalid: spec.replicas: must be 0 or more`, progress.Refused[0].Reason)
-	assert.Equal(t, "apps", progress.Refused[0].Group)
-	assert.Empty(t, progress.Refused[1].Group, "the core group")
-
-	run.Cause = protocol.CauseNoAnswer
-	assert.Empty(t, runProgress(run).Refused, "an API server that did not answer refused nothing")
 }
 
 func TestRefusedByArgoCD(t *testing.T) {

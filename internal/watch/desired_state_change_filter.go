@@ -33,12 +33,19 @@ import (
 //
 // A missing baseline and content that cannot be hashed both pass: never drop a change that cannot
 // be proven a no-op.
+//
+// For a GitTarget whose folder folder-apply applies, an UPDATE of something else that is no status, such as the
+// reclaimPolicy of a StorageClass, passes as a version (git.Event.VersionOnly): a push is merged into what the cluster
+// had, and the worker has to know all of that. The baseline then holds the hash of the whole object too.
 type desiredStateChangeFilter struct {
-	baselines map[k8stypes.UID]string
+	baselines map[k8stypes.UID]baseline
 }
 
+// baseline is the hash of the desired state of an object, and that of the whole object when the worker follows it.
+type baseline struct{ desired, whole string }
+
 func newDesiredStateChangeFilter() *desiredStateChangeFilter {
-	return &desiredStateChangeFilter{baselines: map[k8stypes.UID]string{}}
+	return &desiredStateChangeFilter{baselines: map[k8stypes.UID]baseline{}}
 }
 
 // desiredStateChange is one live event's verdict, taken before it is routed and recorded only
@@ -46,7 +53,7 @@ func newDesiredStateChangeFilter() *desiredStateChangeFilter {
 type desiredStateChange struct {
 	uid    k8stypes.UID
 	remove bool
-	hash   string
+	hash   baseline
 	hashed bool
 }
 
@@ -63,12 +70,16 @@ func (f *desiredStateChangeFilter) check(
 		change.remove = true
 		return change, false
 	}
-	change.hash, change.hashed = desiredStateHash(event.Object, u)
+	change.hash, change.hashed = baselineOf(event.Object, u, event.Whole != nil)
 	if f == nil || !change.hashed || change.uid == "" {
 		return change, false
 	}
-	baseline, ok := f.baselines[change.uid]
-	return change, op == string(types.OperationUpdate) && ok && baseline == change.hash
+	held, ok := f.baselines[change.uid]
+	if op != string(types.OperationUpdate) || !ok || held.desired != change.hash.desired {
+		return change, false
+	}
+	event.VersionOnly = held.whole != change.hash.whole && change.hash.whole != ""
+	return change, !event.VersionOnly
 }
 
 // accept records what the worker just accepted: a DELETE clears the object's baseline, so a
@@ -88,14 +99,25 @@ func (f *desiredStateChangeFilter) accept(change desiredStateChange) {
 
 // adopt replaces every baseline with an accepted snapshot's. An object the snapshot does not hold
 // loses its baseline with it.
-func (f *desiredStateChangeFilter) adopt(baselines map[k8stypes.UID]string) {
+func (f *desiredStateChangeFilter) adopt(baselines map[k8stypes.UID]baseline) {
 	if f == nil {
 		return
 	}
 	if baselines == nil {
-		baselines = map[k8stypes.UID]string{}
+		baselines = map[k8stypes.UID]baseline{}
 	}
 	f.baselines = baselines
+}
+
+// baselineOf is the baseline of an observed object, u: obj is it sanitized, and whole says the worker follows all of it.
+func baselineOf(obj, u *unstructured.Unstructured, whole bool) (baseline, bool) {
+	desired, hashed := desiredStateHash(obj, u)
+	b := baseline{desired: desired}
+	if whole {
+		sum := sha256.Sum256(git.WholeObject(u, "resourceVersion", "generation")) // which every write changes
+		b.whole = string(sum[:])
+	}
+	return b, hashed
 }
 
 // desiredStateHash hashes a sanitized object, the content Git holds for it, with the change
@@ -135,7 +157,9 @@ func desiredStateHash(obj, raw *unstructured.Unstructured) (string, bool) {
 // is discarded with both.
 type replaySnapshot struct {
 	desired   []manifestanalyzer.DesiredResource
-	baselines map[k8stypes.UID]string
+	baselines map[k8stypes.UID]baseline
+	// whole says the worker needs the whole objects (Manager.followsWholeObjects).
+	whole bool
 	// held is each object's resourceVersion by UID, for the stream's progress to adopt with the
 	// baselines: what a barrier compares its list with (streamProgress.await).
 	held map[k8stypes.UID]uint64
@@ -159,6 +183,9 @@ func (r *replaySnapshot) add(gvr schema.GroupVersionResource, u *unstructured.Un
 	if !ok {
 		return
 	}
+	if r.whole {
+		desired.Whole = git.WholeObject(u)
+	}
 	r.desired = append(r.desired, desired)
 	if owner := git.AppliedByOf(u); !owner.IsZero() {
 		if r.owners == nil {
@@ -167,9 +194,9 @@ func (r *replaySnapshot) add(gvr schema.GroupVersionResource, u *unstructured.Un
 		r.owners[desired.Resource] = owner
 	}
 	if r.baselines == nil {
-		r.baselines = map[k8stypes.UID]string{}
+		r.baselines = map[k8stypes.UID]baseline{}
 	}
-	if hash, hashed := desiredStateHash(desired.Object, u); hashed && u.GetUID() != "" {
+	if hash, hashed := baselineOf(desired.Object, u, r.whole); hashed && u.GetUID() != "" {
 		r.baselines[u.GetUID()] = hash
 	}
 	if u.GetUID() != "" {
@@ -180,9 +207,9 @@ func (r *replaySnapshot) add(gvr schema.GroupVersionResource, u *unstructured.Un
 	}
 }
 
-// snapshotFromList folds a LIST fallback's items exactly as a replay folds its events.
-func snapshotFromList(gvr schema.GroupVersionResource, list *unstructured.UnstructuredList) replaySnapshot {
-	var snapshot replaySnapshot
+// snapshotFromList folds a LIST fallback's items exactly as a replay folds its events. whole is replaySnapshot's.
+func snapshotFromList(gvr schema.GroupVersionResource, list *unstructured.UnstructuredList, whole bool) replaySnapshot {
+	snapshot := replaySnapshot{whole: whole}
 	if list == nil {
 		return snapshot
 	}

@@ -1,0 +1,10 @@
+# A push takes a file away, and the object stays since Alice edited it. Before Git has it again somebody pushes a new file,
+# and Alice takes a field away. The new file is compared with the old one, so her edit stays.
+#
+# breaks: an apply writes over no edit that Git does not have
+push heard two:a=v33,d=v14
+push heard three:-
+apply
+push three:a=v12,b=v31,c=v3,d=v23
+apply during=edit:alice:three:d=v39
+edit alice three c=

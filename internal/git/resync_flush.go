@@ -127,7 +127,7 @@ func estimateDesiredSize(desired []manifestanalyzer.DesiredResource) int64 {
 			continue
 		}
 		if b, err := sanitize.MarshalToOrderedYAML(dr.Object); err == nil {
-			total += int64(len(b))
+			total += int64(len(b) + len(dr.Whole))
 		}
 	}
 	return total
@@ -236,8 +236,8 @@ func commitResync(
 	if err != nil {
 		return err
 	}
-	if len(pendingWrite.fallBack) > 0 {
-		// It says what was taken out of Git, which no template knows of (merged_objects.go).
+	if pendingWrite.CommitMessage != "" {
+		// It says what was put back in Git, which no template knows of (applier_push.go, merged_objects.go).
 		rendered = pendingWrite.CommitMessage
 	}
 	committed := *pendingWrite
@@ -436,7 +436,11 @@ func (w *BranchWorker) applyResyncActionsToWorktree(
 	if err := batch.checkFallBack(pendingWrite); err != nil {
 		return ResyncStats{}, false, err
 	}
-	stats, err := batch.applyResyncActions(ctx, actions, target.PruneMode)
+	sweeps := target.PruneMode
+	if pendingWrite.putsBack {
+		sweeps = v1alpha3.PruneAlways // what it takes out was pushed, and is no object that left the cluster
+	}
+	stats, err := batch.applyResyncActions(ctx, actions, sweeps)
 	if err != nil {
 		return ResyncStats{}, false, err
 	}

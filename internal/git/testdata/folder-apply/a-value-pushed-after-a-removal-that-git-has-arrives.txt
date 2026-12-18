@@ -1,0 +1,12 @@
+# Alice takes a field away while folder-apply runs, and a push takes the same field away. The next push brings it back, and
+# is newer than both.
+#
+# breaks: an apply writes over no edit that Git does not have
+push heard one:a=v11,b=v2,c=v3
+push two:a=v1,b=v12
+settle
+push heard two:a=v1,b=v20
+push two:a=v24
+apply during=edit:alice:two:b=
+push heard one:a=v11,b=v2,c=v3
+push two:a=v24,b=v27

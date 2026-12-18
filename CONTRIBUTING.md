@@ -92,6 +92,55 @@ If fuzzing finds a crash, Go writes the reproducer under
 regression case, replayed by `task test` thereafter. See
 [`docs/finished/dynamic-analysis-fuzzing-plan.md`](docs/finished/dynamic-analysis-fuzzing-plan.md).
 
+## Random models of the branch worker
+
+Edits, pushes and applies can come in any order, and most orders are ones nobody thinks of. So
+[`internal/git/folder_apply_model_test.go`](internal/git/folder_apply_model_test.go) plays random sequences of them against
+the branch worker with folder-apply, and checks every step against rules that share no code with it: no edit is written
+over, no push is lost, nobody's edit is in somebody else's commit, and in the end Git and the cluster hold the same. One
+random sequence is a *seed*. [`internal/git/window_model_test.go`](internal/git/window_model_test.go) does the same for
+commit windows.
+
+`task test` runs a few seeds of each model. After a change of how the worker commits, pushes or asks for an apply, run
+more:
+
+```bash
+task test-model-search                        # 400 seeds of the folder-apply model, about 2 minutes
+task test-model-search FIRST=401 LAST=3000    # others, about 10 minutes; it says how far it is
+task test-model-search MODEL=KeyedChanges     # another model
+task test-model-replay SEED=184               # what happens in one seed, up to the failure
+task test-model-replay SEED=184 WORKER_LOG=1  # the same, with the log of the worker
+```
+
+**Keep a failure as a scenario.** A seed stands for another sequence as soon as the model changes. A scenario does
+not: it is a short text file that says what happens, step by step. This makes one of a seed, and takes out every step
+that does not matter, which takes about half a minute:
+
+```bash
+task test-model-shrink FROM=85 TO=internal/git/testdata/folder-apply/what-happens.txt
+```
+
+```text
+# Bob's edit is lost with the watch, and Alice edits the same object next.
+push heard one:a=v1,c=v3,d=auto two:a=v1,d=v11
+edit bob one a=v15
+apply forbid=two late
+snapshot
+edit alice one c=
+```
+
+Name the file after what happens, and say it in a comment at the top. `task test` plays every scenario in
+[`internal/git/testdata/folder-apply`](internal/git/testdata/folder-apply) from then on, on a fake cluster and with
+the real folder-apply on a real API server. You can also write one by hand:
+[`folder_apply_steps_test.go`](internal/git/folder_apply_steps_test.go) lists the steps. A failure is a bug in the
+worker or in the model, so find out which first.
+
+To see whether the tests notice a mistake, make one on purpose. This does not change your checkout:
+
+```bash
+hack/test-mutant.sh <file> '<old text>' '<new text>' <package> [test regexp]
+```
+
 ## E2E tests
 
 ```bash

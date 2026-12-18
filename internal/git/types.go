@@ -462,6 +462,11 @@ type PendingWrite struct {
 	replacedByFallBack map[string]string
 	// unwrittenSeq is the loop's unwrittenSeq when a snapshot was decided (snapshotWritten).
 	unwrittenSeq uint64
+	// refilled says that the write is of objects that folder-apply applies: the loop has its events hold what they write
+	// each time that changes (cluster_versions.go).
+	refilled bool
+	// putsBack says the write puts objects back as Git had them before a push (applier_push.go).
+	putsBack bool
 	// resyncActions is what a resync decided on its tree: the upserts that changed it and the
 	// documents its sweep removed. Nil until decided. See actionsDecided.
 	resyncActions *resyncActions
@@ -645,6 +650,10 @@ type ResyncRequest struct {
 	// the worker never blocks delivering it.
 	Result chan ResyncResult
 
+	// replaceable says that folder-apply applies the GitTarget and that the snapshot is no baseline: when somebody
+	// pushes before it is published, a fresh one replaces it (dropOvertaken).
+	replaceable bool
+
 	// payloadBytes is the snapshot's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64
 	sized        bool
@@ -746,6 +755,13 @@ type Event struct {
 	// Object is the sanitized Kubernetes object. It is set for a resource mutation; a control or
 	// DELETE event may carry none.
 	Object *unstructured.Unstructured
+
+	// Whole is the object as the cluster has it, as JSON (WholeObject): set for a GitTarget whose folder folder-apply
+	// applies, since Object leaves out what Git never holds (cluster_versions.go). Nil for any other, and for a DELETE.
+	Whole []byte
+	// VersionOnly says that Object is as it was: only what Git never holds changed. Such an event is no edit, and
+	// reaches no commit window.
+	VersionOnly bool
 
 	// Identifier contains resource identification information.
 	Identifier types.ResourceIdentifier
@@ -855,6 +871,9 @@ type Event struct {
 	// edits are what the event's edits changed, for an object that is written by field; empty for one that is
 	// written whole. Object is the last version either way. Stamped by the branch worker (object_edit.go).
 	edits []objectEdit
+	// overtaken says that folder-apply deleted the object since, for a push that took its file away: there is nothing
+	// left to write. Stamped by the branch worker (cluster_versions.go).
+	overtaken bool
 
 	// payloadBytes is the object's estimated serialized size once sized is set. See payloadSize.
 	payloadBytes int64

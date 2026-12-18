@@ -92,6 +92,7 @@ import (
 //
 // WINDOW_MODEL_SEEDS and WINDOW_MODEL_STEPS raise the search; a failure names its seed, and
 // WINDOW_MODEL_SEED replays one. WINDOW_MODEL_LOGS prints the worker's log with a failure.
+// `task test-model-search` runs many seeds in parallel, and `task test-model-replay` prints one (CONTRIBUTING.md).
 
 const (
 	// modelIdle and modelMax are the commit window the GitTarget declares none of, so the loop's default.

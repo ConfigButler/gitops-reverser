@@ -55,6 +55,9 @@ type writeOrigin struct {
 	answered bool
 }
 
+// replaceable reports whether the write is a snapshot that a fresh one may replace.
+func (o writeOrigin) replaceable() bool { return o.resync != nil && o.resync.replaceable }
+
 // errAdmissionClosed answers a resync refused at admission. It is ErrFinalizeQueueFull to every
 // caller: the work was not accepted, and the producer that sent it keeps it.
 var errAdmissionClosed = fmt.Errorf(
@@ -84,11 +87,12 @@ func retainedCharge(pendingWrite *PendingWrite) int64 {
 // A request riding it is held from here on, so the controller never fails a save whose write can
 // still land. Committing it is advance's job, at the end of the wake.
 func (l *branchWorkerEventLoop) decide(pendingWrite PendingWrite) {
-	if pendingWrite.Kind != PendingWriteResync {
-		pendingWrite.decidedOn, pendingWrite.decidedResets = l.decisionView(), l.w.checkoutResets.Load()
-	}
 	l.decisions++
 	pendingWrite.decision = l.decisions
+	pendingWrite.refilled = l.cut(&pendingWrite)
+	if !pendingWrite.refilled && pendingWrite.Kind != PendingWriteResync { // an edit by field is one on any tree
+		pendingWrite.decidedOn, pendingWrite.decidedResets = l.decisionView(), l.w.checkoutResets.Load()
+	}
 	pendingWrite.charge = retainedCharge(&pendingWrite)
 	pendingWrite.decidedAt = l.w.now()
 	l.pendingWrites = append(l.pendingWrites, pendingWrite)
@@ -177,6 +181,8 @@ func (l *branchWorkerEventLoop) commitDecided() {
 // committed yet, including any that settling one decides. It returns the error that stopped it when
 // the remote could not be reached; the writes it could not commit stay pending.
 func (l *branchWorkerEventLoop) materialize() error {
+	// Read once: the commit of an earlier write can be what fetches the commit that overtakes a later one.
+	tipBefore := l.w.inbox.lastTip()
 	for {
 		i := l.materializedPrefix()
 		// A resync judges its snapshot against the newest remote tree, so it fetches first whatever
@@ -185,7 +191,6 @@ func (l *branchWorkerEventLoop) materialize() error {
 		if i < len(l.pendingWrites) && l.pendingWrites[i].Kind == PendingWriteResync {
 			refetch = fetchReasonForcedRecheck
 		}
-		tipBefore := l.w.inbox.lastTip()
 		if err := l.materializePrefix(refetch); err != nil {
 			l.replyToDeferredResyncs(err)
 			l.w.recordMaterializationFailure(err)
@@ -221,24 +226,35 @@ func (l *branchWorkerEventLoop) materialize() error {
 	}
 }
 
-// discardIfFetchFoundForeign discards the resync at i when the fetch it was planned behind found a
+// discardIfFetchFoundForeign discards the resync at i when a fetch since the writes were last materialized found a
 // commit the worker did not push: the cluster does not run it yet, and it holds what the snapshot is
 // about to be judged against (docs/design/applier-echoes.md, F3). tipBefore is the tip observed before
-// that fetch. The resync is decided and not committed, so nothing is committed on it.
+// them. The resync is decided and not committed, so nothing is committed on it.
 func (l *branchWorkerEventLoop) discardIfFetchFoundForeign(i int, tipBefore string) bool {
 	req := l.pendingWrites[i].origin.resync
 	if req == nil || l.w.inbox.lastTip() == tipBefore || !l.w.inbox.foreignPending() || !l.snapshotsWait(req) {
 		return false
 	}
-	answered := l.pendingWrites[i].origin.answered
-	l.removeAt(i)
-	if answered {
-		// Its caller heard already that the remote held it back; it is only asked for again.
+	l.discardDecided(i)
+	return true
+}
+
+// discardDecided takes the resync at i out of the pending writes, and has a fresh snapshot asked for.
+func (l *branchWorkerEventLoop) discardDecided(i int) {
+	edits := l.editsOfSnapshot(&l.pendingWrites[i])
+	write := l.removeAt(i)
+	if edits != nil {
+		l.pendingWrites = slices.Insert(l.pendingWrites, i, *edits)
+		l.pendingWritesBytes += edits.charge
+		l.refill()
+	}
+	req := write.origin.resync
+	if write.origin.answered || write.committedOnce {
+		// Its caller was answered already; it is only asked for again.
 		req = &ResyncRequest{GitTargetName: req.GitTargetName, GitTargetNamespace: req.GitTargetNamespace,
 			Scope: req.Scope}
 	}
 	l.discardSnapshot(req, snapshotForeignFetch)
-	return true
 }
 
 // materializePrefix rebuilds the writes committed before when the checkout is behind them: a write
@@ -328,6 +344,7 @@ func (l *branchWorkerEventLoop) removeAt(i int) PendingWrite {
 	pendingWrite := l.pendingWrites[i]
 	l.pendingWrites = slices.Delete(l.pendingWrites, i, i+1)
 	l.pendingWritesBytes -= pendingWrite.charge
+	l.removed(&pendingWrite)
 	return pendingWrite
 }
 
@@ -368,6 +385,7 @@ func (l *branchWorkerEventLoop) settleCommitted(i int) {
 	case pendingWrite.origin.resync != nil:
 		l.settleResyncApplied(i)
 	case !pendingWrite.retained():
+		l.reachedGit(&pendingWrite)
 		l.removeAt(i)
 		l.recordWindowEnded(pendingWrite.window, configv1alpha3.CommitWindowOutcomeNoChange, "")
 	}
@@ -386,6 +404,7 @@ func (l *branchWorkerEventLoop) settleResyncApplied(i int) {
 		l.adopt(req.GitTargetName, req.GitTargetNamespace, fmt.Sprintf("%d objects", stats.Created))
 	}
 	if !committed {
+		l.reachedGit(&l.pendingWrites[i])
 		l.removeAt(i)
 	}
 	// The plan was accepted, so the refusal standing over THIS SCOPE is over: the observation the
@@ -434,6 +453,14 @@ func (l *branchWorkerEventLoop) settleDropped(pendingWrite PendingWrite, err err
 	if len(pendingWrite.fallBack) > 0 {
 		l.fallBackNotMade(pendingWrite, err)
 		return
+	}
+	if pendingWrite.putsBack {
+		l.w.Log.Error(err, "Cannot put objects back as Git had them; Git keeps the push",
+			"gitTarget", pendingWrite.GitTargetNamespace+"/"+pendingWrite.GitTargetName)
+		return
+	}
+	if req := pendingWrite.origin.resync; req != nil {
+		l.noteBaseline(req) // as a settled snapshot that failed counts (barrierHold)
 	}
 	l.didNotReachGit(l.objectsOfWrite(&pendingWrite), pendingWrite.decision)
 	switch {

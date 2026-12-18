@@ -198,6 +198,28 @@ tasks:
     cmds:
       - DEPGRAPH_MODEL_SCENARIOS={{.SCENARIOS}} go test ./internal/git -run '^TestWindowPairGraph_(SkippedWindowsComposeInEveryOrder|IncomingCommitsCloseTheWindowsTheirAppliersOverwrite)$' -count=1 -timeout {{.TIMEOUT}} -v
 
+  test-model-search:
+    desc: 'Run a random model of the branch worker over many seeds, in parallel: FIRST=<n> LAST=<n>, by default 1 to 400 in about 2 minutes; MODEL=<regexp> picks another than FolderApply'
+    vars:
+      FIRST: '{{.FIRST | default "1"}}'
+      LAST: '{{.LAST | default "400"}}'
+    cmds:
+      - MODEL='{{.MODEL | default "FolderApply"}}' hack/window-model.sh search {{.FIRST}} {{.LAST}}
+
+  test-model-replay:
+    desc: 'Print the steps of one seed of a random model: SEED=<n>; MODEL=<regexp> as in test-model-search, WORKER_LOG=1 adds the log of the worker'
+    requires:
+      vars: [SEED]
+    cmds:
+      - MODEL='{{.MODEL | default "FolderApply"}}' WORKER_LOG='{{.WORKER_LOG}}' hack/window-model.sh replay {{.SEED}}
+
+  test-model-shrink:
+    desc: "Make a failing seed or scenario of the folder-apply model as small as possible, e.g. task test-model-shrink FROM=85 TO=internal/git/testdata/folder-apply/what-happens.txt"
+    requires:
+      vars: [FROM, TO]
+    cmds:
+      - hack/window-model.sh shrink {{.FROM}} {{.TO}}
+
   cover-check:
     desc: Self-ratcheting local coverage gate; fails if total drops below the high-water baseline
     cmds:

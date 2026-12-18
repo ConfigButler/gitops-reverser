@@ -347,3 +347,32 @@ func TestDeclaredIgnore(t *testing.T) {
 	assert.Empty(t, DeclaredIgnore(`{"spec":{"sourceRef":{"name":"web"}}}`))
 	assert.Empty(t, DeclaredIgnore("no declaration"))
 }
+
+func TestDeclaredTargetNamespace(t *testing.T) {
+	assert.Equal(t, "shop", DeclaredTargetNamespace(folderApplier(t, "apps/web", "", "shop").Declaration))
+	assert.Empty(t, DeclaredTargetNamespace(folderApplier(t, "apps/web", "", "").Declaration))
+	assert.Empty(t, DeclaredTargetNamespace("no declaration"))
+}
+
+// What an applier applies, as objects: those of its own folder and what its builds read, each in the namespace it lands
+// in, and none of another folder.
+func TestAppliedObjects_AreTheObjectsOfTheFolderAsTheyLand(t *testing.T) {
+	files := fileContents(sourceTree())
+	for name, tc := range map[string]struct{ targetNamespace, want string }{
+		"where their files say":   {"", "team-a"},
+		"in spec.targetNamespace": {"shop", "shop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := folderApplier(t, "apps/web", "", tc.targetNamespace)
+			var names []string
+			for _, object := range New(files, Options{Appliers: []Applier{a}}).AppliedObjects(a) {
+				names = append(names, object.GetName())
+				assert.Equal(t, tc.want, object.GetNamespace(), object.GetName())
+				assert.Equal(t, "ConfigMap", object.GetKind())
+			}
+			assert.ElementsMatch(t, []string{"web", "deep", "db", "base"}, names)
+		})
+	}
+	unknown := folderApplier(t, "apps/web", "", "")
+	assert.Empty(t, New(files, Options{}).AppliedObjects(unknown), "the graph was not built with it")
+}

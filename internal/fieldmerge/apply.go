@@ -12,6 +12,9 @@ import (
 //
 // What onto does not hold and the edit changed comes back whole, as after has it: a part of it could be invalid. A map
 // that is there and empty is held.
+//
+// With the object before the edit as after, it takes the edit out of onto: a field the edit added goes, and one it
+// changed or removed is as it was. Of a map that was not there before, only what the edit added goes.
 func (c *Change) Apply(after, onto map[string]any) map[string]any {
 	if c == nil {
 		return runtime.DeepCopyJSON(onto)
@@ -43,12 +46,12 @@ func (c *Change) applyValue(after any, has bool, onto any, held bool) (any, bool
 	switch {
 	case !c.whole && c.list != nil:
 		return c.applyList(after, has, onto, held)
-	case !c.whole && has:
+	case !c.whole:
 		a, aIsMap := after.(map[string]any)
 		o, oIsMap := onto.(map[string]any)
-		if aIsMap && oIsMap && held {
+		if (aIsMap || !has) && oIsMap && held {
 			c.applyFields(a, o)
-			return o, true
+			return o, has || len(o) > 0
 		}
 	}
 	if !has {

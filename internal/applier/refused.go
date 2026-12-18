@@ -17,8 +17,8 @@ import (
 // do not fit (internal/git/merged_objects.go). So an object is named only for a write of its own that was refused. An
 // API server that did not answer refused nothing, and neither did an object whose health check failed: it was written.
 
-// refusedWrite is how Flux and folder-apply begin the error of a write that failed: the object, "dry-run failed" or
-// "apply failed", and for Flux the API server's reason in parentheses.
+// refusedWrite is how Flux begins the error of a write that failed: the object, "dry-run failed" or "apply failed", and
+// the API server's reason in parentheses.
 var refusedWrite = regexp.MustCompile(
 	`(?:^|[\s;,\[])([A-Za-z0-9][\w.\-]*(?:/[\w.:\-]*)+) (?:dry-run|dry run|apply) failed(?: \((\w+)\))?: ([^\n]*)`,
 )
@@ -90,22 +90,6 @@ func refusedByFlux(message string) []git.RefusedObject {
 			o.Namespace = path[1]
 		}
 		return o, len(path) <= 1+namespacedNameSteps
-	})
-}
-
-// refusedByFolderApply reads the reason of a run, which names an object as apiVersion/Kind/namespace/name, with nothing
-// for the namespace of a cluster-scoped one.
-func refusedByFolderApply(reason string) []git.RefusedObject {
-	return refusedIn(reason, func(path []string) (git.RefusedObject, bool) {
-		// The apiVersion is one step for the core group and two for any other.
-		group := ""
-		if path[0] != "v1" {
-			group, path = path[0], path[1:]
-		}
-		if len(path) != 1+1+namespacedNameSteps {
-			return git.RefusedObject{}, false
-		}
-		return git.RefusedObject{Group: group, Kind: path[1], Namespace: path[2], Name: path[3]}, true
 	})
 }
 

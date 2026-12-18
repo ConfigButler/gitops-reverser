@@ -1,7 +1,7 @@
 # Plan: folder-apply merges a push into the live object
 
-> **Status: step 1 of [three](#steps) is built:** folder-apply can merge, and GitOps Reverser does not ask for it yet.
-> What happens today is in [an edit writes the fields it changed](../spec/merge-edits-by-field.md).
+> **Status: steps 1 and 2 of [three](#steps) are built:** folder-apply merges, and GitOps Reverser asks it first. How it
+> works is in [the spec](../spec/merge-edits-by-field.md#in-a-folder-that-folder-apply-applies).
 
 **The Kubernetes API is the source of truth, so an apply must never take an edit away.** Today it does: folder-apply
 writes Git's version over the edit, and a `Repair` brings the edit back later. And when a push and an edit meet, Git
@@ -28,8 +28,8 @@ After a `409` it reads again, merges again and sends again.
 | Base | The last object from the server | The last version of the object in the cluster that Git had too |
 | Draft | What the person typed | That version, with what the push changed |
 | Incoming | The object as it is now | The object as it is now |
-| Save | Only at the version that was merged | The same |
-| `409` | Read, merge, send again, three attempts | Read, merge, send again, three retries |
+| Save | Only at the version that was merged | Only in the content that was merged: a status update does not matter |
+| It changed meanwhile | Read, merge, send again, three attempts | Read, merge, send again, three retries |
 | Both changed one field | Ask the person | **The API wins** |
 
 The last row is the only difference that matters. Nobody sits in front of an apply, so one fixed rule decides. It is
@@ -258,14 +258,18 @@ Alert on `edited` and `refused` deletions: somebody thinks that an object is gon
 | Case | What happens |
 |---|---|
 | A push waits for an apply that cannot run, because the folder does not build | After the failed apply, edits go to Git with the push's change in them. The mix can then be in Git before it was accepted |
+| Two edits of an object wait in two commits, and the push changed the field of the second | Between the two commits, Git holds the pushed value beside the first edit |
 | A `Secret` has edits waiting when a push to it is applied | GitOps Reverser cannot read the file, so it writes the last version once, in the last editor's commit. When that apply fails, the edit undoes the push |
-| Somebody pushes a correction of an edit while an earlier push is still not applied | The API's value wins, also when the push is newer |
+| Somebody pushes a correction of an edit while an earlier push is still not applied | The correction wins when the edit is in Git. Otherwise the API's value wins, also when the push is newer |
 | GitOps Reverser restarts with a push that is not applied | `known` is gone, and the cluster's version wins as a whole, as today |
+| A file of a type that GitOps Reverser does not follow leaves Git while it is down | The object is not deleted: nobody can tell that a push took it out |
+| `spec.onRefusal: Reapply`, and the refused commit held more than one edit | All of its edits are put back |
 | The file and the watch use another `apiVersion` | No merge: Git's version is written, as today |
 | An encrypted custom resource gets a value for a field that had its default until now | The default wins: it looks like an edit, since the file did not hold it, and GitOps Reverser keeps no other version of an encrypted object. `kept` names the field |
 | The folder did not build before the push, or its files cannot be decrypted any more | Nobody can tell what the push changed. Git's version is written, as today |
 | GitOps Reverser does not follow a type that is in the folder | Git's version is written, as today: no edit of it would reach Git |
-| An object changes faster than folder-apply can write | The apply fails after three retries, and is asked again |
+| Somebody edits an object faster than folder-apply can write | The apply fails after three retries, and is asked again. A status update does not count: [the write tests the content](idea-content-version.md#what-we-do-the-write-says-what-it-depends-on), and not the version |
+| An object that the push deletes changes faster than folder-apply can delete, also only in its status | The same. A deletion can only test the version |
 | Two changes are accepted together and do not work together | Nothing notices, as today |
 
 **The price is a short wait.** An edit that is made while a push waits reaches Git after the apply instead of before it.
@@ -313,6 +317,26 @@ So such a request is 3 to 4 times as large, and a folder near the old limit of 8
 therefore be 32 MiB, and its files still 5.4 MiB. Four of the largest at once take 670 MiB in folder-apply, where
 the same without `before` take 600, so the chart gives it 768 MiB instead of 512.
 
+## What building step 2 showed
+
+A random model of edits, pushes and failing applies found most of this
+([`folder_apply_model_test.go`](../../internal/git/folder_apply_model_test.go)). The first version of this step kept failing
+it, and [why](reconsidering-the-record-per-object.md) is on a page of its own:
+
+- **What Git had too is "the old version with the push in it" after an apply,** also in the fields where the edit stayed.
+  With the version that was written, an edit that is set back later leaves the pushed value in Git for ever.
+- **folder-apply has to answer what Git and the cluster agree on** (`agreed`). Worked out from events afterwards, it
+  was wrong whenever something came in another order.
+- **After an apply that failed halfway, a request has to say so for each object** (`unfinished`). The files of a
+  revert are the same as before the push, and the cluster is not.
+- **An edit has to be planned on the tip.** On an older tree it can look like no change, and is dropped.
+- **All refused objects have to be named at once,** so folder-apply's dry run goes on after the first. Otherwise the
+  edits of the others reach Git beside a push that nobody checked.
+- **A refused edit cannot be put back with `before` and `known` alone.** Without its file a kustomize folder does not
+  build, and then the whole folder is written over every edit. Hence `reapply`.
+- **A `GitTarget` that names its claim later needs a fresh snapshot first:** the worker kept nothing of its objects.
+- **It is more code, not less, until step 3:** about 1,700 lines, since Flux and Argo CD still need the merge in Git.
+
 ## Steps
 
 Three pull requests, each merged before the next one starts:
@@ -321,8 +345,9 @@ Three pull requests, each merged before the next one starts:
    object and the conflicts. `before`, `known` and `kept` in [the protocol](folder-apply-protocol.md). The table of
    [what folder-apply does](#what-folder-apply-does-with-an-object) as tests against a real API server. A request without
    `before` works as today, so nothing changes yet.
-2. **GitOps Reverser uses it.** Apply first, then push, for a folder that folder-apply applies, with the commits, the log
-   lines and [the metrics](#what-we-count) for what a push did not get. No `Repair` and no taking over of fields there any
+2. **GitOps Reverser uses it: built.** Apply first, then push, for a folder that folder-apply applies, with the commits,
+   the log lines and [the metrics](#what-we-count) for what a push did not get. No `Repair` and no taking over of
+   fields there any
    more. `spec.onRefusal: Reapply` still puts a refused edit back, and then only for that object. With Flux on the same
    branch, folder-apply goes first, then the push, then Flux.
 3. **B: edits under Flux and Argo CD go to Git as whole objects again.** The merge in Git and its fallback go. The log

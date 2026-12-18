@@ -122,8 +122,11 @@ func (l *branchWorkerEventLoop) ownedElsewhere(name, namespace, object string, o
 // content equals what Git holds, so a later Git-side delete would leave it on the cluster. An applier's
 // own create is never mirrored (judgeAuthor), and one another applier owns never reaches here
 // (ownedElsewhere). A create whose fact names an applier only weakly is adopted: one apply too many at
-// most.
+// most. For folder-apply the adopt is pending once the object is in Git (reachedGit).
 func (l *branchWorkerEventLoop) noteCreated(event Event) {
+	if l.follows(event) {
+		return
+	}
 	l.adopt(event.GitTargetName, event.GitTargetNamespace, event.Identifier.String())
 }
 

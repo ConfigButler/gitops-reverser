@@ -268,7 +268,9 @@ Nine more ideas sit beside them:
 [folder-apply, an applier of our own](future/folder-apply-plan.md) (with [how it talks to the operator](future/folder-apply-protocol.md),
 [how to use it](bi-directional-folder-apply.md), [its README](../cmd/folder-apply/README.md),
 [why it has that name](future/decision-applier-name.md), and the decided next step:
-[it merges a push into the live object](future/merge-while-applying-plan.md)),
+[it merges a push into the live object](future/merge-while-applying-plan.md), with
+[why the worker remembers every object](future/reconsidering-the-record-per-object.md), and
+[why a status update does not stop its writes](future/idea-content-version.md)),
 [applier claim ownership](future/idea-applier-claim-ownership.md),
 [claiming an `ApplicationSet`](future/idea-argocd-applicationset-claim.md),
 [Argo CD UI user attribution](future/idea-argocd-ui-user-attribution.md),
