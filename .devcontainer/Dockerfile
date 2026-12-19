@@ -60,6 +60,7 @@ RUN apt-get update \
 # VALKEY_VERSION -> https://github.com/valkey-io/valkey/releases
 # COSIGN_VERSION -> https://github.com/sigstore/cosign/releases
 # ORAS_VERSION -> https://github.com/oras-project/oras/releases
+# SYFT_VERSION -> https://github.com/anchore/syft/releases
 # NODE_MAJOR -> https://github.com/nodejs/node/releases (track a current LTS line)
 # MARKDOWNLINT_CLI2_VERSION -> https://www.npmjs.com/package/markdownlint-cli2?activeTab=versions
 # VALE_VERSION -> https://github.com/vale-cli/vale/releases
@@ -80,6 +81,7 @@ ENV PATH="/go/bin:/usr/local/go/bin:${PATH}" \
     VALKEY_VERSION=9.2.2 \
     COSIGN_VERSION=v3.1.6 \
     ORAS_VERSION=1.4.0 \
+    SYFT_VERSION=1.54.0 \
     NODE_MAJOR=24 \
     MARKDOWNLINT_CLI2_VERSION=0.24.2 \
     VALE_VERSION=3.30.0 \
@@ -191,11 +193,12 @@ RUN curl -fsSL "https://download.valkey.io/releases/valkey-${VALKEY_VERSION}-jam
     && chmod +x /usr/local/bin/valkey-cli
 
 # Install cosign (Sigstore keyless signing/verification). Lives in the ci stage,
-# not dev-only: release.yml's publish-helm job runs *inside* this same image
-# (see `container:` in .github/workflows/release.yml) and signs install.yaml
-# with cosign — baking it in here means that job no longer needs its own
-# sigstore/cosign-installer step. Also lets you run `cosign verify`/`verify-blob`
-# locally against what release.yml publishes (see docs/ci-overview.md).
+# not dev-only: every release.yml job that signs (publish-manifest,
+# publish-folder-apply, publish-helm, publish-analyzer) runs *inside* this same
+# image (see `container:` in .github/workflows/release.yml), so a release
+# downloads no tool after it has pushed something. Also lets you run
+# `cosign verify`/`verify-blob` locally against what release.yml publishes (see
+# docs/ci-overview.md).
 RUN asset="cosign-linux-amd64" \
     && base="https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}" \
     && tmpdir="$(mktemp -d)" \
@@ -219,6 +222,20 @@ RUN asset="oras_${ORAS_VERSION}_linux_amd64.tar.gz" \
     && grep "  ${asset}$" checksums.txt | sha256sum -c - \
     && tar -xzf "${asset}" oras \
     && install -m 0755 oras /usr/local/bin/oras \
+    && rm -rf "${tmpdir}"
+
+# Install syft (SBOM generator). In the ci stage for the same reason as cosign:
+# release.yml's publish-manifest job runs inside this image and writes the
+# release's SPDX SBOM with it.
+RUN asset="syft_${SYFT_VERSION}_linux_amd64.tar.gz" \
+    && base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}" \
+    && tmpdir="$(mktemp -d)" \
+    && curl -fsSL "${base}/${asset}" -o "${tmpdir}/${asset}" \
+    && curl -fsSL "${base}/syft_${SYFT_VERSION}_checksums.txt" -o "${tmpdir}/checksums.txt" \
+    && cd "${tmpdir}" \
+    && grep "  ${asset}$" checksums.txt | sha256sum -c - \
+    && tar -xzf "${asset}" syft \
+    && install -m 0755 syft /usr/local/bin/syft \
     && rm -rf "${tmpdir}"
 
 # Install Node.js (provides npm + npx).

@@ -603,24 +603,10 @@ tasks:
       - .github/workflows/*.yml
       - .github/workflows/*.yaml
       - .github/actionlint.yaml
-      - .github/actions/install-cosign/action.yml
-      - .devcontainer/Dockerfile
     # No path arg: actionlint auto-discovers every workflow under
     # .github/workflows/, so newly added pipelines are checked automatically.
-    #
-    # The cosign pin check: release.yml signs with two copies of cosign, the one
-    # .github/actions/install-cosign downloads and the one baked into the CI image
-    # publish-helm runs in. A comment asking to keep them in step did not.
     cmds:
       - actionlint
-      - |
-        set -eu
-        action="$(sed -n 's/^ *COSIGN_VERSION: *\(v[0-9.]*\) *$/\1/p' .github/actions/install-cosign/action.yml)"
-        image="$(sed -n 's/^ *COSIGN_VERSION=\(v[0-9.]*\).*$/\1/p' .devcontainer/Dockerfile)"
-        if [ -z "${action}" ] || [ "${action}" != "${image}" ]; then
-          echo "❌ install-cosign pins cosign '${action}' but .devcontainer/Dockerfile pins '${image}'" >&2
-          exit 1
-        fi
 
   scan-image:
     desc: Scan a container image for vulnerabilities — full report, then the CI gate
