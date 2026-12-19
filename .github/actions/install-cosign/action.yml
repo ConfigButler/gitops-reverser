@@ -1,0 +1,39 @@
+name: 'Install cosign'
+description: >-
+  Installs the pinned cosign release on a Linux x64 runner, with every download attempt bounded
+  and retried. Run it before the job pushes anything, so a network failure leaves nothing
+  half-published.
+# Instead of sigstore/cosign-installer: that action retries, but leaves curl's connect timeout at
+# its default of 300 seconds while it caps all retries at 120 seconds, so one stalled connection
+# uses up the whole budget and is never retried. That is how the 0.66.0 release run stopped
+# after its images were pushed. The pinned checksum below stands in for the action's bootstrap
+# signature check: it comes from the release's cosign_checksums.txt and is reviewed with this file.
+runs:
+  using: composite
+  steps:
+    - name: Download and verify cosign
+      shell: bash
+      env:
+        # `task lint-actions` checks that this matches COSIGN_VERSION in .devcontainer/Dockerfile:
+        # publish-helm signs with the cosign baked into that image.
+        COSIGN_VERSION: v3.1.6
+        # sha256 of cosign-linux-amd64, from that release's cosign_checksums.txt.
+        COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+      run: |
+        set -euo pipefail
+        if [ "${RUNNER_OS}/${RUNNER_ARCH}" != "Linux/X64" ]; then
+          echo "install-cosign pins the linux-amd64 binary; this runner is ${RUNNER_OS}/${RUNNER_ARCH}" >&2
+          exit 1
+        fi
+        dir="${RUNNER_TEMP}/cosign"
+        mkdir -p "${dir}"
+        # Each attempt is bounded (connect, stall, total), so a hung one fails over to the next.
+        curl -fsSL \
+          --connect-timeout 20 --speed-limit 1048576 --speed-time 30 --max-time 180 \
+          --retry 5 --retry-delay 5 --retry-all-errors \
+          -o "${dir}/cosign" \
+          "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+        echo "${COSIGN_SHA256}  ${dir}/cosign" | sha256sum -c -
+        chmod 0755 "${dir}/cosign"
+        echo "${dir}" >> "${GITHUB_PATH}"
+        "${dir}/cosign" version
