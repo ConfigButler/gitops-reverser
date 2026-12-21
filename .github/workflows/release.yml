@@ -151,6 +151,20 @@ jobs:
       packages: write
       id-token: write # cosign keyless signing + attestation OIDC
       attestations: write
+    # In the CI image, which carries cosign and syft (.devcontainer/Dockerfile): the
+    # job downloads no tool, so nothing can fail on a download after the push. Pulling
+    # the image happens before the first step. The runner mounts its Docker socket into
+    # the container, so `docker buildx imagetools` works as on the runner; it needs no
+    # builder of its own.
+    container:
+      image: ${{ needs.ci.outputs.ci-image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    # A container job defaults to `sh` (dash); the steps below use bash.
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Download digests
         # Same-run artifacts uploaded by the called ci.yml (build-release-*).
@@ -171,9 +185,6 @@ jobs:
             exit 1
           fi
           echo "Found ${count} release digest(s) to retag"
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -210,15 +221,6 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        with:
-          # Keep in sync with COSIGN_VERSION in .devcontainer/Dockerfile — this
-          # is the only other job that signs release artifacts (publish-helm),
-          # and it gets cosign from that image. Without this input the action
-          # defaults to its own (older) pinned cosign release.
-          cosign-release: v3.1.4
-
       - name: Sign the multi-arch image (cosign keyless)
         # One signature on the digest covers every tag pointing at it.
         run: cosign sign --yes "${REGISTRY}/${IMAGE_NAME}@${{ steps.digest.outputs.digest }}"
@@ -231,13 +233,10 @@ jobs:
           push-to-registry: true
 
       - name: Generate SBOM (SPDX)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.digest.outputs.digest }}
-          format: spdx-json
-          output-file: sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
+        # The registry source reads the image with the login above; no Docker daemon is involved.
+        run: syft scan "registry:${REGISTRY}/${IMAGE_NAME}@${DIGEST}" -o spdx-json=sbom.spdx.json
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
 
       - name: Attest SBOM
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
@@ -609,6 +608,20 @@ jobs:
     env:
       FOLDER_APPLY_IMAGE: configbutler/folder-apply
       DIGEST: ${{ needs.ci.outputs.folder-apply-digest }}
+    # In the CI image, which carries cosign and syft (.devcontainer/Dockerfile): the
+    # job downloads no tool, so nothing can fail on a download after the push. Pulling
+    # the image happens before the first step. The runner mounts its Docker socket into
+    # the container, so `docker buildx imagetools` works as on the runner; it needs no
+    # builder of its own.
+    container:
+      image: ${{ needs.ci.outputs.ci-image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    # A container job defaults to `sh` (dash); the steps below use bash.
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Verify the scanned digest is present
         # Fail loudly if ci.yml built nothing (e.g. a bad gate skipped it).
@@ -617,9 +630,6 @@ jobs:
             echo "No folder-apply digest: build-release-folder-apply did not publish" >&2
             exit 1
           fi
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -653,12 +663,6 @@ jobs:
             echo "Tag ${VERSION} names ${tagged}, not the scanned ${DIGEST}" >&2
             exit 1
           fi
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        with:
-          # Keep in sync with publish-manifest's.
-          cosign-release: v3.1.4
 
       - name: Sign the image (cosign keyless)
         run: cosign sign --yes "${REGISTRY}/${FOLDER_APPLY_IMAGE}@${DIGEST}"
