@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.1](https://github.com/ConfigButler/gitops-reverser/compare/v0.66.0...v0.66.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **release:** sign and write the SBOM with the CI image's own cosign and syft ([#586](https://github.com/ConfigButler/gitops-reverser/issues/586)) ([13889c9](https://github.com/ConfigButler/gitops-reverser/commit/13889c9b7d2caa2bb727ce315fc5713ffa8ac332))
+
 ## [0.66.0](https://github.com/ConfigButler/gitops-reverser/compare/v0.65.0...v0.66.0) (2026-12-18)
 
 
