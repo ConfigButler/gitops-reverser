@@ -674,6 +674,52 @@ func TestFolderApply_TheFirstApplyKeepsAnEditSinceTheSnapshot(t *testing.T) {
 	c.settled()
 }
 
+// A new process sees that the applier applied the tip while the initial snapshot still holds the applier. The next
+// push is compared with that tip, so a field it takes out leaves the cluster.
+func TestFolderApply_TheFirstPushAfterARestartTakesAFieldOut(t *testing.T) {
+	c := newFakeCluster(t, "restart", map[string]values{"web": {"a": "a1", "b": "b1"}})
+	c.echoApplier().reports.applied = nil
+	settled := false
+	c.worker.initialSnapshots = func(itypes.ResourceReference) bool { return settled }
+	c.echoApplier().converge = true
+	c.loop.endWake(0)
+	require.Empty(t, c.requester.taken(), "the applier applied the tip already")
+	settled = true
+	c.loop.endWake(0)
+	require.Empty(t, c.requester.taken())
+
+	c.pushes(map[string]values{"web": {"a": "a1"}})
+	c.look()
+	c.answers(c.asked())
+	assert.Equal(t, values{"a": "a1"}, c.objects["web"].data, "the push took b out")
+	c.settled()
+}
+
+// The snapshot of a new process finds an edit made while it was down, and its commit moves the tip before the barrier
+// lets go. That commit is applied, and the next push is compared with it.
+func TestFolderApply_TheFirstPushAfterARestartWithAnEditMadeWhileDownTakesAFieldOut(t *testing.T) {
+	c := newFakeCluster(t, "restart-edit", map[string]values{"web": {"a": "a1", "b": "b1"}})
+	c.echoApplier().reports.applied = nil
+	settled := false
+	c.worker.initialSnapshots = func(itypes.ResourceReference) bool { return settled }
+	c.echoApplier().converge = true
+	c.loop.endWake(0)
+	c.edits(alice, "web", values{"a": "a2"})
+	c.snapshot()
+	settled = true
+	c.publishAny()
+	c.loop.endWake(0)
+	git, _ := c.inGit("web")
+	require.Equal(t, values{"a": "a2", "b": "b1"}, git, "the snapshot has the edit")
+	c.answers(c.asked())
+
+	c.pushes(map[string]values{"web": {"a": "a2"}})
+	c.look()
+	c.answers(c.asked())
+	assert.Equal(t, values{"a": "a2"}, c.objects["web"].data, "the push took b out, and the edit stays")
+	c.settled()
+}
+
 // The FolderApplier puts its objects in another namespace. Nothing that a push changed says so, and the edits are
 // pushed first.
 func TestFolderApply_AfterANewTargetNamespaceTheWholeFolderIsWritten(t *testing.T) {

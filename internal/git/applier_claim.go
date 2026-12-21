@@ -760,7 +760,7 @@ func (l *branchWorkerEventLoop) giveForeign(in *inspection, moves []incomingMove
 // A reason waits for the applier's backoff, and for the initial-snapshot barrier (pastBarrier). An
 // empty tip asks nothing: the remote does not carry the branch, and the source reports that itself;
 // the reason stays pending for when it does. A converge alone of the commit the applier last applied
-// asks nothing, and is answered.
+// asks nothing, and is answered once that commit is recorded (answerConverged).
 func (l *branchWorkerEventLoop) dueAppliers(now time.Time) ([]*applierState, time.Time) {
 	var due []*applierState
 	var wait time.Time
@@ -771,12 +771,7 @@ func (l *branchWorkerEventLoop) dueAppliers(now time.Time) ([]*applierState, tim
 			continue
 		}
 		refusals := l.unsentRefusalsFor(state)
-		if l.alreadyConverged(state, refusals, tip) {
-			state.converge, state.lag = false, false
-			l.noteConverged(state, tip)
-			l.w.Log.V(1).Info("The applier already applied the tip; the converge asks nothing",
-				"branch", l.w.Branch, "applier", state.ref.String(), "commit", tip)
-		}
+		l.answerConverged(state, refusals, tip)
 		held := ""
 		switch {
 		case !state.hasReason(refusals) || tip == "":
@@ -801,6 +796,19 @@ func (l *branchWorkerEventLoop) dueAppliers(now time.Time) ([]*applierState, tim
 		l.noteHeld(state, held)
 	}
 	return due, wait
+}
+
+// answerConverged answers a converge alone of the commit the applier last applied: it asks nothing. It
+// stays pending while that commit cannot be recorded yet (noteConverged).
+func (l *branchWorkerEventLoop) answerConverged(
+	state *applierState, refusals map[refusalKey]unsentRefusal, tip string,
+) {
+	if !l.alreadyConverged(state, refusals, tip) || !l.noteConverged(state, tip) {
+		return
+	}
+	state.converge, state.lag = false, false
+	l.w.Log.V(1).Info("The applier already applied the tip; the converge asks nothing",
+		"branch", l.w.Branch, "applier", state.ref.String(), "commit", tip)
 }
 
 // alreadyConverged reports whether only a converge is pending for the applier, and it already applied

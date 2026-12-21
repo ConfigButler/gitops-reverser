@@ -360,11 +360,18 @@ func (l *branchWorkerEventLoop) ownPushApplied(before string) {
 }
 
 // noteConverged records that the applier applied tip already, for one whose last commit is not known. With the snapshots
-// of its GitTargets in Git, that is what the cluster was made of.
-func (l *branchWorkerEventLoop) noteConverged(state *applierState, tip string) {
-	if state.reports != nil && state.reports.applied == nil && state.folder != nil && l.barrierHold(state) == "" {
-		l.appliedLast(state, &appliedTree{commit: tip, folder: *state.folder}, nil)
+// of its GitTargets in Git, that is what the cluster was made of. Before that it records nothing and reports false: the
+// converge then stays pending until the barrier lets go. Answered without a record, it would leave the next push to be
+// compared with no commit, and a push compared with nothing can only add fields.
+func (l *branchWorkerEventLoop) noteConverged(state *applierState, tip string) bool {
+	if state.reports == nil || state.reports.applied != nil || state.folder == nil {
+		return true
 	}
+	if l.barrierHold(state) != "" {
+		return false
+	}
+	l.appliedLast(state, &appliedTree{commit: tip, folder: *state.folder}, nil)
+	return true
 }
 
 // passedBy moves the commit that was applied last along with moves of the remote that change nothing the applier
